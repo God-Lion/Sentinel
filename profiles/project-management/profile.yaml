@@ -1,0 +1,23 @@
+version: 1
+id: project-management
+name: Project Management Studio
+description: Agile delivery orchestrator with automated risk checks and Slack approvals.
+workflow: pm-cycle
+pack: app
+
+governance:
+  mode: dual
+  approverRole: owner
+  approvalLabel: Release Manager Sign-off
+
+schema:
+  designSystemPreset: Default
+  auditFields:
+    - sprintId
+    - riskLevel
+
+presets: presets.json
+
+ui:
+  icon: assignment
+  color: "#2e7d32"

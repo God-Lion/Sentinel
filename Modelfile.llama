@@ -1,0 +1,1 @@
+FROM "C:/Users/bicoz/.ollama/models/Llama_3.2_1B_Intruct_Tool_Calling_V2/Llama_3.2_1B_Intruct_Tool_Calling_V2.Q8_0.gguf"

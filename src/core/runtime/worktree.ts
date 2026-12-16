@@ -1,0 +1,105 @@
+/**
+ * The ephemeral git worktree a run works in: created before the run, gone after it.
+ *
+ * Three things went wrong with the inline version, and each has a rule here:
+ *   - the worktree had no `node_modules`, so the build and tests it ran failed for that reason alone: the folder is linked in
+ *     from the main checkout (a directory junction on Windows, which needs no administrator rights);
+ *   - the branch of a run that did not finish stayed behind (`agent/task-*` piled up), and a retry of the same id then failed
+ *     to create its own: a branch is deleted unless a commit was made on it, because that commit may be the only copy of the work;
+ *   - removing a worktree that holds a link must never reach through the link: the link is removed on its own first, so the
+ *     main checkout's `node_modules` is not touched whatever git does with links.
+ */
+import { execFile } from 'child_process';
+import { promisify } from 'util';
+import * as fs from 'fs/promises';
+import * as path from 'path';
+
+const execFileAsync = promisify(execFile);
+
+const git = (cwd: string, ...args: string[]) => execFileAsync('git', args, { cwd, maxBuffer: 16 * 1024 * 1024 });
+
+const exists = (p: string) => fs.lstat(p).then(() => true, () => false);
+
+export interface Worktree {
+  /** The main checkout the worktree belongs to. */
+  repoRoot: string;
+  path: string;
+  branch: string;
+  /** Whether `node_modules` was linked in. */
+  dependenciesLinked: boolean;
+}
+
+/** Whatever an earlier run of the same id left: a worktree folder git no longer knows, or its branch. */
+async function clearLeftovers(repoRoot: string, worktreePath: string, branch: string): Promise<void> {
+  await git(repoRoot, 'worktree', 'prune').catch(() => undefined);
+  if (await exists(worktreePath)) await removeWorktreeFolder(repoRoot, worktreePath);
+  await git(repoRoot, 'branch', '-D', branch).catch(() => undefined);
+}
+
+/** Links `node_modules` from the main checkout so the worktree can build and test. Returns whether a link was made. */
+async function linkDependencies(repoRoot: string, worktreePath: string): Promise<boolean> {
+  const source = path.join(repoRoot, 'node_modules');
+  const target = path.join(worktreePath, 'node_modules');
+  if (!(await exists(source)) || (await exists(target))) return false;
+  try {
+    // 'junction' is the Windows directory link that needs no privilege; other systems ignore the argument and make a symlink
+    await fs.symlink(source, target, 'junction');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Removes the link (never what it points to), then the worktree. */
+async function removeWorktreeFolder(repoRoot: string, worktreePath: string): Promise<void> {
+  const link = path.join(worktreePath, 'node_modules');
+  try {
+    if ((await fs.lstat(link)).isSymbolicLink()) await fs.unlink(link).catch(() => fs.rmdir(link));
+  } catch {
+    // No link
+  }
+  await git(repoRoot, 'worktree', 'remove', '--force', worktreePath).catch(async () => {
+    // Git no longer lists it (or the folder is half gone): drop the folder itself
+    await fs.rm(worktreePath, { recursive: true, force: true });
+    await git(repoRoot, 'worktree', 'prune').catch(() => undefined);
+  });
+}
+
+/** Creates the worktree on a new branch from the current commit, with the dependencies linked. */
+export async function createWorktree(repoRoot: string, worktreePath: string, branch: string): Promise<Worktree> {
+  await clearLeftovers(repoRoot, worktreePath, branch);
+  await git(repoRoot, 'worktree', 'add', '-b', branch, worktreePath);
+  return { repoRoot, path: worktreePath, branch, dependenciesLinked: await linkDependencies(repoRoot, worktreePath) };
+}
+
+/**
+ * Stages everything the run changed, but never the linked `node_modules`. A `.gitignore` that lists `node_modules/` already
+ * covers the link; the unstage afterwards is for a repository that does not list it, where the link would otherwise be
+ * committed (and pushed) as a file.
+ */
+export async function stageChanges(worktree: Worktree): Promise<void> {
+  await git(worktree.path, 'add', '-A');
+  if (worktree.dependenciesLinked) await git(worktree.path, 'rm', '--cached', '-r', '-q', '--ignore-unmatch', '--', 'node_modules');
+}
+
+/**
+ * Removes the worktree and, unless `keepBranch`, its branch. Keep the branch when a commit was made on it: if the push failed
+ * it is the only copy of the work. Never throws; returns what it could not clean up.
+ */
+export async function removeWorktree(worktree: Worktree, options: { keepBranch: boolean }): Promise<string[]> {
+  const problems: string[] = [];
+  try {
+    await removeWorktreeFolder(worktree.repoRoot, worktree.path);
+  } catch (err) {
+    problems.push(`worktree ${worktree.path}: ${(err as Error)?.message ?? err}`);
+  }
+  if (!options.keepBranch) {
+    try {
+      await git(worktree.repoRoot, 'branch', '-D', worktree.branch);
+    } catch (err) {
+      // Already gone is fine
+      if (!/not found/i.test(String((err as { stderr?: string })?.stderr ?? err))) problems.push(`branch ${worktree.branch}: ${(err as Error)?.message ?? err}`);
+    }
+  }
+  return problems;
+}

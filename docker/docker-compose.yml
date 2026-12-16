@@ -1,0 +1,115 @@
+services:
+  agent:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: agent-pipeline
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      - NODE_ENV=production
+      - SERVER_PORT=8787
+      - PIPELINE_WORKSPACE_DB=/app/db/workspaces
+      - PIPELINE_BOARD_DB=/app/db/board.db
+      - PIPELINE_SCHEDULE_DB=/app/db/schedules.db
+      - PIPELINE_PREFS_DB=/app/db/preferences.db
+      - PIPELINE_LESSONS_DB=/app/db/lessons.db
+      - PIPELINE_RUN_DB=/app/db/run_state.db
+      - PIPELINE_LOG_DIR=/app/logs
+      - MNEMORY_URL=http://mnemory:8050
+      - REDIS_URL=redis://redis:6379
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY:-}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
+      - PIPELINE_WEBHOOK_SECRET=${PIPELINE_WEBHOOK_SECRET:-}
+      - GITHUB_TOKEN=${GITHUB_TOKEN:-}
+      - GITHUB_WEBHOOK_SECRET=${GITHUB_WEBHOOK_SECRET:-}
+    volumes:
+      - ../db:/app/db
+      - ../workspace:/app/workspace
+      - ../logs:/app/logs
+    depends_on:
+      mnemory:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://localhost:8787/api/health').then(r => r.ok ? process.exit(0) : process.exit(1)).catch(() => process.exit(1))\""]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  mnemory:
+    image: ghcr.io/fpytloun/mnemory:latest
+    container_name: agent-mnemory
+    restart: unless-stopped
+    ports:
+      - "8050:8050"
+    environment:
+      - LLM_API_KEY=${MNEMORY_LLM_API_KEY:-${GEMINI_API_KEY}}
+      - LLM_BASE_URL=${MNEMORY_LLM_BASE_URL:-https://generativelanguage.googleapis.com/v1beta/openai/}
+      - LLM_MODEL=${MNEMORY_LLM_MODEL:-gemini-3.8-flash}
+      - EMBED_API_KEY=${MNEMORY_LLM_API_KEY:-${GEMINI_API_KEY}}
+      - EMBED_BASE_URL=${MNEMORY_LLM_BASE_URL:-https://generativelanguage.googleapis.com/v1beta/openai/}
+      - EMBED_MODEL=${MNEMORY_EMBED_MODEL:-gemini-embedding-001}
+      - EMBED_DIMS=${MNEMORY_EMBED_DIMS:-3072}
+      - MNEMORY_INSTRUCTION_MODE=${MNEMORY_INSTRUCTION_MODE:-proactive}
+      - QDRANT_URL=http://qdrant:6333
+      - MNEMORY_DATA_DIR=/data
+      - MCP_ENABLED=true
+    volumes:
+      - mnemory-data:/data
+    depends_on:
+      qdrant:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8050/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: agent-qdrant
+    restart: unless-stopped
+    ports:
+      - "6333:6333"
+    volumes:
+      - qdrant-data:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:6333/readyz || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: agent-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    container_name: agent-tunnel
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      - agent
+
+volumes:
+  mnemory-data:
+  qdrant-data:
+  redis-data:

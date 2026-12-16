@@ -1,0 +1,82 @@
+/**
+ * Standalone API Server Entry Point (`pnpm server` / `pnpm api`).
+ * 
+ * Hosts every multi-agent profile in one dedicated server process.
+ * Separated from src/core to maintain a strict boundary between the headless
+ * multi-agent SDK and the HTTP / WebSocket transport layer.
+ */
+import '../core/config/bootstrap_hardware.js';
+import '../core/config/env.js';
+import { runAsEntry, startProfileServer } from '../core/app/server.js';
+import { suspendedRunsFromEnv } from '../core/server/suspended_runs.js';
+import { lessonStoreFromEnv, useLessonStore } from '../core/memory/lessons.js';
+import { apiAuthFromEnv } from '../core/server/api_auth.js';
+import { auditStoreFromEnv } from '../core/telemetry/audit_store.js';
+import { mnemoryClient } from '../core/memory/mnemory/client.js';
+import { mnemoryStoreFromEnv } from '../core/memory/mnemory/store.js';
+import { telemetryPipeline } from '../core/telemetry/event_stream.js';
+import { scheduleStoreFromEnv } from '../core/scheduler/store.js';
+import { improvementStoreFromEnv, useImprovementStore } from '../core/improvement/store.js';
+import { boardStoreFromEnv } from '../core/board/store.js';
+import { preferenceStoreFromEnv, usePreferenceStore } from '../core/preferences/store.js';
+import { chatStoreFromEnv, getChatStore, useChatStore } from '../core/chat/store.js';
+import { logChannelChats } from '../core/chat/channel_log.js';
+import { workspaceStoreFromEnv } from '../core/workspace/store.js';
+import { ChannelGateway, WebAdapter, classifierFromEnv, configFromEnv, createAdapters } from '../core/channels/index.js';
+import { ensureLmsReady } from '../core/config/lms.js';
+
+const listed = (process.env.PIPELINE_APPS ?? '').split(',').map((name) => name.trim()).filter(Boolean);
+
+export function channelsFromEnv(): ChannelGateway | undefined {
+  if (process.env.PIPELINE_CHANNELS === 'off') return undefined;
+  const config = configFromEnv();
+  if (!config.enabled.includes('web')) {
+    config.enabled.push('web');
+  }
+  const adapters = createAdapters(config);
+  if (!adapters.some((a) => a.id === 'web')) {
+    adapters.push(new WebAdapter());
+  }
+  if (adapters.length === 0) return undefined;
+  const gateway = new ChannelGateway({ adapters, config, intentClassifier: classifierFromEnv() });
+  logChannelChats(gateway, getChatStore);
+  return gateway;
+}
+
+export async function main(names: readonly string[] = process.argv.length > 2 ? process.argv.slice(2) : listed) {
+  await ensureLmsReady();
+  useLessonStore(lessonStoreFromEnv());
+  useImprovementStore(improvementStoreFromEnv());
+  useChatStore(chatStoreFromEnv());
+  const prefStore = preferenceStoreFromEnv();
+  usePreferenceStore(prefStore);
+  telemetryPipeline.auditQueue.attach(auditStoreFromEnv());
+  mnemoryClient.usePersistence(mnemoryStoreFromEnv());
+  // One-time (and idempotent) copy of the stored memories into the in-process vector engine
+  mnemoryClient
+    .backfillEngine()
+    .then((r) => r.engine && r.copied + r.failed > 0 && console.log(`[Mnemory] backfilled ${r.copied}/${r.total} memories into the engine${r.failed ? ` (${r.failed} failed)` : ''}`))
+    .catch((err) => console.warn(`[Mnemory] backfill skipped: ${err?.message ?? err}`));
+  return startProfileServer({
+    apiAuth: apiAuthFromEnv(),
+    only: names.length > 0 ? names : undefined,
+    suspendedRuns: suspendedRunsFromEnv(),
+    schedules: scheduleStoreFromEnv(),
+    board: boardStoreFromEnv(),
+    preferences: prefStore,
+    workspaces: workspaceStoreFromEnv(),
+    channels: channelsFromEnv(),
+  });
+}
+
+process.on('uncaughtException', (err) => {
+  console.error('\n[FATAL SERVER EXCEPTION]:', err);
+  process.exit(1);
+});
+
+process.on('unhandledRejection', (reason) => {
+  console.error('\n[FATAL UNHANDLED REJECTION]:', reason);
+  process.exit(1);
+});
+
+runAsEntry(import.meta.url, main);

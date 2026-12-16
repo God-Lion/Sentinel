@@ -1,0 +1,75 @@
+# yaml-language-server: $schema=none
+version: 1
+description: Project management planning pipeline with Slack review gate.
+
+request:
+  id: initiativeId
+
+state:
+  initiative_state: "user:initiative_state:{{ run.id }}"
+  initiative_id: "user:initiative_id:{{ run.id }}"
+  approvalBrief: "user:approval_brief:{{ run.id }}"
+
+stages:
+  scrum_planning:
+    agent: scrum-master
+    prompt: plan-breakdown
+    label: Sprint Breakdown
+    output: "{{ reply | text }}"
+
+  risk_assessment:
+    agent: risk-officer
+    prompt: risk-review
+    label: Dependency & Risk Audit
+    output: "{{ reply | text }}"
+
+flow:
+  - set: { initiative_state: "PLANNING", initiative_id: "{{ run.id }}" }
+  - stage: scrum_planning
+  - stage: risk_assessment
+
+  # Human Checkpoint: alerts send to PIPELINE_ALERT_WEBHOOK
+  - let:
+      gateRequired: "{{ !!request.isHighImpact || !request.autonomousDelegation }}"
+      approvalBrief:
+        initiativeId: "{{ request.initiativeId }}"
+        title: "{{ request.title }}"
+        impact: "{{ request.isHighImpact ? 'high' : 'low' }}"
+        summary: "Sprint plan and task decomposition ready for review."
+        approverRole: "owner"
+        proposedActions:
+          - "Queue planned sprint tasks to the active board."
+
+  - when: gateRequired
+    approval:
+      name: "Release Manager Approval"
+      require_brief: true
+      state:
+        brief: approvalBrief
+        decision: "user:approval:{{ run.id }}"
+        status: "user:status:{{ run.id }}"
+      approve: ["APPROVED"]
+      reject: ["REJECTED"]
+      on_suspended:
+        - set: { initiative_state: "SUSPENDED_AWAITING_APPROVAL" }
+        - finish: "suspended"
+      on_rejected:
+        - set: { initiative_state: "REJECTED" }
+        - finish: "rejected"
+
+  - set: { initiative_state: "APPROVED" }
+  - finish: "success"
+
+results:
+  suspended:
+    value:
+      status: "SUSPENDED_AWAITING_APPROVAL"
+      summary: "Sprint plan paused waiting for Slack manager sign-off."
+  rejected:
+    value:
+      status: "REJECTED"
+      summary: "Sprint plan rejected during manager review."
+  success:
+    value:
+      status: "EXECUTED_SUCCESSFULLY"
+      summary: "Sprint plan approved and tasks scheduled."

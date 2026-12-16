@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+version: 1
+name: app
+description: Enterprise architecture review workflow nodes with Chief Architect approval gate.
+host: app
+
+workflows:
+  architecture-review: architecture-review
+
+nodes:
+  - name: ArchitectureOrchestrator
+    type: orchestrator
+    workflow: architecture-review
+  - name: ArchitectureWorkflow
+    type: workflow
+    orchestrator: ArchitectureOrchestrator
+  - name: chiefArchitectApprovalGate
+    type: approval
+    workflow: architecture-review

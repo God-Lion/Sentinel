@@ -1,0 +1,14 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+version: 1
+id: media-production
+name: Media Production
+description: Autonomous media production pipeline coordinating creative direction, scriptwriting, storyboarding, and asset packaging with human producer approval.
+workflow: media
+humanApproval: required
+approverRole: creative-director
+schema:
+  designSystemPreset: StudioCinematic
+  auditFields: [reviewerDecision]
+presets: presets.json

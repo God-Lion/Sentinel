@@ -1,0 +1,82 @@
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import Database from 'better-sqlite3';
+import { getHardwareProfile } from '../config/hardware.js';
+
+/** Where the pipeline keeps its SQLite files unless a `PIPELINE_*_DB` setting says otherwise. */
+export const DB_DIR = 'db';
+
+/**
+ * Distinct SQL texts kept compiled per connection. The stores have a few hundred fixed statements; the cap only matters for
+ * SQL assembled at run time (`UPDATE ... SET <whichever columns changed>`), whose variants are few but not fixed.
+ * Sized generously on 32 GB RAM hosts so runtime-shaped queries stay compiled in memory.
+ */
+const STATEMENT_CACHE_LIMIT = 2048;
+
+function applyPragma(db: Database.Database, pragma: string): void {
+  try {
+    db.pragma(pragma);
+  } catch {
+    // Special or read-only connections ignore unsupported pragmas gracefully
+  }
+}
+
+/**
+ * Tunes SQLite for abundant system RAM (64 MB page cache + in-RAM temp B-trees) and fast NVMe storage
+ * (WAL concurrency + 256 MB memory-mapped file window + bounded 64 MB WAL journal).
+ */
+function tuneDatabase(db: Database.Database, file: string): void {
+  const hw = getHardwareProfile();
+  const isMemory = file === ':memory:' || file.startsWith('file::memory:');
+
+  applyPragma(db, 'temp_store = MEMORY');
+  applyPragma(db, `cache_size = -${hw.sqliteCacheKb}`);
+
+  if (!isMemory) {
+    applyPragma(db, 'journal_mode = WAL');
+    applyPragma(db, 'synchronous = NORMAL');
+    applyPragma(db, `mmap_size = ${hw.sqliteMmapBytes}`);
+    applyPragma(db, 'journal_size_limit = 67108864');
+    applyPragma(db, 'busy_timeout = 5000');
+  }
+}
+
+/**
+ * Makes `db.prepare(sql)` compile each distinct SQL text once per connection and hand the same statement back afterwards.
+ * Every store calls `prepare` inline on each query, which makes SQLite parse and plan the same text again each time.
+ * A statement keeps no state between calls (parameters are bound by each `get`/`all`/`run`), so sharing one is safe as long
+ * as nobody changes how it returns rows (`pluck`, `raw`, `safeIntegers`) or runs it re-entrantly from inside its own `iterate`.
+ */
+function memoizePrepare(db: Database.Database): void {
+  const prepare = db.prepare.bind(db) as (sql: string) => Database.Statement;
+  const close = db.close.bind(db);
+  const cache = new Map<string, Database.Statement>();
+
+  db.prepare = ((sql: string) => {
+    const hit = cache.get(sql);
+    if (hit) {
+      // Re-insert so the map's order is least-recently-used first
+      cache.delete(sql);
+      cache.set(sql, hit);
+      return hit;
+    }
+    const statement = prepare(sql);
+    cache.set(sql, statement);
+    if (cache.size > STATEMENT_CACHE_LIMIT) cache.delete(cache.keys().next().value as string);
+    return statement;
+  }) as typeof db.prepare;
+
+  db.close = () => {
+    cache.clear();
+    return close();
+  };
+}
+
+/** Opens a SQLite file, creating the folder it lives in first (SQLite will not). `:memory:` needs no folder. */
+export function openDatabase(file: string): Database.Database {
+  if (file !== ':memory:' && !file.startsWith('file:')) mkdirSync(dirname(file), { recursive: true });
+  const db = new Database(file);
+  tuneDatabase(db, file);
+  memoizePrepare(db);
+  return db;
+}

@@ -1,0 +1,64 @@
+/** Observability API: run execution trace waterfalls, OTLP export, SLM savings, and shadow A/B evals. */
+import { NEXT, type ApiHandler } from './types.js';
+import { runTraceCollector, toOtlpPayload } from '../../telemetry/trace_store.js';
+import { getImprovementStore } from '../../improvement/store.js';
+import { getCachedShadowReport, runShadowReplay } from '../../improvement/shadow_eval.js';
+
+export const observabilityRoutes: ApiHandler = async (rq, deps) => {
+  const { req, res, url, sendJson, sendJsonUnredacted, readJson } = rq;
+
+  if (url.pathname === '/api/observability/traces') {
+    if (req.method !== 'GET') return sendJson(res, 405, { error: 'Use GET' });
+    const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 25, 100));
+    return sendJsonUnredacted(res, 200, { traces: runTraceCollector.listTraces(limit) });
+  }
+
+  if (url.pathname === '/api/observability/savings') {
+    if (req.method !== 'GET') return sendJson(res, 405, { error: 'Use GET' });
+    return sendJsonUnredacted(res, 200, { summary: runTraceCollector.savingsSummary() });
+  }
+
+  const traceOtlpMatch = /^\/api\/observability\/traces\/([^/]+)\/otlp$/.exec(url.pathname);
+  if (traceOtlpMatch) {
+    if (req.method !== 'GET') return sendJson(res, 405, { error: 'Use GET' });
+    const id = decodeURIComponent(traceOtlpMatch[1]!);
+    const trace = runTraceCollector.getTrace(id);
+    if (!trace) return sendJson(res, 404, { error: `Trace not found for '${id}'` });
+    return sendJsonUnredacted(res, 200, toOtlpPayload(trace));
+  }
+
+  const traceMatch = /^\/api\/observability\/traces\/([^/]+)$/.exec(url.pathname);
+  if (traceMatch) {
+    if (req.method !== 'GET') return sendJson(res, 405, { error: 'Use GET' });
+    const id = decodeURIComponent(traceMatch[1]!);
+    const trace = runTraceCollector.getTrace(id);
+    if (!trace) return sendJson(res, 404, { error: `Trace not found for '${id}'` });
+    return sendJsonUnredacted(res, 200, { trace });
+  }
+
+  const shadowMatch = /^\/api\/improvements\/(\d+)\/shadow-eval$/.exec(url.pathname);
+  if (shadowMatch) {
+    const improvements = deps.needImprovements();
+    const id = Number(shadowMatch[1]);
+    if (req.method === 'GET') {
+      return sendJsonUnredacted(res, 200, { report: getCachedShadowReport(id) ?? null });
+    }
+    if (req.method === 'POST') {
+      const body = ((await readJson(req)) ?? {}) as { limit?: unknown };
+      const limit = typeof body.limit === 'number' && Number.isFinite(body.limit) ? body.limit : 10;
+      const proposal = improvements.get(id);
+      const diff = improvements.diff(id);
+      const runs = getImprovementStore().recentRuns({ profile: proposal.profile, limit: 100 });
+      const report = await runShadowReplay({
+        proposal,
+        baselineContent: diff.current,
+        runs,
+        limit,
+      });
+      return sendJsonUnredacted(res, 200, { report });
+    }
+    return sendJson(res, 405, { error: 'Use GET or POST' });
+  }
+
+  return NEXT;
+};

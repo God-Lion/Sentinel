@@ -1,0 +1,130 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { delimiter, resolve } from 'node:path';
+import {
+  bashRunsFullSuite,
+  checkConfigRewrite,
+  gateVerification,
+  isFullSuiteCommand,
+  isTypecheckOrBuild,
+  resetRunGuards,
+} from '../src/core/runtime/run_guards.js';
+import { resolveAllowedRoots } from '../src/core/server/allowed_roots.js';
+import { runInScope } from '../src/core/runtime/run_scope.js';
+import { parseEngineTarget } from '../src/core/improvement/operations.js';
+
+beforeEach(() => resetRunGuards());
+afterEach(() => resetRunGuards());
+
+describe('config rewrite breaker', () => {
+  it('allows two writes of tsconfig.json and refuses the third', () => {
+    expect(checkConfigRewrite('tsconfig.json')).toBeNull();
+    expect(checkConfigRewrite('./tsconfig.json')).toBeNull();
+    expect(checkConfigRewrite('tsconfig.json')).toMatch(/already been written 2 times/);
+  });
+
+  it('counts each file on its own and ignores source files', () => {
+    expect(checkConfigRewrite('tsconfig.json')).toBeNull();
+    expect(checkConfigRewrite('tsconfig.json')).toBeNull();
+    expect(checkConfigRewrite('package.json')).toBeNull();
+    for (let i = 0; i < 5; i++) expect(checkConfigRewrite('src/index.ts')).toBeNull();
+  });
+
+  it('keeps separate counts per run scope', () => {
+    const a = {};
+    const b = {};
+    runInScope(a, () => {
+      checkConfigRewrite('tsconfig.json');
+      checkConfigRewrite('tsconfig.json');
+      expect(checkConfigRewrite('tsconfig.json')).not.toBeNull();
+    });
+    runInScope(b, () => expect(checkConfigRewrite('tsconfig.json')).toBeNull());
+  });
+});
+
+describe('command classification', () => {
+  it('tells the whole suite from a targeted run', () => {
+    expect(isFullSuiteCommand('npm test')).toBe(true);
+    expect(isFullSuiteCommand('pnpm run test')).toBe(true);
+    expect(isFullSuiteCommand('pnpm test -- --bail')).toBe(true);
+    expect(isFullSuiteCommand('pnpm test -- test/a.test.ts')).toBe(false);
+    expect(isFullSuiteCommand('pnpm test -t parser')).toBe(false);
+    expect(isFullSuiteCommand('pnpm run build')).toBe(false);
+  });
+
+  it('finds the suite inside a bash line, but not a search that mentions it', () => {
+    expect(bashRunsFullSuite('cd src && npm test')).toBe(true);
+    expect(bashRunsFullSuite('pnpm exec vitest run')).toBe(true);
+    expect(bashRunsFullSuite('pnpm exec vitest run test/a.test.ts')).toBe(false);
+    expect(bashRunsFullSuite('grep -rn "npm test" docs')).toBe(false);
+  });
+
+  it('recognises type-checks and builds only as commands', () => {
+    expect(isTypecheckOrBuild('npx tsc --noEmit')).toBe(true);
+    expect(isTypecheckOrBuild('pnpm run typecheck')).toBe(true);
+    expect(isTypecheckOrBuild('pnpm build')).toBe(true);
+    expect(isTypecheckOrBuild('grep -rn build src')).toBe(false);
+    expect(isTypecheckOrBuild('npm test')).toBe(false);
+  });
+});
+
+describe('verification gate', () => {
+  it('refuses a third whole-suite run but not targeted ones', () => {
+    expect(gateVerification('npm test').refusal).toBeNull();
+    expect(gateVerification('npm test').refusal).toBeNull();
+    expect(gateVerification('npm test').refusal).toMatch(/whole test suite/);
+    expect(gateVerification('pnpm test -- test/a.test.ts').refusal).toBeNull();
+  });
+
+  it('hints after two failed type-checks and refuses after three, until one passes', () => {
+    const run = (status: 'SUCCESS' | 'FAILED') => {
+      const gate = gateVerification('npx tsc --noEmit');
+      return { gate, hint: gate.refusal ? null : gate.record(status) };
+    };
+    expect(run('FAILED').hint).toBeNull();
+    expect(run('FAILED').hint).toMatch(/failed 2 times in a row/);
+    expect(run('FAILED').gate.refusal).toBeNull();
+    expect(gateVerification('npx tsc --noEmit').refusal).toMatch(/failed 3 times in a row/);
+    // the counter only moves on a run that went ahead, so a refusal cannot be "passed" by waiting
+    expect(gateVerification('pnpm run typecheck').refusal).not.toBeNull();
+  });
+
+  it('resets the streak on success', () => {
+    for (let i = 0; i < 2; i++) gateVerification('npx tsc --noEmit').record('FAILED');
+    gateVerification('npx tsc --noEmit').record('SUCCESS');
+    for (let i = 0; i < 2; i++) expect(gateVerification('npx tsc --noEmit').refusal).toBeNull();
+  });
+
+  it('honours the off switch', () => {
+    process.env.PIPELINE_FULL_SUITE_LIMIT = 'off';
+    try {
+      for (let i = 0; i < 5; i++) expect(gateVerification('npm test').refusal).toBeNull();
+    } finally {
+      delete process.env.PIPELINE_FULL_SUITE_LIMIT;
+    }
+  });
+});
+
+describe('allowed roots', () => {
+  it('defaults to the workspace instead of the whole disk', () => {
+    expect(resolveAllowedRoots({}, 'GODLION', './workspace')).toEqual([resolve('./workspace')]);
+    expect(resolveAllowedRoots({ GODLION_ALLOWED_ROOTS: '  ' }, 'GODLION', './workspace')).toEqual([resolve('./workspace')]);
+  });
+
+  it('uses what is set, and only * opens every folder', () => {
+    expect(resolveAllowedRoots({ GODLION_ALLOWED_ROOTS: ['a', 'b'].join(delimiter) }, 'GODLION')).toEqual(['a', 'b']);
+    expect(resolveAllowedRoots({ GODLION_ALLOWED_ROOTS: '*' }, 'GODLION')).toEqual([]);
+  });
+
+  it('lets the profile setting win over the shared PIPELINE_ALLOWED_ROOTS', () => {
+    const env = { PIPELINE_ALLOWED_ROOTS: 'shared', GODLION_ALLOWED_ROOTS: 'own' };
+    expect(resolveAllowedRoots(env, 'GODLION')).toEqual(['own']);
+    expect(resolveAllowedRoots(env, 'SERAFORT')).toEqual(['shared']);
+  });
+});
+
+describe('autonomic self-reflection', () => {
+  it('names a target the improver routes (a bare src/core/ matched none and failed every reflection)', () => {
+    expect(() => parseEngineTarget('src/core/')).toThrow();
+    expect(parseEngineTarget('src/core/runtime')).toMatchObject({ target: 'src/core/runtime' });
+  });
+});

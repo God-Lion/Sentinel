@@ -1,0 +1,17 @@
+[
+  {
+    "title": "Review Elevated Cloud IAM Role Request",
+    "description": "Evaluate temporary privileged administrator access request against blast radius policies and MFA requirements.",
+    "isHighImpact": true
+  },
+  {
+    "title": "Draft Postmortem for VPN Outage",
+    "description": "Investigate root cause of gateway timeout, calculate downtime impact, and outline preventative network firewall rules.",
+    "isHighImpact": false
+  },
+  {
+    "title": "Provision Developer Laptop & License Stack",
+    "description": "Catalog workstation hardware specs, software seat licenses, security agent enrollments, and asset depreciation schedule.",
+    "isHighImpact": true
+  }
+]

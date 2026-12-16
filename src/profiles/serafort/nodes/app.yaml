@@ -1,0 +1,153 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+# Node pack: every ADK node the application exposes, declared as data. The generic engine
+# (src/core/pipelines/nodes.ts) builds them; nothing here is TypeScript.
+#
+# Node types: orchestrator, workflow, approval, stage, agent, alias (see src/core/pipelines/nodes.ts; a new type is
+# one registerNodeType call). `scope` / `args` of a stage node and `prompt` / `output` of an agent node are
+# templates over `input`, the value the node is called with.
+
+version: 1
+name: app
+description: The enterprise and partner workflows and the stage nodes callers may run on their own.
+
+# Host that supplies workspace, journal, sessions, telemetry and the engineering actions (src/core/app/host.ts)
+host: app
+
+# Aliases for the workflows (workflows/<id>) this pack uses
+workflows:
+  enterprise: enterprise
+  partner: partner
+
+nodes:
+  # ---- Enterprise: C-suite deliberation, Human Approval gate, product and engineering tiers ----
+  - name: ExecutiveOrchestrator
+    type: orchestrator
+    workflow: enterprise
+  - name: EnterpriseMatrixWorkflow
+    type: workflow
+    orchestrator: ExecutiveOrchestrator
+  # Checkpointed with rerunOnResume; built from the `approval` step of the enterprise workflow
+  - name: humanCoCeoApprovalGate
+    type: approval
+    workflow: enterprise
+
+  # ---- Partner: CTO plan, CISO audit, Human Reviewer authorization, implementation of one task ----
+  - name: PartnerOrchestrator
+    type: orchestrator
+    workflow: partner
+  - name: PartnerWorkflow
+    type: workflow
+    orchestrator: PartnerOrchestrator
+
+  # ---- Tier 1: executive deliberation, runnable on its own ----
+  - name: CeoDecompositionNode
+    type: stage
+    workflow: enterprise
+    stage: ceo_decomposition
+    scope:
+      request: "{{ input.initiative ?? input }}"
+
+  - name: CtoPlanningNode
+    type: stage
+    workflow: enterprise
+    stage: cto_planning
+    scope:
+      request: "{{ input.initiative ?? input }}"
+
+  - name: CisoAuditNode
+    type: stage
+    workflow: enterprise
+    stage: ciso_audit
+    scope:
+      request: "{{ input.initiative ?? input }}"
+      # A stage run on its own is not re-auditing a remediation (the flow sets these)
+      remediating: false
+      remediationFindings: []
+
+  - name: CfoBudgetNode
+    type: stage
+    workflow: enterprise
+    stage: cfo_budget
+    scope:
+      request: "{{ input.initiative ?? input }}"
+
+  # ---- Enterprise stages, runnable on their own ----
+  - name: WorkspaceInquiryNode
+    type: stage
+    workflow: enterprise
+    stage: workspace_inquiry
+
+  - name: ProductManagementNode
+    type: stage
+    workflow: enterprise
+    stage: product_management
+    scope:
+      request: "{{ input.initiative ?? input }}"
+      executiveBrief: "{{ input.brief }}"
+      recalled:
+        text: "{{ input.lessons }}"
+
+  - name: LeadArchitectNode
+    type: stage
+    workflow: enterprise
+    stage: lead_architect
+    scope:
+      request: "{{ input.initiative ?? input }}"
+      stages:
+        product_management: "{{ input.prd }}"
+      recalled:
+        text: "{{ input.lessons }}"
+      attemptsText: "{{ input.failures }}"
+      # A stage run on its own is not remediating an audit (the flow sets these)
+      remediating: false
+      remediationFindings: []
+
+  - name: SoftwareEngineerNode
+    type: stage
+    workflow: enterprise
+    stage: software_engineer
+    scope:
+      request: "{{ input.initiative ?? input }}"
+    args:
+      spec: "{{ input.spec }}"
+      prd: "{{ input.prd }}"
+      feedback: "{{ input.feedback }}"
+      iteration: "{{ input.iteration }}"
+      applyMutations: "{{ input.applyMutations }}"
+
+  - name: UxUiDesignNode
+    type: stage
+    workflow: enterprise
+    stage: ux_ui_design
+    scope:
+      request: "{{ input.initiative ?? input }}"
+
+  - name: DevOpsNode
+    type: stage
+    workflow: enterprise
+    stage: devops_review
+    scope:
+      request: "{{ input.initiative ?? input }}"
+    args:
+      commands: "{{ (input.initiative ?? input).verificationCommands ?? [] }}"
+      commandsOnly: "{{ input.commandsOnly == true }}"
+      subDirectory: "{{ (input.initiative ?? input).verificationSubDirectory }}"
+
+  - name: QualityGateNode
+    type: stage
+    workflow: enterprise
+    stage: quality_gate
+    scope:
+      request: "{{ input.initiative }}"
+    args:
+      mutatedFiles: "{{ input.mutatedFiles }}"
+      devOpsResult: "{{ input.devOpsResult }}"
+      blockedFiles: "{{ input.blockedFiles }}"
+      iteration: "{{ input.iteration }}"
+
+  # Backward-compatible alias for existing tests and integrations
+  - name: CtoExecutionNode
+    type: alias
+    of: SoftwareEngineerNode

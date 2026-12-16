@@ -1,0 +1,417 @@
+/**
+ * Generic OpenAI-compatible chat/completions adapter for ADK (tool calling included). Drives DeepSeek, any local
+ * OpenAI-compatible server (LM Studio, llama.cpp, Ollama) as `provider: 'local'`, and the rest of the frontier ring
+ * (Groq, OpenRouter, Hugging Face, Cerebras, Mistral, Cloudflare Workers AI) — they all speak the same wire format.
+ */
+import { BaseLlm, type BaseLlmConnection, type LlmRequest, type LlmResponse } from '@google/adk';
+import { ProviderHttpError, parseRetryAfterHeader } from '../config/model_ring.js';
+import { SlmRefusedError, currentLane, engineForBaseUrl, getSlmScheduler, markQueuedForModel } from '../models/slm_lanes.js';
+
+export type OpenAiCompatProvider = 'deepseek' | 'local' | 'groq' | 'openrouter' | 'huggingface' | 'cerebras' | 'mistral' | 'cloudflare';
+
+/** Display name for log/error lines; falls back to the raw provider id for one not listed here. */
+const PROVIDER_LABELS: Partial<Record<OpenAiCompatProvider, string>> = {
+  deepseek: 'DeepSeek',
+  groq: 'Groq',
+  openrouter: 'OpenRouter',
+  huggingface: 'Hugging Face',
+  cerebras: 'Cerebras',
+  mistral: 'Mistral',
+  cloudflare: 'Cloudflare Workers AI',
+};
+
+const labelFor = (provider: OpenAiCompatProvider): string => PROVIDER_LABELS[provider] ?? provider;
+
+/** The explicit key, DeepSeek's legacy env fallback (predates callers passing it explicitly), or 'local' for the keyless local backend. */
+const resolveApiKey = (provider: OpenAiCompatProvider, apiKey?: string): string | undefined => {
+  if (apiKey) return apiKey;
+  if (provider === 'local') return 'local';
+  if (provider === 'deepseek') return process.env.DEEPSEEK_API_KEY;
+  return undefined;
+};
+
+export interface DeepSeekOptions {
+  model?: string;
+  apiKey?: string;
+  baseUrl?: string;
+  /** Which backend this is; `local` needs no API key and sends no `response_format` (LM Studio rejects `json_object`). */
+  provider?: OpenAiCompatProvider;
+}
+
+const lowerTypes = (s: any): any => {
+  if (Array.isArray(s)) return s.map(lowerTypes);
+  if (s && typeof s === 'object') {
+    return Object.fromEntries(
+      Object.entries(s).map(([k, v]) => [k, k === 'type' && typeof v === 'string' ? v.toLowerCase() : lowerTypes(v)]),
+    );
+  }
+  return s;
+};
+
+export function toOpenAiMessages(req: LlmRequest): any[] {
+  const msgs: any[] = [];
+  const sys = (req.config as any)?.systemInstruction;
+  const sysText =
+    typeof sys === 'string' ? sys : (sys?.parts ?? []).map((p: any) => p.text ?? '').join('\n');
+  if (sysText) msgs.push({ role: 'system', content: sysText });
+  let n = 0;
+  for (const c of req.contents ?? []) {
+    const parts: any[] = c.parts ?? [];
+    const text = parts.filter((p) => p.text && !p.thought).map((p) => p.text).join('');
+    const calls = parts.filter((p) => p.functionCall);
+    const responses = parts.filter((p) => p.functionResponse);
+    if (c.role === 'model') {
+      msgs.push({
+        role: 'assistant',
+        content: text || null,
+        ...(calls.length && {
+          tool_calls: calls.map((p) => ({
+            id: p.functionCall.id ?? `call_${p.functionCall.name}_${n++}`,
+            type: 'function',
+            function: { name: p.functionCall.name, arguments: JSON.stringify(p.functionCall.args ?? {}) },
+          })),
+        }),
+      });
+    } else {
+      for (const p of responses) {
+        msgs.push({
+          role: 'tool',
+          tool_call_id: p.functionResponse.id ?? `call_${p.functionResponse.name}_${n - 1}`,
+          content: JSON.stringify(p.functionResponse.response ?? {}),
+        });
+      }
+      if (text) msgs.push({ role: 'user', content: text });
+    }
+  }
+  return msgs;
+}
+
+export function toOpenAiTools(req: LlmRequest): any[] | undefined {
+  const decls = ((req.config as any)?.tools ?? []).flatMap((t: any) => t.functionDeclarations ?? []);
+  if (!decls.length) return undefined;
+  return decls.map((d: any) => ({
+    type: 'function',
+    function: {
+      name: d.name,
+      description: d.description ?? '',
+      parameters: d.parametersJsonSchema ?? lowerTypes(d.parameters) ?? { type: 'object', properties: {} },
+    },
+  }));
+}
+
+export function pruneMessagesForContext(messages: any[], targetMaxChars: number): any[] {
+  let totalChars = 0;
+  for (const m of messages) {
+    if (typeof m.content === 'string') totalChars += m.content.length;
+  }
+  if (totalChars <= targetMaxChars) return messages;
+
+  const result = messages.map((m) => ({ ...m }));
+  // 1. Truncate oversized individual messages (> 6000 chars)
+  for (let i = 0; i < result.length; i++) {
+    const m = result[i];
+    if (typeof m.content === 'string' && m.content.length > 6000) {
+      const isSystem = m.role === 'system';
+      const isLast = i === result.length - 1;
+      if (isSystem) {
+        const head = m.content.slice(0, 4000);
+        const tail = m.content.slice(-2000);
+        m.content = `${head}\n\n[...system instruction clipped for local model context budget...]\n\n${tail}`;
+      } else if (isLast) {
+        const head = m.content.slice(0, 5000);
+        const tail = m.content.slice(-3000);
+        m.content = `${head}\n\n[...prompt content clipped for local model context budget...]\n\n${tail}`;
+      } else {
+        const head = m.content.slice(0, 1500);
+        m.content = `${head}\n[...message clipped for context...]`;
+      }
+    }
+  }
+
+  // Recalculate
+  totalChars = result.reduce((s, m) => s + (typeof m.content === 'string' ? m.content.length : 0), 0);
+  if (totalChars <= targetMaxChars) return result;
+
+  // 2. Drop older intermediate turns (keep system at index 0 and last 2 messages)
+  while (result.length > 3 && totalChars > targetMaxChars) {
+    const dropped = result.splice(1, 1)[0];
+    if (typeof dropped.content === 'string') {
+      totalChars -= dropped.content.length;
+    }
+  }
+
+  // 3. Final emergency clamp on any remaining large message if still over budget
+  if (totalChars > targetMaxChars) {
+    const budgetPerMsg = Math.floor(targetMaxChars / Math.max(1, result.length));
+    for (const m of result) {
+      if (typeof m.content === 'string' && m.content.length > budgetPerMsg) {
+        m.content = m.content.slice(0, Math.max(100, budgetPerMsg)) + '\n[...truncated to fit context...]';
+      }
+    }
+  }
+
+  return result;
+}
+
+/** One finished chat message (and its token usage) as the single response ADK expects. */
+function completion(msg: any, usage?: any): LlmResponse {
+  let text = msg.content ?? '';
+  if (!text && msg.reasoning_content) {
+    text = String(msg.reasoning_content).trim();
+  }
+  const parts: any[] = [];
+  if (text) parts.push({ text });
+  for (const tc of msg.tool_calls ?? []) {
+    let args = {};
+    try {
+      args = JSON.parse(tc.function.arguments || '{}');
+    } catch {
+      /* leave empty */
+    }
+    parts.push({ functionCall: { id: tc.id, name: tc.function.name, args } });
+  }
+  return {
+    content: { role: 'model', parts },
+    usageMetadata: usage && {
+      promptTokenCount: usage.prompt_tokens,
+      candidatesTokenCount: usage.completion_tokens,
+      totalTokenCount: usage.total_tokens ?? (usage.prompt_tokens ?? 0) + (usage.completion_tokens ?? 0),
+    },
+  } as LlmResponse;
+}
+
+/** The JSON payloads of a server-sent-events body (`data: {...}` lines), until `[DONE]` or the end of the body. */
+export async function* sseJson(body: ReadableStream<Uint8Array>): AsyncGenerator<any, void> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  const payload = (line: string): any | typeof DONE | undefined => {
+    if (!line.startsWith('data:')) return undefined;
+    const data = line.slice(5).trim();
+    if (data === '[DONE]') return DONE;
+    try {
+      return data ? JSON.parse(data) : undefined;
+    } catch {
+      return undefined; // a keep-alive or a line cut short: the next one carries on
+    }
+  };
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let newline: number;
+      while ((newline = buffer.indexOf('\n')) >= 0) {
+        const found = payload(buffer.slice(0, newline).replace(/\r$/, ''));
+        buffer = buffer.slice(newline + 1);
+        if (found === DONE) return;
+        if (found !== undefined) yield found;
+      }
+    }
+    const last = payload(buffer.trim());
+    if (last !== undefined && last !== DONE) yield last;
+  } finally {
+    // Closing early (an abort, [DONE]) frees the server's slot instead of leaving it generating into nothing
+    await reader.cancel().catch(() => {});
+  }
+}
+const DONE = Symbol('sse-done');
+
+/** How often a streamed turn reports progress to the runner, at most. A token at a time would only add noise. */
+const PARTIAL_EVERY_MS = 200;
+
+/**
+ * Reads a streamed chat completion. Yields partial responses as tokens arrive (the runner counts each as a sign of life), then
+ * one final response with the whole message, as when the server does not stream.
+ */
+export async function* readChatStream(body: ReadableStream<Uint8Array>, now: () => number = Date.now): AsyncGenerator<LlmResponse, void> {
+  let content = '';
+  let reasoning = '';
+  let usage: any;
+  const calls = new Map<number, { id?: string; name: string; arguments: string }>();
+  let pending = '';
+  let lastPartialAt = 0;
+  for await (const chunk of sseJson(body)) {
+    if (chunk.usage) usage = chunk.usage;
+    const delta = chunk.choices?.[0]?.delta;
+    if (!delta) continue;
+    if (delta.content) {
+      content += delta.content;
+      pending += delta.content;
+    }
+    if (delta.reasoning_content) reasoning += delta.reasoning_content;
+    for (const tc of delta.tool_calls ?? []) {
+      const call = calls.get(tc.index ?? 0) ?? { name: '', arguments: '' };
+      if (tc.id) call.id = tc.id;
+      if (tc.function?.name) call.name += tc.function.name;
+      if (tc.function?.arguments) call.arguments += tc.function.arguments;
+      calls.set(tc.index ?? 0, call);
+    }
+    const at = now();
+    if (at - lastPartialAt >= PARTIAL_EVERY_MS) {
+      lastPartialAt = at;
+      // Thinking and tool-call tokens are progress too, but are no part of the answer: an empty thought part carries the beat
+      const parts = pending ? [{ text: pending }] : [{ text: '', thought: true }];
+      pending = '';
+      yield { content: { role: 'model', parts }, partial: true } as LlmResponse;
+    }
+  }
+  yield completion(
+    {
+      content,
+      reasoning_content: reasoning,
+      tool_calls: [...calls.entries()].sort(([a], [b]) => a - b).map(([, c]) => ({ id: c.id, function: { name: c.name, arguments: c.arguments } })),
+    },
+    usage,
+  );
+}
+
+export class DeepSeekLlm extends BaseLlm {
+  static override readonly supportedModels = [/^deepseek-.*/];
+  private apiKey?: string;
+  private baseUrl: string;
+  readonly provider: OpenAiCompatProvider;
+
+  constructor(opts: DeepSeekOptions = {}) {
+    super({ model: opts.model ?? 'deepseek-chat' });
+    this.provider = opts.provider ?? 'deepseek';
+    this.apiKey = opts.apiKey;
+    this.baseUrl = (opts.baseUrl ?? 'https://api.deepseek.com').replace(/\/$/, '');
+  }
+
+  async *generateContentAsync(
+    req: LlmRequest,
+    stream?: boolean,
+    abortSignal?: AbortSignal,
+  ): AsyncGenerator<LlmResponse, void> {
+    if (this.provider !== 'local') {
+      yield* this.generate(req, stream, abortSignal);
+      return;
+    }
+    // A local model serves one call (LM Studio) or a few (Ollama) at a time: take a slot for THIS call, not for the whole run,
+    // so a person's message gets in between an agent's turns, and maintenance is cut off when one arrives (see slm_lanes.ts)
+    const engine = engineForBaseUrl(this.baseUrl);
+    const lane = currentLane() ?? 'agent';
+    // While it waits, the run must not take the silence for a stalled model
+    markQueuedForModel(abortSignal, true);
+    const admission = await getSlmScheduler()
+      .acquire(engine, lane, { queue: true, ...(abortSignal && { signal: abortSignal }) })
+      .finally(() => markQueuedForModel(abortSignal, false));
+    if (!admission.ok) {
+      if (admission.reason === 'aborted') throw abortSignal?.reason ?? new Error('aborted');
+      throw new SlmRefusedError(engine, lane, admission.reason);
+    }
+    const { lease } = admission;
+    try {
+      yield* this.generate(req, stream, abortSignal ? AbortSignal.any([abortSignal, lease.signal]) : lease.signal);
+    } finally {
+      lease.release();
+    }
+  }
+
+  private async *generate(
+    req: LlmRequest,
+    stream?: boolean,
+    abortSignal?: AbortSignal,
+  ): AsyncGenerator<LlmResponse, void> {
+    const local = this.provider === 'local';
+    const label = labelFor(this.provider);
+    // Only a local model is streamed: the runner reads the tokens as a sign of life, so a slow one is not mistaken for a stalled one
+    const streaming = local && stream === true;
+    const key = resolveApiKey(this.provider, this.apiKey);
+    if (!key) throw new Error(`${label} API key is not set`);
+    const cfg: any = req.config ?? {};
+
+    // Context budgeting for local models
+    const envCtx = Number(process.env.LOCAL_LLM_MAX_CONTEXT_TOKENS || process.env.LOCAL_LLM_CONTEXT_LENGTH || 32768);
+    const maxOutputTokens = cfg.maxOutputTokens ?? 2048;
+    const promptTokenBudget = Math.max(2048, envCtx - maxOutputTokens - 512);
+    const initialCharBudget = Math.floor(promptTokenBudget * 3.4);
+
+    let messages = toOpenAiMessages(req);
+    if (local) {
+      messages = pruneMessagesForContext(messages, initialCharBudget);
+    }
+    const tools = toOpenAiTools(req);
+
+    const makeBody = (msgs: any[]) => {
+      const b: any = {
+        model: this.model,
+        messages: msgs,
+        tools,
+        temperature: cfg.temperature,
+        max_tokens: cfg.maxOutputTokens,
+      };
+      if (!local && cfg.responseMimeType === 'application/json') b.response_format = { type: 'json_object' };
+      if (streaming) {
+        b.stream = true;
+        b.stream_options = { include_usage: true };
+      }
+      return b;
+    };
+
+    let body = makeBody(messages);
+
+    let res = await fetch(`${this.baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+      body: JSON.stringify(body),
+      signal: abortSignal,
+    });
+
+    // Reactive remediation on context size exceed (e.g. LM Studio 400 exceed_context_size_error)
+    if (!res.ok && local && res.status === 400) {
+      const errText = await res.text();
+      const isContextOverflow =
+        errText.includes('exceed_context_size_error') ||
+        errText.includes('exceeds the available context size') ||
+        /n_ctx|n_prompt_tokens/.test(errText);
+
+      if (isContextOverflow) {
+        let detectedCtx = 8192;
+        const ctxMatch = /"n_ctx":\s*(\d+)/.exec(errText) || /available context size \((\d+) tokens\)/.exec(errText);
+        if (ctxMatch) {
+          detectedCtx = Number(ctxMatch[1]);
+        }
+        const safeRetryTokenBudget = Math.max(1024, detectedCtx - (cfg.maxOutputTokens || 1024) - 256);
+        const retryCharBudget = Math.floor(safeRetryTokenBudget * 3.2);
+
+        console.warn(`[LocalLLM] Request exceeded local context size (${detectedCtx} tokens). Auto-remediating prompt down to ~${safeRetryTokenBudget} tokens and retrying...`);
+
+        const pruned = pruneMessagesForContext(messages, retryCharBudget);
+        body = makeBody(pruned);
+
+        res = await fetch(`${this.baseUrl}/chat/completions`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+          body: JSON.stringify(body),
+          signal: abortSignal,
+        });
+
+        if (!res.ok) {
+          throw new Error(`Local LLM API 400 (after context remediation): ${(await res.text()).slice(0, 500)}`);
+        }
+      } else {
+        throw new Error(`Local LLM API 400: ${errText.slice(0, 500)}`);
+      }
+    } else if (!res.ok) {
+      throw new ProviderHttpError(
+        `${local ? 'Local LLM' : label} API ${res.status}: ${(await res.text()).slice(0, 500)}`,
+        res.status,
+        parseRetryAfterHeader(res.headers.get('retry-after')),
+      );
+    }
+    // Which provider answered travels with the response, so the token meter can price each call by who made it
+    const tag = (r: LlmResponse): LlmResponse => ({ ...r, customMetadata: { ...(r as { customMetadata?: object }).customMetadata, provider: this.provider } }) as LlmResponse;
+    if (streaming && res.body) {
+      for await (const r of readChatStream(res.body)) yield tag(r);
+      return;
+    }
+    const data: any = await res.json();
+    yield tag(completion(data.choices?.[0]?.message ?? {}, data.usage));
+  }
+
+  async connect(_req: LlmRequest): Promise<BaseLlmConnection> {
+    throw new Error('DeepSeekLlm does not support live connections');
+  }
+}

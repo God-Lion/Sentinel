@@ -1,0 +1,88 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
+import * as fs from 'fs/promises';
+import * as os from 'os';
+import * as path from 'path';
+import { createWorktree, removeWorktree, stageChanges } from '../src/core/runtime/worktree.js';
+
+const run = promisify(execFile);
+const git = (cwd: string, ...args: string[]) => run('git', args, { cwd }).then((r) => r.stdout.trim());
+const exists = (p: string) => fs.lstat(p).then(() => true, () => false);
+
+describe('the ephemeral worktree', () => {
+  let repo: string;
+  let wt: string;
+
+  beforeEach(async () => {
+    repo = await fs.mkdtemp(path.join(os.tmpdir(), 'wt-repo-'));
+    await git(repo, 'init', '-q', '-b', 'main');
+    await git(repo, 'config', 'user.email', 't@example.com');
+    await git(repo, 'config', 'user.name', 't');
+    await fs.writeFile(path.join(repo, '.gitignore'), 'node_modules/\n.pipeline/\n');
+    await fs.writeFile(path.join(repo, 'a.txt'), 'one\n');
+    await git(repo, 'add', '-A');
+    await git(repo, 'commit', '-q', '-m', 'init');
+    await fs.mkdir(path.join(repo, 'node_modules', 'dep'), { recursive: true });
+    await fs.writeFile(path.join(repo, 'node_modules', 'dep', 'index.js'), 'module.exports = 1;\n');
+    wt = path.join(repo, '.pipeline', 'worktrees', 'run-1');
+  });
+  afterEach(async () => {
+    await fs.rm(repo, { recursive: true, force: true });
+  });
+
+  it('links node_modules so the run can build, and leaves the link out of what it stages', async () => {
+    const tree = await createWorktree(repo, wt, 'agent/task-1');
+    expect(tree.dependenciesLinked).toBe(true);
+    expect(await fs.readFile(path.join(wt, 'node_modules', 'dep', 'index.js'), 'utf8')).toContain('module.exports');
+
+    await fs.writeFile(path.join(wt, 'a.txt'), 'two\n');
+    await stageChanges(tree);
+    expect((await git(wt, 'diff', '--cached', '--name-only')).split('\n')).toEqual(['a.txt']);
+    await removeWorktree(tree, { keepBranch: false });
+  });
+
+  it('removes the worktree and its branch without touching the main checkout\'s node_modules', async () => {
+    const tree = await createWorktree(repo, wt, 'agent/task-1');
+    expect(await removeWorktree(tree, { keepBranch: false })).toEqual([]);
+    expect(await exists(wt)).toBe(false);
+    expect(await git(repo, 'branch', '--list', 'agent/*')).toBe('');
+    expect(await fs.readFile(path.join(repo, 'node_modules', 'dep', 'index.js'), 'utf8')).toContain('module.exports');
+  });
+
+  it('keeps the branch when a commit was made on it, because that may be the only copy of the work', async () => {
+    const tree = await createWorktree(repo, wt, 'agent/task-1');
+    await fs.writeFile(path.join(wt, 'a.txt'), 'two\n');
+    await stageChanges(tree);
+    await git(wt, 'commit', '-q', '-m', 'work');
+    await removeWorktree(tree, { keepBranch: true });
+    expect(await exists(wt)).toBe(false);
+    expect(await git(repo, 'branch', '--list', 'agent/*')).toContain('agent/task-1');
+  });
+
+  it('lets a retry of the same id start clean after a run that left everything behind', async () => {
+    await createWorktree(repo, wt, 'agent/task-1');
+    // No cleanup: the process died. The retry gets the same folder and branch name.
+    const again = await createWorktree(repo, wt, 'agent/task-1');
+    expect(await exists(path.join(wt, 'a.txt'))).toBe(true);
+    expect(await removeWorktree(again, { keepBranch: false })).toEqual([]);
+    expect(await git(repo, 'branch', '--list', 'agent/*')).toBe('');
+  });
+
+  it('does not commit the link in a repository that does not ignore node_modules', async () => {
+    await fs.writeFile(path.join(repo, '.gitignore'), '.pipeline/\n');
+    await git(repo, 'commit', '-q', '-am', 'stop ignoring node_modules');
+    const tree = await createWorktree(repo, wt, 'agent/task-1');
+    await fs.writeFile(path.join(wt, 'a.txt'), 'two\n');
+    await stageChanges(tree);
+    expect((await git(wt, 'diff', '--cached', '--name-only')).split('\n')).toEqual(['a.txt']);
+    await removeWorktree(tree, { keepBranch: false });
+  });
+
+  it('works without a node_modules to link', async () => {
+    await fs.rm(path.join(repo, 'node_modules'), { recursive: true, force: true });
+    const tree = await createWorktree(repo, wt, 'agent/task-1');
+    expect(tree.dependenciesLinked).toBe(false);
+    await removeWorktree(tree, { keepBranch: false });
+  });
+});

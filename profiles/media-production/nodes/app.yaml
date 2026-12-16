@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+version: 1
+name: app
+description: Media production workflow nodes and producer approval gate.
+host: app
+
+workflows:
+  media: media
+
+nodes:
+  - name: MediaOrchestrator
+    type: orchestrator
+    workflow: media
+  - name: MediaWorkflow
+    type: workflow
+    orchestrator: MediaOrchestrator
+  - name: producerApprovalGate
+    type: approval
+    workflow: media

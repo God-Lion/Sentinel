@@ -1,0 +1,20 @@
+{
+  "initiativeId": "initiative-prod-passkey-01",
+  "title": "Deploy High-Assurance Passkey WebAuthn Layer",
+  "description": "Implement biometric WebAuthn Level 3 authentication and rotate session encryption secrets.",
+  "requestedBy": "SecOps Director",
+  "isHighImpact": true,
+  "allocatedBudgetUsd": 250,
+  "targetDirectory": "src/security",
+  "fileMutations": [
+    {
+      "filePath": "src/security/passkey_authenticator.ts",
+      "content": "// Production Passkey Authenticator\nexport const passkeyAuthenticator = {\n  version: '2.0.0',\n  assuranceLevel: 'FIDO2_L3_BIOMETRIC',\n  verifyUser: () => ({ verified: true, timestamp: Date.now() }),\n};\n"
+    }
+  ],
+  "claudeCodeTask": {
+    "prompt": "Generate unit tests for passkeyAuthenticator verifying tamper resistance",
+    "workingDir": "src/security",
+    "maxTurns": 3
+  }
+}

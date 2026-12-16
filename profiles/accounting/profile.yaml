@@ -1,0 +1,15 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+version: 1
+id: accounting
+name: Accounting & Finance
+description: Autonomous financial reconciliation, spreadsheet formula audit, tax analysis, and balance sheet integrity pipeline with finance controller approval.
+workflow: reconciliation
+humanApproval: required
+approverRole: controller
+approvalLabel: Finance Controller Sign-Off
+schema:
+  designSystemPreset: FinancialBentoGlass
+  auditFields: [cfoDecision, controllerDecision, auditTrail]
+presets: presets.json

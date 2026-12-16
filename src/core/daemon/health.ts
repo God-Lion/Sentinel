@@ -1,0 +1,133 @@
+/**
+ * Daemon Health Monitor.
+ *
+ * Continuously aggregates health signals from all subsystem components:
+ * Process memory, uptime, HTTP server, channel adapters, event pollers, and watchdog.
+ */
+import type * as http from 'node:http';
+import type {
+  DaemonHealth,
+  HealthStatus,
+  SubsystemHealth,
+} from './types.js';
+import type { EventPoller } from './event_poller.js';
+import type { ProcessWatchdog } from './watchdog.js';
+import type { ChannelGateway } from '../channels/gateway.js';
+
+export interface HealthMonitorOptions {
+  server?: http.Server;
+  gateway?: ChannelGateway;
+  poller?: EventPoller;
+  watchdog?: ProcessWatchdog;
+}
+
+export class HealthMonitor {
+  private readonly startedAt: number = Date.now();
+  private server?: http.Server;
+  private gateway?: ChannelGateway;
+  private poller?: EventPoller;
+  private watchdog?: ProcessWatchdog;
+
+  constructor(options: HealthMonitorOptions = {}) {
+    this.server = options.server;
+    this.gateway = options.gateway;
+    this.poller = options.poller;
+    this.watchdog = options.watchdog;
+  }
+
+  attachSubsystems(options: HealthMonitorOptions): void {
+    if (options.server) this.server = options.server;
+    if (options.gateway) this.gateway = options.gateway;
+    if (options.poller) this.poller = options.poller;
+    if (options.watchdog) this.watchdog = options.watchdog;
+  }
+
+  /**
+   * Generates a comprehensive health report.
+   */
+  getReport(): DaemonHealth {
+    const now = Date.now();
+    const uptimeSeconds = Math.floor((now - this.startedAt) / 1000);
+    const mem = process.memoryUsage();
+
+    const memoryMb = {
+      rssMb: Math.round(mem.rss / (1024 * 1024)),
+      heapUsedMb: Math.round(mem.heapUsed / (1024 * 1024)),
+      heapTotalMb: Math.round(mem.heapTotal / (1024 * 1024)),
+      externalMb: Math.round(mem.external / (1024 * 1024)),
+    };
+
+    const warnings: string[] = [];
+
+    // Subsystem status inspections
+    const subsystems: SubsystemHealth = {};
+
+    // 1. Server
+    if (this.server) {
+      const isListening = this.server.listening;
+      let port: number | undefined;
+      const addr = this.server.address();
+      if (addr && typeof addr === 'object') {
+        port = addr.port;
+      }
+      subsystems.server = { running: isListening, port };
+      if (!isListening) warnings.push('HTTP API server is not listening');
+    }
+
+    // 2. Channels
+    if (this.gateway) {
+      const isRunning = this.gateway.running;
+      const activeAdapters = this.gateway.listAdapters().length;
+      subsystems.channels = { running: isRunning, activeAdapters };
+    }
+
+    // 3. Pollers
+    if (this.poller) {
+      const pollerStatus = this.poller.getStatus();
+      const activeCount = Object.values(pollerStatus).filter((p) => p.enabled).length;
+      subsystems.pollers = { activeCount, pollers: pollerStatus };
+
+      for (const [id, p] of Object.entries(pollerStatus)) {
+        if (p.errorCount > 0) {
+          warnings.push(`Poller "${id}" encountered ${p.errorCount} consecutive errors`);
+        }
+      }
+    }
+
+    // 4. Watchdog
+    if (this.watchdog) {
+      const wd = this.watchdog.getStatus();
+      subsystems.watchdog = {
+        status: wd.status,
+        restarts: wd.restarts,
+        lastHeartbeat: wd.lastHeartbeat,
+      };
+      if (wd.status === 'recovering') {
+        warnings.push('Watchdog is currently executing recovery');
+      }
+    }
+
+    // Evaluate health state
+    let status: HealthStatus = 'HEALTHY';
+
+    if (
+      (this.server && !this.server.listening) ||
+      (this.watchdog && this.watchdog.getStatus().status === 'recovering') ||
+      memoryMb.heapUsedMb > 1500
+    ) {
+      status = 'UNHEALTHY';
+    } else if (warnings.length > 0) {
+      status = 'DEGRADED';
+    }
+
+    return {
+      status,
+      uptimeSeconds,
+      startedAt: this.startedAt,
+      timestamp: now,
+      memory: memoryMb,
+      subsystems,
+      warnings: warnings.length > 0 ? warnings : undefined,
+    };
+  }
+}

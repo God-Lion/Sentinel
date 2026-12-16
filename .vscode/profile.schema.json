@@ -1,0 +1,68 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Profile Manifest",
+  "description": "A profile.yaml manifest, validated at runtime by RawManifestSchema in src/core/app/profile.ts.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id"],
+  "properties": {
+    "version": { "type": "integer", "const": 1 },
+    "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{1,39}$" },
+    "name": { "type": "string", "minLength": 1 },
+    "description": { "type": "string" },
+    "extends": { "type": "string", "pattern": "^[a-z][a-z0-9-]{1,39}$" },
+    "workflow": { "type": "string", "minLength": 1 },
+    "pack": { "type": "string", "minLength": 1 },
+    "humanApproval": { "type": "string", "enum": ["required", "none"] },
+    "approverRole": { "type": "string" },
+    "approvalLabel": { "type": "string", "description": "Label of the human approval in the UI and notifications." },
+    "governance": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Governance preferences: mode, approver role and the label of the approval.",
+      "properties": {
+        "mode": { "type": "string", "enum": ["dual", "autonomous"], "default": "dual" },
+        "approverRole": { "type": "string", "default": "reviewer" },
+        "approvalLabel": { "type": "string", "default": "Human Reviewer" }
+      }
+    },
+    "envPrefix": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]*$" },
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "designSystemPreset": { "type": "string", "minLength": 1 },
+        "auditFields": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9]*$" } }
+      }
+    },
+    "presets": {
+      "oneOf": [
+        { "type": "string", "minLength": 1 },
+        {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["title", "description", "isHighImpact"],
+            "additionalProperties": false,
+            "properties": {
+              "title": { "type": "string", "minLength": 1 },
+              "description": { "type": "string" },
+              "requestedBy": { "type": "string" },
+              "targetDirectory": { "type": "string" },
+              "isHighImpact": { "type": "boolean" },
+              "allocatedBudgetUsd": { "type": "number" }
+            }
+          }
+        }
+      ]
+    },
+    "ui": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "icon": { "type": "string" },
+        "color": { "type": "string" }
+      }
+    }
+  }
+}

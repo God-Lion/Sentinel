@@ -1,0 +1,100 @@
+services:
+  agent-dev:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      target: builder
+    container_name: agent-pipeline-dev
+    command: pnpm run server:watch
+    ports:
+      - "8787:8787"
+      - "5173:5173"
+    environment:
+      - NODE_ENV=development
+      - SERVER_PORT=8787
+      - PIPELINE_WORKSPACE_DB=/app/db/workspaces
+      - PIPELINE_BOARD_DB=/app/db/board.db
+      - PIPELINE_SCHEDULE_DB=/app/db/schedules.db
+      - PIPELINE_PREFS_DB=/app/db/preferences.db
+      - PIPELINE_LESSONS_DB=/app/db/lessons.db
+      - PIPELINE_RUN_DB=/app/db/run_state.db
+      - PIPELINE_LOG_DIR=/app/logs
+      - MNEMORY_URL=http://mnemory:8050
+      - REDIS_URL=redis://redis:6379
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY:-}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+    volumes:
+      - ../src:/app/src
+      - ../profiles:/app/profiles
+      - ../scripts:/app/scripts
+      - ../db:/app/db
+      - ../workspace:/app/workspace
+      - ../logs:/app/logs
+    depends_on:
+      mnemory:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  mnemory:
+    image: ghcr.io/fpytloun/mnemory:latest
+    container_name: agent-mnemory-dev
+    restart: unless-stopped
+    ports:
+      - "8050:8050"
+    environment:
+      - LLM_API_KEY=${MNEMORY_LLM_API_KEY:-${GEMINI_API_KEY}}
+      - LLM_BASE_URL=${MNEMORY_LLM_BASE_URL:-https://generativelanguage.googleapis.com/v1beta/openai/}
+      - LLM_MODEL=${MNEMORY_LLM_MODEL:-gemini-3.8-flash}
+      - EMBED_API_KEY=${MNEMORY_LLM_API_KEY:-${GEMINI_API_KEY}}
+      - EMBED_BASE_URL=${MNEMORY_LLM_BASE_URL:-https://generativelanguage.googleapis.com/v1beta/openai/}
+      - EMBED_MODEL=${MNEMORY_EMBED_MODEL:-gemini-embedding-001}
+      - EMBED_DIMS=${MNEMORY_EMBED_DIMS:-3072}
+      - MNEMORY_INSTRUCTION_MODE=${MNEMORY_INSTRUCTION_MODE:-proactive}
+      - QDRANT_URL=http://qdrant:6333
+      - MNEMORY_DATA_DIR=/data
+      - MCP_ENABLED=true
+    volumes:
+      - mnemory-dev-data:/data
+    depends_on:
+      qdrant:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8050/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: agent-qdrant-dev
+    restart: unless-stopped
+    ports:
+      - "6333:6333"
+    volumes:
+      - qdrant-dev-data:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:6333/readyz || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: agent-redis-dev
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-dev-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+
+volumes:
+  mnemory-dev-data:
+  qdrant-dev-data:
+  redis-dev-data:

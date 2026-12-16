@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      # Functions and files may not grow past the budget in scripts/complexity_baseline.json (old offenders may stay, none may get worse)
+      - run: pnpm complexity
+      - run: pnpm test
+      # Synthetic prompt-injection attacks against the input screen; no model, no network. Fails the build below the thresholds
+      # in src/core/evals/gate.ts, and uploads the report.
+      - run: pnpm evals:ci
+      # Synthetic brain cognitive evaluation: measures intent classification, tier routing, escalation precision.
+      # Fails when no committed baseline exists — run `pnpm eval:brain:report --baseline` and commit the result first.
+      - run: pnpm eval:brain:ci
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-report
+          path: .pipeline/evals/report.json
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: brain-eval-baseline
+          path: .pipeline/evals/brain_baseline.json
+          if-no-files-found: ignore

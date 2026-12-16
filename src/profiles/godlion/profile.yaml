@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+# Profile manifest (src/core/app/profile.ts). godlion: a software-delivery team. The routing rules pick which of the
+# product, architecture, engineering, design and DevOps specialists a task needs. The team is agents/*.md, the flow is
+# workflows/devlopement/pipeline.yaml.
+version: 1
+id: godlion
+name: godlion
+description: Software-delivery specialists (product, architecture, engineering, design, DevOps).
+workflow: devlopement
+# This team works without a human checkpoint: nothing waits for sign-off. A profile based on it inherits that.
+humanApproval: none
+schema:
+  designSystemPreset: DevlopementBentoGlass
+presets: presets.json

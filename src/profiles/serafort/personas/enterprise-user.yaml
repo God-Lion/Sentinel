@@ -1,0 +1,38 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+id: ENTERPRISE_USER
+name: The Knowledge Worker (End User)
+title: Enterprise Business User & Resource Requester
+category: CORE_IDENTITY
+roleSummary: Standard enterprise workforce user requiring passwordless authentication, frictionless SSO access to SaaS tools, and self-service entitlement requests.
+dailyGoals:
+  - Maintain seamless passwordless WebAuthn / Passkey authentication across all enterprise portals.
+  - Achieve sub-4-hour fulfillment on self-service entitlement requests for business-critical applications.
+  - Complete recurring device hygiene and security verification with zero friction.
+painPoints:
+  - Authentication friction, password reset loops, and legacy MFA fatigue.
+  - Prolonged approval wait times for SaaS applications delaying operational tasks.
+coreCapabilities:
+  - Self-Service Access Request
+  - Passkey / WebAuthn Biometrics
+  - Device Hygiene Attestation
+primarySystems:
+  - Workforce Identity Portal (Okta/Entra ID)
+  - Enterprise App Catalog
+  - IT Service Desk
+slaTargets:
+  - metricKey: passkey_enrollment_status_pct
+    metricName: Passkey / FIDO2 Enrollment Rate
+    targetValue: 100
+    operator: ">="
+    unit: percentage
+    enforcementLevel: HARD_GATE
+    remedialAction: Prompt user for immediate passkey hardware attestation upon next authentication.
+  - metricKey: access_request_fulfillment_hours
+    metricName: Self-Service Request Fulfillment Latency
+    targetValue: 4
+    operator: <=
+    unit: hours
+    enforcementLevel: WARNING
+    remedialAction: Escalate pending request to resource owner and department manager.

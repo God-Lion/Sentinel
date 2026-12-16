@@ -1,0 +1,17 @@
+[
+  {
+    "title": "Reconcile Q3 Expenses",
+    "description": "Perform multi-ledger reconciliation between banking transactions and ERP expense entries, identifying unadjusted variances.",
+    "isHighImpact": true
+  },
+  {
+    "title": "Validate Balance Sheet Variance",
+    "description": "Validate quarterly balance sheet formula integrity, check Assets = Liabilities + Equity, and flag discrepancy accounts.",
+    "isHighImpact": true
+  },
+  {
+    "title": "Audit Sales Tax Accruals",
+    "description": "Cross-check state and jurisdictional tax liability accruals against gross billing registers and exemption certificates.",
+    "isHighImpact": false
+  }
+]

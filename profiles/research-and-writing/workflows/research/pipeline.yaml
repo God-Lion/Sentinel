@@ -1,0 +1,155 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+version: 1
+description: Multi-agent research and writing pipeline with lead researcher, content writer, human approval gate, and editorial review.
+
+request:
+  id: initiativeId
+
+audit:
+  tenant: research-office
+  workflow: ResearchWorkflow
+  actor: "system:research_writer"
+  run_id: "initiative-{{ run.id }}"
+
+state:
+  initiative_state: "user:initiative_state:{{ run.id }}"
+  initiative_id: "temp:initiative_id"
+  brief: "user:co_ceo_brief:{{ run.id }}"
+  decision: "user:co_ceo_approval:{{ run.id }}"
+  status: "user:co_ceo_status:{{ run.id }}"
+  rejection_reason: "user:co_ceo_rejection_reason:{{ run.id }}"
+
+routing:
+  features:
+    isHighImpact: "!!request.isHighImpact"
+  default:
+    archetype: RESEARCH_ARTICLE
+    reason: "Standard deep research and editorial publication pipeline."
+  archetypes:
+    RESEARCH_ARTICLE:
+      approval: "isHighImpact"
+      stages:
+        research: true
+        draft: true
+        editorial: true
+
+stages:
+  research:
+    agent: lead-researcher
+    label: "Lead Researcher"
+    vars:
+      title: "{{ request.title }}"
+      topic: "{{ request.description }}"
+    prompt: research
+    output: "{{ reply | text }}"
+
+  draft:
+    agent: content-writer
+    label: "Content Writer"
+    vars:
+      title: "{{ request.title }}"
+      researchNotes: "{{ stages.research }}"
+    prompt: draft
+    output: "{{ reply | text }}"
+
+  editorial:
+    agent: editor
+    label: "Editorial Review"
+    vars:
+      title: "{{ request.title }}"
+      draftText: "{{ stages.draft }}"
+    prompt: editorial
+    output: "{{ reply | text }}"
+
+flow:
+  - set:
+      initiative_state: DRAFT
+      initiative_id: "{{ run.id }}"
+  - stage: research
+  - stage: draft
+  - let:
+      gateRequired: "{{ !!request.isHighImpact && !request.autonomousDelegation }}"
+      approvalBrief:
+        initiativeId: "{{ request.initiativeId }}"
+        title: "{{ request.title }}"
+        summary: "Research and draft completed for '{{ request.title }}'. Awaiting reviewer publication sign-off."
+        impact: "{{ request.isHighImpact ? 'high' : 'low' }}"
+        requestedBy: "{{ request.requestedBy }}"
+        proposedActions:
+          - "Publish draft article"
+        risks: []
+        rollbackPlan: "Discard draft"
+  - set:
+      brief: "{{ approvalBrief }}"
+  - if: "gateRequired"
+    then:
+      - approval:
+          node: reviewerApprovalGate
+          name: reviewerApprovalGate
+          label: "research publication brief"
+          require_brief: true
+          state:
+            decision: decision
+            brief: brief
+            status: status
+            id: initiative_id
+          approve:
+            - APPROVED
+          reject:
+            - REJECTED
+          unknown: fail
+          statuses:
+            suspended: SUSPENDED_AWAITING_APPROVAL
+            approved: APPROVED
+            rejected: REJECTED
+          on_suspended:
+            - set:
+                initiative_state: SUSPENDED_AWAITING_APPROVAL
+            - finish: suspended
+          on_rejected:
+            - set:
+                initiative_state: REJECTED
+            - finish: rejected
+  - stage: editorial
+  - set:
+      initiative_state: COMPLETED
+  - finish: success
+
+results:
+  suspended:
+    value:
+      initiativeId: "{{ request.initiativeId }}"
+      status: SUSPENDED_AWAITING_APPROVAL
+      state: SUSPENDED_AWAITING_APPROVAL
+      summary: "Publication approval required for '{{ request.title }}'."
+      brief: "{{ approvalBrief }}"
+      artifacts:
+        draft: "{{ stages.draft }}"
+      auditRecord:
+        reviewerDecision: "PENDING_REVIEW"
+        executedAt: "{{ run.timestamp }}"
+  rejected:
+    value:
+      initiativeId: "{{ request.initiativeId }}"
+      status: REJECTED_BY_REVIEWER
+      state: REJECTED
+      summary: "Publication of '{{ request.title }}' was rejected during editorial review."
+      auditRecord:
+        reviewerDecision: "REJECTED"
+        executedAt: "{{ run.timestamp }}"
+  success:
+    audit: true
+    value:
+      initiativeId: "{{ request.initiativeId }}"
+      status: EXECUTED_SUCCESSFULLY
+      state: COMPLETED
+      summary: "{{ stages.editorial }}"
+      artifacts:
+        research: "{{ stages.research }}"
+        draft: "{{ stages.draft }}"
+        editorial: "{{ stages.editorial }}"
+      auditRecord:
+        reviewerDecision: "APPROVED"
+        executedAt: "{{ run.timestamp }}"

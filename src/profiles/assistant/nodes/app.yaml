@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+# Node pack: every ADK node the application exposes, declared as data. The generic engine
+# (src/core/pipelines/nodes.ts) builds them; nothing here is TypeScript.
+
+version: 1
+name: app
+description: The assist workflow and its owner approval gate.
+
+# Host that supplies the run's telemetry, sessions and operations (src/core/app/host.ts)
+host: app
+
+# Aliases for the workflows (workflows/<id>) this pack uses
+workflows:
+  assist: assist
+
+nodes:
+  - name: AssistantOrchestrator
+    type: orchestrator
+    workflow: assist
+  - name: AssistantWorkflow
+    type: workflow
+    orchestrator: AssistantOrchestrator
+  # Checkpointed with rerunOnResume; built from the `approval` step of the assist workflow
+  - name: ownerApprovalGate
+    type: approval
+    workflow: assist

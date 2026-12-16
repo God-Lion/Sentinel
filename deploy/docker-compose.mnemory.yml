@@ -1,0 +1,48 @@
+services:
+  mnemory:
+    image: ghcr.io/fpytloun/mnemory:latest
+    container_name: mnemory-server
+    restart: unless-stopped
+    ports:
+      - "8050:8050"
+    environment:
+      # Defaults to Gemini's OpenAI-compatible endpoint (chat + embeddings), so no OpenAI key is needed.
+      - LLM_API_KEY=${MNEMORY_LLM_API_KEY:-${GEMINI_API_KEY}}
+      - LLM_BASE_URL=${MNEMORY_LLM_BASE_URL:-https://generativelanguage.googleapis.com/v1beta/openai/}
+      - LLM_MODEL=${MNEMORY_LLM_MODEL:-gemini-3.8-flash}
+      - EMBED_API_KEY=${MNEMORY_LLM_API_KEY:-${GEMINI_API_KEY}}
+      - EMBED_BASE_URL=${MNEMORY_LLM_BASE_URL:-https://generativelanguage.googleapis.com/v1beta/openai/}
+      - EMBED_MODEL=${MNEMORY_EMBED_MODEL:-gemini-embedding-001}
+      - EMBED_DIMS=${MNEMORY_EMBED_DIMS:-3072}
+      - MNEMORY_INSTRUCTION_MODE=${MNEMORY_INSTRUCTION_MODE:-proactive}
+      - QDRANT_URL=http://qdrant:6333
+      - MNEMORY_DATA_DIR=/data
+      - MCP_ENABLED=true
+    volumes:
+      - mnemory-data:/data
+    depends_on:
+      qdrant:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8050/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: mnemory-qdrant
+    restart: unless-stopped
+    ports:
+      - "6333:6333"
+    volumes:
+      - qdrant-data:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:6333/readyz || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  mnemory-data:
+  qdrant-data:

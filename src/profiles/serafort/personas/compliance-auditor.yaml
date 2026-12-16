@@ -1,0 +1,38 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+id: COMPLIANCE_AUDITOR
+name: Compliance Auditor
+title: Lead Internal & Regulatory Auditor
+category: SECURITY_COMPLIANCE
+roleSummary: Reviews access logs, role definitions, and historical certification reports to ensure statutory compliance (SOX, GDPR, HIPAA, SOC 2).
+dailyGoals:
+  - Perform forensic log sampling with 100% statistical accuracy.
+  - Produce comprehensive audit reports in under 24 hours from initial request.
+  - Identify anomalous privilege grants and verify tamper-evident audit traces.
+painPoints:
+  - Missing or mutable audit logs that fail cryptographic chain-of-custody verification.
+  - Scattered evidence across disparate legacy systems without centralized indexing.
+coreCapabilities:
+  - Historical Access Auditing
+  - Forensic Log Reviews
+  - Evidence Packaging
+primarySystems:
+  - Read-only Auditing Modules
+  - Immutable Archive Repositories
+  - SIEM Logs
+slaTargets:
+  - metricKey: sampling_accuracy_pct
+    metricName: Sampling Accuracy
+    targetValue: 100
+    operator: ">="
+    unit: percentage
+    enforcementLevel: HARD_GATE
+    remedialAction: Recalculate complete dataset audit checksums against root ledger.
+  - metricKey: time_to_produce_report_hours
+    metricName: Time to Produce Audit Report
+    targetValue: 24
+    operator: <=
+    unit: hours
+    enforcementLevel: WARNING
+    remedialAction: Prioritize background report rendering workers.

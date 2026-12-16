@@ -1,0 +1,72 @@
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: agent-pipeline
+  labels:
+    cloud.googleapis.com/location: us-central1
+  annotations:
+    run.googleapis.com/ingress: all
+    run.googleapis.com/launch-stage: GA
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: "0"
+        autoscaling.knative.dev/maxScale: "10"
+        run.googleapis.com/execution-environment: gen2
+        run.googleapis.com/cpu-throttling: "false"
+    spec:
+      containerConcurrency: 80
+      timeoutSeconds: 300
+      containers:
+        - image: gcr.io/PROJECT_ID/agent-pipeline:latest
+          ports:
+            - name: http1
+              containerPort: 8787
+          resources:
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          env:
+            - name: NODE_ENV
+              value: production
+            - name: SERVER_PORT
+              value: "8787"
+            - name: PIPELINE_WORKSPACE_DB
+              value: "/mnt/storage/workspaces"
+            - name: PIPELINE_BOARD_DB
+              value: "/mnt/storage/board.db"
+            - name: PIPELINE_SCHEDULE_DB
+              value: "/mnt/storage/schedules.db"
+            - name: PIPELINE_PREFS_DB
+              value: "/mnt/storage/preferences.db"
+            - name: PIPELINE_LOG_DIR
+              value: "/mnt/storage/logs"
+          volumeMounts:
+            - name: persistent-storage-volume
+              mountPath: /mnt/storage
+          startupProbe:
+            httpGet:
+              path: /api/health
+              port: 8787
+              httpHeaders:
+                - name: x-pipeline-client
+                  value: ui
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 8787
+              httpHeaders:
+                - name: x-pipeline-client
+                  value: ui
+            periodSeconds: 15
+            failureThreshold: 3
+      volumes:
+        - name: persistent-storage-volume
+          csi:
+            driver: gcsfuse.run.googleapis.com
+            volumeAttributes:
+              bucketName: AGENT_PIPELINE_BUCKET_NAME

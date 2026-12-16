@@ -1,0 +1,32 @@
+[
+  {
+    "title": "Brief me on my day",
+    "description": "Look at my calendar and unread mail for today. Give me the meetings in order with anything I need to prepare, the three emails that most need an answer, and anything that clashes. Do not send or change anything.",
+    "requestedBy": "Owner",
+    "isHighImpact": false
+  },
+  {
+    "title": "Research and compare options",
+    "description": "Find the three best-reviewed options for a standing desk under 500 USD. Compare price, warranty and what reviewers complain about, cite where each fact came from, and recommend one.",
+    "requestedBy": "Owner",
+    "isHighImpact": false
+  },
+  {
+    "title": "Draft a reply and hold it for me",
+    "description": "Find the latest email from my landlord about the lease renewal, and draft a polite reply asking for the renewal terms in writing. Save it as a draft in my mail. Do not send it.",
+    "requestedBy": "Owner",
+    "isHighImpact": false
+  },
+  {
+    "title": "Find a time and propose it",
+    "description": "Find a 45-minute slot next week, afternoons only, where I am free, and write the invitation to Sam for a project sync. Show me the invitation before anything is sent.",
+    "requestedBy": "Owner",
+    "isHighImpact": true
+  },
+  {
+    "title": "Remember how I like things done",
+    "description": "Remember these preferences: I work 9 to 5 in the Europe/Berlin time zone, no meetings before 10, keep emails short and friendly, and sign off as 'Alex'.",
+    "requestedBy": "Owner",
+    "isHighImpact": false
+  }
+]

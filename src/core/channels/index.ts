@@ -1,0 +1,13 @@
+/**
+ * Multi-channel messaging gateway module.
+ *
+ * Connects external messaging platforms (WhatsApp, Telegram, Slack, Discord, Webhooks)
+ * to the enterprise multi-agent governance pipeline.
+ */
+export * from './types.js';
+export * from './normalizer.js';
+export * from './intent_classifier.js';
+export * from './auth.js';
+export * from './adapters/index.js';
+export * from './gateway.js';
+export * from './slm_dispatcher.js';

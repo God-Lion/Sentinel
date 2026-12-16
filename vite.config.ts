@@ -1,0 +1,76 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { createLogger, defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+
+// The dev server listens on this machine only. It used to listen on every network interface (`host: true`), and its /api proxy
+// rewrites the Host header, which defeated the backend's loopback check: anyone on the network could start agent runs through it.
+// PIPELINE_UI_HOST=0.0.0.0 exposes it on purpose; the API token is then NOT added to proxied requests (a person must send their own).
+const uiHost = process.env.PIPELINE_UI_HOST?.trim() || '127.0.0.1';
+const isLoopback = /^(127\.0\.0\.1|localhost|\[?::1\]?)$/.test(uiHost);
+
+/** The API's shared token (see src/core/server/api_auth.ts), read per request so it is picked up when the API starts after the UI. */
+function apiToken(): string | undefined {
+  if (/^(off|0|false|no|disabled?)$/i.test(process.env.PIPELINE_API_AUTH?.trim() ?? '')) return undefined;
+  const given = process.env.PIPELINE_API_TOKEN?.trim();
+  if (given) return given;
+  try {
+    return existsSync('db/api-token') ? readFileSync('db/api-token', 'utf8').trim() || undefined : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// A browser tab that closes or reloads drops its WebSocket without the closing handshake (the presence feed and the voice channel are
+// both proxied), and Vite logs each one as a "ws proxy error" with a stack trace: ECONNRESET, ECONNABORTED or EPIPE, depending on the
+// system. It is the browser going away, not the API failing, so those lines are left out; a ws proxy error with any other cause still shows.
+const logger = createLogger();
+const logError = logger.error.bind(logger);
+logger.error = (message, options) => {
+  if (/ws proxy (?:socket )?error/.test(message) && /(?:ECONNRESET|ECONNABORTED|EPIPE)/.test(message)) return;
+  logError(message, options);
+};
+
+export default defineConfig({
+  customLogger: logger,
+  plugins: [react()],
+  define: {
+    'process.env': {
+      NODE_ENV: JSON.stringify(process.env.NODE_ENV || 'development'),
+      MOCK_CLAUDE_CODE: JSON.stringify('true'),
+    },
+    global: 'globalThis',
+  },
+  server: {
+    port: 5173,
+    host: uiHost,
+    watch: {
+      // Ephemeral worktrees, sqlite databases, logs, and native binaries aren't source files;
+      // watching them risks uncaught EBUSY crashes or redundant browser reloads during agent runs.
+      ignored: [
+        '**/.pipeline/**',
+        '**/db/**',
+        '**/logs/**',
+        '**/*.dll',
+        '**/*.dylib',
+        '**/*.so',
+      ],
+    },
+    proxy: {
+      // Real pipeline backend (live LLM, sandboxed fs); start it with `pnpm run server`
+      '/api': {
+        target: `http://127.0.0.1:${process.env.SERVER_PORT || 8787}`,
+        changeOrigin: true,
+        // The live channel (/api/presence/ws) is a WebSocket; a browser cannot send the token on one, so it is added here as well
+        ws: true,
+        configure: (proxy) => {
+          const addToken = (proxyReq: { setHeader(name: string, value: string): void }) => {
+            const token = isLoopback ? apiToken() : undefined;
+            if (token) proxyReq.setHeader('x-pipeline-token', token);
+          };
+          proxy.on('proxyReq', addToken);
+          proxy.on('proxyReqWs', addToken);
+        },
+      },
+    },
+  },
+});

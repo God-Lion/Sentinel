@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+# Node pack: the reflect workflow as nodes.
+version: 1
+name: app
+description: The reflect workflow, which proposes improvements to one agent of another team.
+
+# Host that supplies workspace, journal, sessions, telemetry and the operations (src/core/app/host.ts)
+host: app
+
+workflows:
+  reflect: reflect
+
+nodes:
+  - name: ReflectOrchestrator
+    type: orchestrator
+    workflow: reflect
+  - name: ReflectWorkflow
+    type: workflow
+    orchestrator: ReflectOrchestrator

@@ -1,0 +1,17 @@
+[
+  {
+    "title": "Draft Cloud Migration Risk Matrix",
+    "description": "Assess architectural blast radius, legacy data egress costs, network latencies, and vendor lock-in vectors for target cloud provider.",
+    "isHighImpact": true
+  },
+  {
+    "title": "Generate C4 Container Model for Payment Gateway",
+    "description": "Produce C4 Context and Container diagrams specifying protocols, datastores, message queues, and boundary encryption contracts.",
+    "isHighImpact": false
+  },
+  {
+    "title": "Forecast FinOps Infrastructure Budget",
+    "description": "Calculate projected monthly AWS/GCP run rate including container orchestrators, managed databases, egress, and multi-region replication.",
+    "isHighImpact": true
+  }
+]

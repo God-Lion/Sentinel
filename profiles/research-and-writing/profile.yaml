@@ -1,0 +1,14 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+version: 1
+id: research-and-writing
+name: Research & Writing
+description: Autonomous multi-agent pipeline for literature synthesis, deep topic research, long-form drafting, and editorial review.
+workflow: research
+humanApproval: required
+approverRole: editor
+schema:
+  designSystemPreset: EditorialModern
+  auditFields: [reviewerDecision]
+presets: presets.json

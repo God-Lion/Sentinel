@@ -1,0 +1,13 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+version: 1
+id: software-engineering
+name: Software Engineering
+description: Autonomous fullstack software engineering team with PRD drafting, architecture specs, code implementation, and zero-trust quality gate.
+extends: godlion
+workflow: devlopement
+humanApproval: none
+schema:
+  designSystemPreset: DevlopementBentoGlass
+presets: presets.json

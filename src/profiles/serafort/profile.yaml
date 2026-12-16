@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+# Profile manifest (src/core/app/profile.ts). serafort: the same delivery tiers as godlion behind an executive office.
+# A strategic request is first deliberated by the CEO, CTO, CISO and CFO agents (workflows/enterprise), the Human Reviewer
+# signs off, and only then do the product and engineering tiers run. `partner` runs one operational task for the
+# Authentication and boilerplate repositories.
+version: 1
+id: serafort
+name: Serafort
+description: C-suite enterprise deliberation with a Human-in-the-Loop gate, plus an operational partner workflow.
+workflow: enterprise
+envPrefix: SERAFORT
+humanApproval: required
+approverRole: co-ceo
+schema:
+  designSystemPreset: EnterpriseBentoGlass
+  auditFields: [ceo, cto, ciso, cfo, coCeoDecision]

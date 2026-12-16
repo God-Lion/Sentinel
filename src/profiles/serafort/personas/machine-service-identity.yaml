@@ -1,0 +1,38 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+id: MACHINE_SERVICE_IDENTITY
+name: Machine / Service Identity
+title: Non-Human Identity & Automated Workload Manager
+category: CORE_IDENTITY
+roleSummary: Manages APIs, CI/CD runners, service accounts, and microservice workloads requiring cryptographic authorization.
+dailyGoals:
+  - Enforce 100% compliance with automated secret rotation policies (<= 90-day TTL).
+  - Detect and eliminate zero instances of hardcoded API keys or static credentials.
+  - Maintain sub-100ms authorization handshake latency.
+painPoints:
+  - Orphaned API keys and tokens committed to source code repositories.
+  - Service disruption caused by expired or uncoordinated secret rotations.
+coreCapabilities:
+  - Secrets Management
+  - Non-Human Workload Identity Federation
+  - Short-Lived Token Exchange
+primarySystems:
+  - HashiCorp Vault
+  - Cloud Secret Managers
+  - Workload Identity Gateways
+slaTargets:
+  - metricKey: secret_rotation_compliance_pct
+    metricName: Secret Rotation Compliance
+    targetValue: 100
+    operator: ">="
+    unit: percentage
+    enforcementLevel: HARD_GATE
+    remedialAction: Auto-rotate expired machine secret and notify owning service engineer.
+  - metricKey: hardcoded_credential_violations
+    metricName: Hardcoded Credential Violations
+    targetValue: 0
+    operator: ==
+    unit: count
+    enforcementLevel: HARD_GATE
+    remedialAction: Revoke leaked credential immediately and invalidate current session.

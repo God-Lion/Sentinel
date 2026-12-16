@@ -1,0 +1,1116 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+# Serafort enterprise pipeline: Tier 1 C-suite deliberation (CEO decomposition, then CTO, CISO and CFO in parallel),
+# the Human Approval gate, then product, engineering, design and DevOps stages with a quality-gate remediation loop. The whole run is described here and executed by the generic
+# engine (src/core/pipelines/engine.ts); nothing about this workflow lives in TypeScript except the operations
+# named by `action:` (src/core/app/engineering.ts).
+#
+# Grammar reference: src/core/pipelines/workflow_spec.ts. Expressions (`when`, `until`, routing) are written bare;
+# templates (prompts, `vars`, `output`, results) embed expressions in {{ }}. A typo in any name stops startup.
+
+version: 1
+description: C-suite deliberation, Human Approval gate, then product, engineering, design and DevOps stages with a quality-gate remediation loop.
+
+request:
+  # Request field that identifies a run
+  id: initiativeId
+
+workspace:
+  # Folder the run is bound to, when the request names one
+  root: request.workspaceRoot
+
+# One change journal spans the whole run, so nothing an agent does before sign-off can outlive a suspension, a veto or a crash
+journal: true
+
+audit:
+  tenant: serafort-enterprise-root
+  workflow: SerafortEnterpriseMatrixWorkflow
+  actor: "executive:dual_office_co_ceo"
+  run_id: "initiative-{{ run.id }}"
+
+remediation:
+  # Engineer -> DevOps -> QualityGate attempts before the run is reported failed and rolled back.
+  max_iterations: 3
+
+state:
+  initiative_state: "user:initiative_state:{{ run.id }}"
+  active_initiative: "temp:active_initiative"
+  initiative_id: "temp:initiative_id"
+  brief: "user:co_ceo_brief:{{ run.id }}"
+  decision: "user:co_ceo_approval:{{ run.id }}"
+  status: "user:co_ceo_status:{{ run.id }}"
+  rejection_reason: "user:co_ceo_rejection_reason:{{ run.id }}"
+
+# ============================================================================
+# Routing: which stages a request needs
+# ============================================================================
+routing:
+  event:
+    type: INTENT_ROUTING_RESOLVED
+    payload:
+      initiativeId: "{{ request.initiativeId }}"
+      archetype: "{{ plan.archetype }}"
+      reasoning: "{{ plan.reasoning }}"
+      activeAgents: "{{ plan.activeAgents }}"
+      bypassedAgents: "{{ plan.bypassedAgents }}"
+
+  # A caller may name the archetype; AUTO (or nothing) means classify from the request
+  override: request.executionArchetype
+  auto: AUTO
+
+  # Exposed on the plan as `plan.requiresHumanCoCeo`
+  approval_flag: requiresHumanCoCeo
+
+  patterns:
+    pathSeparator: '[\\/]+'
+    # How a question starts: "list all...", "what does...", "explain how...", "can you show..."
+    inquiryLead: '^\W*(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:list|show|display|what|whats|which|where|who|when|why|how (?:many|much|does|do|is|are)|(?:in|at|on|for|with|from|by|to) (?:what|which|where|who)|(?:is|are|was|were|do|does|did|has|have|had|will|should|can|could|would) (?:there|we|you|it|this|that|the|our|any|these|those|they)|explain|describe|summari[sz]e|tell me|give me (?:a |an |the )?(?:list|summary|overview|breakdown|inventory)|find out|look up|check (?:which|what|whether|if))\b'
+    trailingQuestionMark: '\?\s*$'
+    # Any verb that asks for something to be built or changed disqualifies a prompt from being read-only
+    changeVerb: '\b(add|implement|build|create|write|fix|change|update|modify|refactor|remove|delete|rename|migrate|install|configure|deploy|generate|make|replace|rewrite|patch|upgrade|integrate|introduce|enable|disable|set up|wire|extend|improve|optimi[sz]e|scaffold|develop|design)\b'
+    security: '\b(security|vulnerability|vulnerabilities|cve|cwe|leak|leaks|secret scan|zero-trust|zsp|privilege|break-glass|pam|soc 2|compliance|penetration|hardcoded credential|jwt key)\b'
+    securityDir: "^security$"
+    uiux: '\b(css|styling|styles|ui|ux|theme|themes|design tokens|theme tokens|css tokens|bento|glass|wcag|accessibility|dark mode|responsive|button style|component design|navbar|typography|tailwind|frontend layout)\b'
+    uiFile: '\.s?css$|ui/|components/'
+    uiDir: "^(ui|components)$"
+    devops: '\b(docker|dockerfile|container|containers|ci\/cd|pipeline|github actions|deploy|deployment|kubernetes|k8s|redis setup|nginx|build script)\b'
+    devopsFile: 'dockerfile|docker-compose|\.github/'
+    devopsDir: '^(infra|\.github)$'
+    bugfix: '\b(fix|bug|typo|patch|repair|clean up|format|lint|readme|docs|documentation|small edit|quick fix)\b'
+    quickEdit: '\b(edit|change|update|tweak|remove|add)\b'
+    strategic: '\b(strategy|strategic|restructure|enterprise|c-suite|board|executive|merger|acquisition|pricing model|charter|company-wide|governance policy|core overhaul)\b'
+    # A task that names the server-run pipeline outright (not one that merely mentions the Co-CEO)
+    serverRun: '\b(server-run initiative|runs through the real pipeline)\b'
+
+  # Evaluated in order; later features may use earlier ones
+  features:
+    title: "request.title || ''"
+    description: "request.description || ''"
+    asksQuestion: "((title | trim) =~ patterns.inquiryLead) || ((description | trim) =~ patterns.inquiryLead) || (title =~ patterns.trailingQuestionMark) || (description =~ patterns.trailingQuestionMark)"
+    readOnlyQuestion: "asksQuestion && !((title + ' ' + description) =~ patterns.changeVerb)"
+    text: "(title + ' ' + description + ' ' + (request.targetDirectory ?? '')) | lower"
+    filePaths: "request.fileMutations[*].filePath"
+    # Whole path segments only, so 'src/build' or 'src/guides' never counts as 'ui'
+    dirSegments: "split(lower(request.targetDirectory ?? ''), patterns.pathSeparator)"
+    hasClaudeCode: "!!request.claudeCodeTask"
+    hasVerification: "count(request.verificationCommands) > 0"
+    hasMutations: "hasClaudeCode || count(request.fileMutations) > 0"
+    isHighImpact: "!!request.isHighImpact"
+    budget: "request.allocatedBudgetUsd ?? 0"
+    isSecurity: "(text =~ patterns.security) || (dirSegments =~ patterns.securityDir)"
+    isUiUx: "(text =~ patterns.uiux) || (filePaths =~ patterns.uiFile) || (dirSegments =~ patterns.uiDir)"
+    isDevOps: "(text =~ patterns.devops) || (filePaths =~ patterns.devopsFile) || (dirSegments =~ patterns.devopsDir)"
+    isBugfixOrQuick: "(text =~ patterns.bugfix) || (!isHighImpact && count(request.fileMutations) > 0 && count(request.fileMutations) <= 2 && !hasClaudeCode && budget < 100 && (text =~ patterns.quickEdit))"
+    isStrategic: "(isHighImpact && (budget >= 500 || (text =~ patterns.strategic))) || (text =~ patterns.serverRun)"
+    # Deliberately conservative: a misjudgement costs tokens, never an unrequested edit
+    isReadOnlyInquiry: "readOnlyQuestion && !isHighImpact && count(request.fileMutations) == 0 && !hasClaudeCode && !hasVerification && !request.requireChanges"
+
+  # First match wins
+  rules:
+    # Security questions keep the CISO path built for them
+    - archetype: READ_ONLY_INQUIRY
+      when: "isReadOnlyInquiry && !isSecurity"
+      reason: Read-only question about the codebase; nothing is built or changed, so a single analyst answers it
+    # Only when strategic deliberation or company-wide governance is genuinely needed
+    - archetype: STRATEGIC_ENTERPRISE
+      when: isStrategic
+      reason: Initiative requires executive strategic deliberation and Human-in-the-Loop governance
+    - archetype: SECURITY_AUDIT
+      when: "isSecurity && !isUiUx"
+      reason: Task focused on security audit, Zero-Trust compliance, or credential verification; CEO strategic decomposition not required
+    - archetype: UI_UX_DESIGN
+      when: "isUiUx && !isSecurity"
+      reason: Task focused on UI/UX components, design tokens, and accessibility; CEO and backend executive tiers not required
+    - archetype: DEVOPS_INFRA
+      when: "isDevOps && !isUiUx"
+      reason: Task focused on build, CI/CD, and container infrastructure; CEO and product management not required
+    - archetype: BUGFIX_OR_QUICK_EDIT
+      when: isBugfixOrQuick
+      reason: Targeted bugfix or direct file modification; full C-suite deliberation and PRD bypassed
+
+  default:
+    archetype: ENGINEERING_FEATURE
+    reason: Standard software engineering feature; CEO and executive budgeting tiers bypassed for direct technical delivery
+
+  # What a `reroute` step may add to the plan once the run has learned something. Escalations only ever add (a stage, or
+  # the approval gate), never remove, so an agent's judgment can make a run more careful but not less.
+  escalations:
+    - when: "stages.triage.risk == 'high'"
+      approval: true
+      reason: "The triage agent judged this high-risk: {{ stages.triage.reasoning | clip(240) }}"
+    - when: "plan.stages.software_engineer && (stages.triage.needsArchitecture || stages.triage.risk != 'low' || (stages.triage.assessed != false && stages.triage.confidence < 0.5))"
+      stages: [lead_architect]
+      reason: "The triage agent asked for a design before code (risk {{ stages.triage.risk }}, confidence {{ stages.triage.confidence }})"
+    - when: "plan.stages.software_engineer && stages.triage.needsDesign"
+      stages: [ux_ui_design]
+      reason: The triage agent found that the change affects what users see, so the design stage runs
+    - when: "plan.stages.software_engineer && stages.triage.risk != 'low'"
+      stages: [code_review]
+      reason: The triage agent saw more than low risk, so the change is reviewed against the request before it counts
+    - when: "!stages.quality_gate.passed && loop.iteration >= 2 && loop.iteration < remediation.max"
+      stages: [lead_architect]
+      reason: Two attempts failed the quality gate, so the architect is brought back in before the last one
+    # A change the CISO objects to (or an assessment nobody could read) is decided by a human before any work starts. Listed before
+    # the remediation rule below: escalations apply in order and see the plan as the earlier ones left it, and a later `reroute`
+    # (inside the loop) must not read the engineer the remediation brought in as a proposed change
+    - when: "!remediating && (stages.ciso_audit.verdict == 'block' || stages.ciso_audit.verdict == 'conditions') && (plan.stages.software_engineer || stages.ciso_audit.assessed == false)"
+      approval: true
+      reason: "The CISO's verdict is {{ stages.ciso_audit.verdict }}: {{ stages.ciso_audit.conditions | join('; ') }}"
+    # Homeostatic remediation. The route only audits and the audit found real problems: the engineer is brought in to fix them, the
+    # reviewer judges the fixes against the findings, and the CISO audits again (see the repeat loop). Nothing here adds the human
+    # gate: the audit is the error signal and the fix is the correction. A run the operator marked high-impact still has its own gate.
+    - when: "!plan.stages.software_engineer && stages.ciso_audit.assessed == true && (stages.ciso_audit.verdict == 'block' || stages.ciso_audit.verdict == 'conditions') && count(stages.ciso_audit.conditions) > 0"
+      stages: [software_engineer, devops_review, code_review, quality_gate]
+      reason: "Remediation: the CISO audit returned {{ stages.ciso_audit.verdict }} with {{ count(stages.ciso_audit.conditions) }} finding(s), so the engineer fixes them and the CISO audits the result"
+    - when: "stages.cfo_budget.withinBudget == false"
+      approval: true
+      reason: The CFO found the initiative outside its budget, or its unit economics unfavorable
+
+  # A stage an archetype does not list is switched off
+  archetypes:
+    STRATEGIC_ENTERPRISE:
+      approval: isHighImpact
+      stages:
+        triage: "!isHighImpact"
+        code_review: true
+        ceo_decomposition: true
+        cto_planning: true
+        ciso_audit: true
+        cfo_budget: true
+        product_management: true
+        lead_architect: true
+        software_engineer: true
+        ux_ui_design: true
+        devops_review: true
+        quality_gate: true
+    SECURITY_AUDIT:
+      approval: isHighImpact
+      stages:
+        triage: "!isHighImpact"
+        code_review: "hasMutations || (text =~ patterns.changeVerb)"
+        ciso_audit: true
+        lead_architect: true
+        software_engineer: "hasMutations || (text =~ patterns.changeVerb)"
+        devops_review: "hasVerification || (text =~ patterns.changeVerb)"
+        quality_gate: true
+    UI_UX_DESIGN:
+      approval: isHighImpact
+      stages:
+        triage: "!isHighImpact"
+        code_review: true
+        software_engineer: true
+        ux_ui_design: true
+        devops_review: hasVerification
+        quality_gate: true
+    DEVOPS_INFRA:
+      approval: isHighImpact
+      stages:
+        triage: "!isHighImpact"
+        code_review: hasMutations
+        software_engineer: hasMutations
+        devops_review: true
+        quality_gate: true
+    BUGFIX_OR_QUICK_EDIT:
+      approval: isHighImpact
+      stages:
+        triage: "!isHighImpact"
+        software_engineer: true
+        devops_review: hasVerification
+        quality_gate: true
+    READ_ONLY_INQUIRY:
+      stages:
+        workspace_inquiry: true
+    ENGINEERING_FEATURE:
+      approval: isHighImpact
+      stages:
+        triage: "!isHighImpact"
+        code_review: true
+        product_management: true
+        lead_architect: true
+        software_engineer: true
+        devops_review: true
+        quality_gate: true
+
+# ============================================================================
+# Stages
+# ============================================================================
+#   agent     definition name of an agent in this profile's agents folder (the file name without .md)
+#   prompt    template in ./prompts (file name without .md); rendered from `vars`
+#   requires  name of the flag the routing plan exposes for the stage (plan.requiresCeo, ...)
+#   label     how the stage is listed in the plan's active/bypassed rosters
+#   action    built-in behaviour run instead of a plain "render the prompt, ask the agent" turn
+#   schema    a shape the host provides (src/core/app/handoffs.ts): the agent replies with JSON of that shape, it is
+#             checked (and sent back once if invalid), and `reply` is then the parsed object instead of text
+#   output    the deliverable, built from the agent's reply (`reply`); absent: the reply itself
+#   bypass    the deliverable when the plan leaves the stage out
+#   fallback  the deliverable when the agent fails (sees `error`); absent: the failure propagates
+#   invalid   the deliverable when the agent answered but its reply never passed `schema` (sees `error`); absent: the failure
+#             propagates. A model that failed outright is not this case: only `fallback` covers it
+#   artifact  a document stored in the artifact store after the stage succeeds (best effort)
+stages:
+  # Tier 1: executive direction. The CEO decomposes the request; CTO, CISO and CFO then review it in parallel.
+  ceo_decomposition:
+    agent: ceo
+    prompt: ceo-decomposition
+    requires: requiresCeo
+    label: CeoAgent (CEO)
+    vars:
+      title: "{{ request.title }}"
+      description: "{{ request.description }}"
+      requestedBy: "{{ request.requestedBy }}"
+      isHighImpact: "{{ !!request.isHighImpact }}"
+    output: "{{ (reply | text) || ('AI CEO synthesized strategic charter for: ' + request.title) }}"
+    bypass: "CEO decomposition not required for the {{ plan.archetype }} route."
+
+  cto_planning:
+    agent: cto
+    prompt: cto-planning
+    requires: requiresCto
+    label: CtoAgent (CTO)
+    vars:
+      title: "{{ request.title }}"
+      workspaceRoot: "{{ request.workspaceRoot ?? 'Default Studio Workspace' }}"
+      targetDirectory: "{{ request.targetDirectory ?? 'src' }}"
+      mutationCount: "{{ count(request.fileMutations) }}"
+      hasClaudeCode: "{{ request.claudeCodeTask ? 'YES' : 'NO' }}"
+    output: "{{ (reply | text) || ('CTO technical plan: implement the architecture for ' + request.title) }}"
+    # A planner that runs out of turns must not stop the run; the brief still carries a baseline plan
+    fallback: "CTO preliminary plan for {{ request.title }}: keep the change inside {{ request.targetDirectory ?? 'the target directory' }}, split it into modular interface contracts, and apply zero-trust verification with sandboxed file isolation. (Baseline plan: the CTO agent reached its planning limit.)"
+    bypass: "CTO planning not required for the {{ plan.archetype }} route."
+
+  ciso_audit:
+    agent: ciso
+    prompt: ciso-audit
+    requires: requiresCiso
+    label: CisoAgent (CISO)
+    vars:
+      title: "{{ request.title }}"
+      targetDirectory: "{{ request.targetDirectory ?? 'src' }}"
+      requestedBy: "{{ request.requestedBy }}"
+      # Empty on the first audit; on the re-audit of a remediation they say what to verify (see the repeat loop)
+      reauditNote: "{{ remediating ? ('RE-AUDIT, attempt ' + loop.iteration + ': the engineer changed files to fix your earlier findings. Verify each finding listed below against the files as they are now. Give verdict ok only when every one is fixed, and list whatever is still open in conditions.') : '' }}"
+      reauditFiles: "{{ remediating ? ('Files changed: ' + (changes | join(', '))) : '' }}"
+      reauditFindings: "{{ remediating ? ('Findings to verify: ' + (remediationFindings | join('; '))) : '' }}"
+    schema: security_verdict
+    output:
+      verdict: "{{ reply.verdict }}"
+      assessment: "{{ reply.assessment }}"
+      conditions: "{{ reply.conditions }}"
+      # A real assessment: only these may be acted on without a human (see routing.escalations)
+      assessed: true
+    # Fails closed: an assessment nobody could read puts the run in front of the Human Reviewer
+    invalid:
+      assessed: false
+      verdict: conditions
+      assessment: "The CISO answered, but not with a valid assessment ({{ error }}), so a human must review the security impact."
+      conditions:
+        - A human must review the security impact before work starts
+    bypass:
+      assessed: false
+      verdict: ok
+      assessment: "CISO audit not required for the {{ plan.archetype }} route."
+      conditions: []
+
+  cfo_budget:
+    agent: cfo
+    prompt: cfo-budget
+    requires: requiresCfo
+    label: CfoAgent (CFO)
+    vars:
+      title: "{{ request.title }}"
+      allocatedBudgetUsd: "{{ request.allocatedBudgetUsd ?? 0 }}"
+    schema: budget_verdict
+    output:
+      withinBudget: "{{ reply.withinBudget }}"
+      estimatedCostUsd: "{{ reply.estimatedCostUsd }}"
+      assessment: "{{ reply.assessment }}"
+    invalid:
+      withinBudget: false
+      assessment: "The CFO answered, but not with a valid assessment ({{ error }}), so a human must review the budget."
+    bypass:
+      withinBudget: true
+      assessment: "CFO budget review not required for the {{ plan.archetype }} route."
+
+  # Read-only inquiry (replaces the tiers below for pure questions)
+  workspace_inquiry:
+    agent: workspace-analyst
+    prompt: workspace-inquiry
+    requires: requiresAnalyst
+    label: WorkspaceAnalystAgent (Analyst)
+    vars:
+      title: "{{ request.title }}"
+      description: "{{ request.description }}"
+      targetDirectory: "{{ request.targetDirectory }}"
+    output: "{{ reply | text }}"
+
+  # Advisory. The triage agent reads the request and the workspace and says how risky and how large the change looks.
+  # What it says can only add to the plan (see routing.escalations); if it fails, or answers badly, the run goes on as
+  # the rules planned it.
+  triage:
+    agent: triage
+    prompt: triage
+    requires: requiresTriage
+    label: TriageAgent (Triage)
+    vars:
+      title: "{{ request.title }}"
+      description: "{{ request.description }}"
+      targetDirectory: "{{ request.targetDirectory ?? 'the workspace root' }}"
+      files: "{{ request.fileMutations[*].filePath | join(', ') }}"
+      archetype: "{{ plan.archetype }}"
+    schema: triage_draft
+    bypass:
+      taskType: unclassified
+      risk: low
+      confidence: 1
+      needsArchitecture: false
+      needsDesign: false
+      assessed: false
+      reasoning: Triage did not run for this route.
+    invalid:
+      taskType: unclassified
+      risk: low
+      confidence: 1
+      needsArchitecture: false
+      needsDesign: false
+      assessed: false
+      reasoning: "Triage answered, but not with a valid assessment: {{ error }}"
+    fallback:
+      taskType: unclassified
+      risk: low
+      confidence: 1
+      needsArchitecture: false
+      needsDesign: false
+      assessed: false
+      reasoning: "Triage was unavailable: {{ error }}"
+
+  # Tier 2: product and technical management
+  product_management:
+    agent: product-manager
+    prompt: product-management
+    requires: requiresPrd
+    label: ProductManagerAgent (PM)
+    # Node inputs keep the shape callers of the stage node know: { initiative, brief }
+    args:
+      initiative: "{{ request }}"
+      brief: "{{ executiveBrief }}"
+    vars:
+      title: "{{ request.title }}"
+      description: "{{ request.description }}"
+      executiveSummary: "{{ executiveBrief.ceoAssessment ?? 'Strategic charter established' }}"
+      targetDirectory: "{{ request.targetDirectory ?? 'src' }}"
+      lessons: "{{ recalled.text }}"
+    schema: prd_draft
+    output:
+      initiativeId: "{{ request.initiativeId }}"
+      title: "{{ request.title }}"
+      executiveSummary: "{{ reply.executiveSummary }}"
+      targetPersonas: "{{ reply.targetPersonas }}"
+      userStories: "{{ reply.userStories }}"
+      acceptanceCriteria: "{{ reply.acceptanceCriteria }}"
+      nonFunctionalRequirements: "{{ reply.nonFunctionalRequirements }}"
+    # Used when the PM answers but never with a valid PRD (a PM that fails outright still stops the run): the baseline every initiative got before the PRD was written by the agent
+    invalid:
+      initiativeId: "{{ request.initiativeId }}"
+      title: "{{ request.title }}"
+      executiveSummary: "PRD generated for {{ request.title }} (the structured PRD was unavailable: {{ error }})"
+      targetPersonas: [IAM_ADMINISTRATOR, SECURITY_DIRECTOR, ENTERPRISE_USER]
+      userStories:
+        - "As an enterprise admin, I want {{ request.title | lower }} so that operations adhere to continuous verification."
+      acceptanceCriteria:
+        - All modified files pass path sanitization inside the workspace sandbox.
+        - Zero standing privileges granted; all elevated sessions expire within TTL.
+      nonFunctionalRequirements:
+        - Sub-180ms continuous verification latency
+        - WCAG 2.1 AA accessibility on user-facing widgets
+    bypass:
+      initiativeId: "{{ request.initiativeId }}"
+      title: "{{ request.title }}"
+      executiveSummary: "Targeted operational requirements for {{ request.title }}: {{ request.description }}"
+      targetPersonas: [ENGINEERING_OPERATOR, ENTERPRISE_USER]
+      userStories:
+        - 'As an operator, I want "{{ request.title | lower }}" delivered accurately.'
+      acceptanceCriteria:
+        - All modified files pass path sanitization inside the workspace sandbox.
+        - QualityGate verification checks pass.
+      nonFunctionalRequirements:
+        - Sub-180ms continuous verification latency
+        - Zero Standing Privilege session adherence
+    artifact:
+      id: "art-prd-{{ request.initiativeId }}"
+      title: "PRD: {{ request.title }}"
+      content: |-
+        # PRD: {{ request.title }}
+
+        ## Executive Summary
+        {{ output.executiveSummary }}
+
+        ## Target Personas
+        {{ output.targetPersonas | bullets }}
+
+        ## User Stories
+        {{ output.userStories | bullets }}
+
+        ## Acceptance Criteria
+        {{ output.acceptanceCriteria | bullets }}
+
+        ## Non-Functional Requirements
+        {{ output.nonFunctionalRequirements | bullets }}
+      tags: [prd, enterprise, "{{ request.targetDirectory ?? 'workspace' }}"]
+      agent: product-manager
+      summary: Automated PRD artifact generated by ProductManagerAgent during initiative run
+
+  lead_architect:
+    agent: system-architect
+    prompt: lead-architect
+    requires: requiresArchitect
+    label: SystemArchitectAgent (Architect)
+    args:
+      initiative: "{{ request }}"
+      prd: "{{ stages.product_management }}"
+    vars:
+      title: "{{ request.title }}"
+      targetDirectory: "{{ request.targetDirectory }}"
+      prdSummary: "{{ stages.product_management.executiveSummary ?? 'Standard enterprise PRD' }}"
+      prdUserStories: "{{ stages.product_management.userStories | bullets }}"
+      prdAcceptanceCriteria: "{{ stages.product_management.acceptanceCriteria | bullets }}"
+      lessons: "{{ recalled.text }}"
+      failures: "{{ attemptsText }}"
+    schema: architecture_draft
+    output:
+      initiativeId: "{{ request.initiativeId }}"
+      subsystemsImpacted: "{{ either(unique(compact(concat([request.targetDirectory], [request.claudeCodeTask.workingDir != '.' ? request.claudeCodeTask.workingDir : null], request.fileMutations[*].filePath | map('{dirname(item)}')))), ['workspace']) }}"
+      moduleContracts: "{{ reply.moduleContracts }}"
+      interfaceSpecifications: "{{ reply.interfaceSpecifications }}"
+      riskAndSecurityMitigations: "{{ reply.riskAndSecurityMitigations }}"
+      engineeringDirectives: "{{ reply.engineeringDirectives }}"
+    # Used when the architect answers but never with a valid specification
+    invalid:
+      initiativeId: "{{ request.initiativeId }}"
+      subsystemsImpacted: "{{ either(unique(compact(concat([request.targetDirectory], [request.claudeCodeTask.workingDir != '.' ? request.claudeCodeTask.workingDir : null], request.fileMutations[*].filePath | map('{dirname(item)}')))), ['workspace']) }}"
+      moduleContracts:
+        - "Interface contract for {{ request.title }}: deterministic typing, Zod schema validation."
+      interfaceSpecifications: "Architecture specification generated for {{ request.title }} (the structured specification was unavailable: {{ error }})"
+      riskAndSecurityMitigations: Apply Corporate Matrix access controls and CWE-532 log sanitization.
+      engineeringDirectives:
+        - Enforce sandboxed file mutations with strict path traversal rejection.
+        - Use headless Claude Code delegation for complex AST modifications.
+    bypass:
+      initiativeId: "{{ request.initiativeId }}"
+      subsystemsImpacted: "{{ either(unique(compact(concat([request.targetDirectory], request.fileMutations[*].filePath | map('{dirname(item)}')))), ['workspace']) }}"
+      moduleContracts:
+        - "Interface contract for {{ request.title }}: deterministic execution."
+      interfaceSpecifications: "Targeted technical specification for {{ request.title }}. Subsystems: {{ either(unique(compact(concat([request.targetDirectory], request.fileMutations[*].filePath | map('{dirname(item)}')))), ['workspace']) | join(', ') }}."
+      riskAndSecurityMitigations: Sandboxed file mutations and path traversal validation.
+      engineeringDirectives:
+        - Execute requested file mutations directly inside the sandbox.
+    artifact:
+      id: "art-arch-{{ request.initiativeId }}"
+      title: "Architecture Blueprint: {{ request.title }}"
+      content: |-
+        # Architecture Specification: {{ request.title }}
+
+        ## Interface Specifications
+        {{ output.interfaceSpecifications }}
+
+        ## Subsystems Impacted
+        {{ output.subsystemsImpacted | bullets }}
+
+        ## Engineering Directives
+        {{ output.engineeringDirectives | bullets }}
+
+        ## Risk & Security Mitigations
+        {{ output.riskAndSecurityMitigations }}
+      tags: [architecture, spec, contracts]
+      agent: system-architect
+      summary: Automated architecture spec artifact generated by SystemArchitectAgent during initiative run
+
+  # Tier 3: engineering and design
+  software_engineer:
+    agent: software-engineer
+    action: implement
+    requires: requiresEngineer
+    label: SoftwareEngineerAgent (Engineer)
+    # The first pass applies the initiative's mutations; later passes only remediate the gate's findings
+    args:
+      initiative: "{{ request }}"
+      spec: "{{ stages.lead_architect }}"
+      prd: "{{ stages.product_management }}"
+      # Only a design the route actually asked for; the bypass value is a stock default, not a decision
+      design: "{{ plan.stages.ux_ui_design ? stages.ux_ui_design : undefined }}"
+      lessons: "{{ recalled.text }}"
+      attempts: "{{ attempts }}"
+      # The first pass of a remediation is told the audit's findings; later passes also hear what the gate and the re-audit found
+      feedback: "{{ loop.feedback || (remediating ? (remediationFindings | bullets) : '') }}"
+      iteration: "{{ iteration }}"
+      applyMutations: "{{ iteration == 1 }}"
+    bypass:
+      initiativeId: "{{ request.initiativeId }}"
+      mutatedFiles: []
+      blockedFiles: []
+      summary: Software engineering bypassed by IntentRouter.
+
+  ux_ui_design:
+    agent: ux-ui-designer
+    prompt: ux-ui-design
+    requires: requiresUiUx
+    label: UxUiDesignerAgent (UI/UX)
+    args:
+      initiative: "{{ request }}"
+      prd: "{{ stages.product_management }}"
+    vars:
+      title: "{{ request.title }}"
+      targetDirectory: "{{ request.targetDirectory }}"
+    schema: design_draft
+    output:
+      initiativeId: "{{ request.initiativeId }}"
+      designSystemPreset: "{{ reply.designSystemPreset ?? 'EnterpriseBentoGlass' }}"
+      wcagCompliance: "{{ reply.wcagCompliance ?? 'WCAG 2.1 AA Compliant' }}"
+      themeTokens: "{{ reply.themeTokens }}"
+      componentGuidelines: "{{ reply.componentGuidelines }}"
+    # Used when the designer answers but never with a valid design
+    invalid:
+      initiativeId: "{{ request.initiativeId }}"
+      designSystemPreset: EnterpriseBentoGlass
+      wcagCompliance: WCAG 2.1 AA Compliant
+      themeTokens:
+        preset: EnterpriseGlass
+        primary: "#0F62FE"
+        contrastRatio: 4.85
+        borderRadius: 8px
+        spec: "Default design tokens retained (the structured design was unavailable: {{ error }})"
+      componentGuidelines:
+        - Ensure 4.5:1 minimum contrast ratio for body text against dark glass backgrounds.
+        - Supply explicit aria-label and aria-live announcements on state changes.
+    bypass:
+      initiativeId: "{{ request.initiativeId }}"
+      designSystemPreset: EnterpriseBentoGlass
+      wcagCompliance: WCAG 2.1 AA Compliant
+      themeTokens:
+        preset: EnterpriseGlass
+        primary: "#0F62FE"
+        contrastRatio: 4.85
+        borderRadius: 8px
+        spec: Default enterprise design tokens retained (UI/UX design node bypassed).
+      componentGuidelines:
+        - Standard enterprise UI tokens
+    artifact:
+      id: "art-design-{{ request.initiativeId }}"
+      title: "Design Tokens & WCAG Guidelines: {{ request.title }}"
+      content: |-
+        # Design Deliverable: {{ request.title }}
+
+        - Preset: {{ output.designSystemPreset }}
+        - WCAG Compliance: {{ output.wcagCompliance }}
+        - Specification: {{ output.themeTokens.spec }}
+      tags: [design-tokens, ui-ux, wcag]
+      agent: ux-ui-designer
+      summary: Automated design tokens artifact generated by UxUiDesignerAgent during initiative run
+
+  devops_review:
+    node: DevOpsNode
+    agent: dev-ops
+    prompt: devops-review
+    action: verify
+    requires: requiresDevOps
+    label: DevOpsAgent (DevOps)
+    args:
+      initiative: "{{ request }}"
+      spec: "{{ stages.lead_architect }}"
+    vars:
+      title: "{{ request.title }}"
+    # Used when the plan leaves the stage out and there is nothing to verify automatically
+    bypass:
+      initiativeId: "{{ request.initiativeId }}"
+      buildPassed: true
+      testsPassed: true
+      verificationSkipped: true
+      verificationResults: []
+      ciPipelineOutput: DevOps verification skipped (no commands configured and not required for archetype).
+
+  # Reads the change a run actually made (its diff, from the journal) against what was asked for. An unmet acceptance
+  # criterion or a blocking finding fails the attempt, so the engineer is told what to fix. If the reviewer fails, or
+  # answers badly, the attempt is judged without it.
+  code_review:
+    agent: code-reviewer
+    prompt: code-review
+    requires: requiresReview
+    label: CodeReviewerAgent (Review)
+    vars:
+      title: "{{ request.title }}"
+      description: "{{ request.description }}"
+      acceptance: "{{ concat(plan.stages.product_management ? stages.product_management.acceptanceCriteria : [], remediating ? remediationFindings : []) | bullets }}"
+      directives: "{{ plan.stages.lead_architect ? (stages.lead_architect.engineeringDirectives | bullets) : '' }}"
+      checks: "{{ stages.devops_review.verificationSkipped ? 'No build or test commands ran.' : ((stages.devops_review.buildPassed && stages.devops_review.testsPassed) ? 'The build and tests passed.' : 'A build or test check failed.') }}"
+      files: "{{ diff.files | join(', ') }}"
+      truncation: "{{ diff.truncated ? 'Part of the diff was left out for size; read the files you need.' : '' }}"
+      diff: "{{ diff.text }}"
+    schema: review_verdict
+    output:
+      reviewed: true
+      verdict: "{{ reply.verdict }}"
+      summary: "{{ reply.summary }}"
+      criteria: "{{ reply.criteria }}"
+      findings: "{{ reply.findings }}"
+    bypass:
+      reviewed: false
+      verdict: skipped
+      summary: Review did not run for this route.
+      criteria: []
+      findings: []
+    invalid:
+      reviewed: false
+      verdict: skipped
+      summary: "The reviewer answered, but not with a valid review: {{ error }}"
+      criteria: []
+      findings: []
+    fallback:
+      reviewed: false
+      verdict: skipped
+      summary: "The reviewer was unavailable: {{ error }}"
+      criteria: []
+      findings: []
+
+  # Pure code: the run's verdict
+  quality_gate:
+    action: quality_gate
+    requires: requiresQualityGate
+    label: QualityGateNode (Quality Gate)
+    args:
+      initiative: "{{ request }}"
+      mutatedFiles: "{{ changes }}"
+      devOpsResult: "{{ stages.devops_review }}"
+      blockedFiles: "{{ stages.software_engineer.blockedFiles }}"
+      iteration: "{{ iteration }}"
+      review: "{{ review }}"
+
+# ============================================================================
+# Flow
+# ============================================================================
+flow:
+  - set:
+      initiative_state: EXECUTIVE_REVIEW
+      active_initiative: "{{ run.id }}"
+      initiative_id: "{{ run.id }}"
+
+  # What earlier runs in this workspace learned (shown to the agents that build), and this run's own attempt log
+  - let:
+      recalled:
+        text: ""
+      attempts: []
+      # Whether another pass would only repeat the last (see assess_attempts in src/core/app/engineering.ts)
+      stall:
+        stop: false
+        kind: none
+        reason: ""
+      retry: null
+      attemptsText: ""
+      review: null
+      # Remediation of an audit's findings (set after the executives have answered): the findings, and the CISO's latest re-audit
+      remediating: false
+      remediationFindings: []
+      reaudit:
+        verdict: pending
+        conditions: []
+      diff:
+        empty: true
+        text: ""
+        files: []
+        truncated: false
+  - call: recall_lessons
+    when: "!plan.stages.workspace_inquiry"
+    with:
+      query: "{{ request.title }} {{ request.description }}"
+    into: recalled
+  # ...and the rest of what the system knows that bears on the request (the owner's preferences, memories, saved documents)
+  - call: recall_context
+    when: "!plan.stages.workspace_inquiry"
+    with:
+      query: "{{ request.title }} {{ request.description }}"
+      base: "{{ recalled.text }}"
+    into: recalled
+
+  # An advisory read of the request. It can only make the run more careful (see routing.escalations)
+  - stage: triage
+  - reroute:
+      event:
+        type: PLAN_ESCALATED
+        payload:
+          initiativeId: "{{ request.initiativeId }}"
+          added: "{{ added }}"
+          reasons: "{{ plan.escalations[*].reason }}"
+
+  - let:
+      defaultSummary: "Initiative '{{ request.title }}' executed successfully across executive, product and engineering tiers."
+
+  # Tier 1: the CEO's charter first, then the CTO, CISO and CFO review it in parallel. A stage the route leaves out
+  # contributes its bypass text, so the brief always has all four assessments.
+  - stage: ceo_decomposition
+  - parallel: [cto_planning, ciso_audit, cfo_budget]
+  # A CISO that does not say ok, or a CFO that says over budget, puts the run in front of the Human Reviewer
+  - reroute:
+      event:
+        type: PLAN_ESCALATED
+        payload:
+          initiativeId: "{{ request.initiativeId }}"
+          added: "{{ added }}"
+          reasons: "{{ plan.escalations[*].reason }}"
+
+  # Did that reroute just bring the engineer in to fix what the audit found? (`added` is what it switched on)
+  - let:
+      remediating: "{{ contains(added, 'software_engineer') }}"
+  - let:
+      remediationFindings: "{{ remediating ? stages.ciso_audit.conditions : [] }}"
+
+  # The gate is decided last, from everything that can change the plan: the route, the request's own flag, an
+  # escalation (triage, an executive's verdict), or a decision the reviewer already made (a run that is re-entered after
+  # a suspension must honour it, whatever an agent says this time). The one thing that lifts the gate is the operator's own
+  # Autonomous Delegation switch (request.autonomousDelegation): an escalation still adds stages, but no longer stops the run
+  - let:
+      gateRequired: "{{ !!state.decision || !!state.status || (!request.autonomousDelegation && ((plan.approval && !!request.isHighImpact) || !!plan.approvalRaised)) }}"
+  - let:
+      deliberationTokens: "{{ run.tokens ?? 0 }}"
+  - let:
+      executiveBrief:
+        initiativeId: "{{ request.initiativeId }}"
+        title: "{{ request.title }}"
+        ceoAssessment: "{{ stages.ceo_decomposition | text }}"
+        ctoAssessment: "{{ stages.cto_planning | text }}"
+        cisoAssessment: "{{ stages.ciso_audit.assessment }}"
+        cfoAssessment: "{{ stages.cfo_budget.assessment }}"
+        actionRequired: "{{ gateRequired ? 'Human Reviewer must sign off before changes are applied.' : (request.autonomousDelegation ? 'Autonomous Delegation: the operator waived the human checkpoint for this run.' : ('Auto-authorized under ' + plan.archetype + ' delegation.')) }}"
+        estimatedTokenCost: "{{ deliberationTokens }}"
+        requiresHumanCoCeoApproval: "{{ gateRequired }}"
+        escalations: "{{ plan.escalations[*].reason }}"
+      standardBrief:
+        initiativeId: "{{ request.initiativeId }}"
+        title: "{{ request.title }}"
+        summary: "{{ (stages.ceo_decomposition | text) || request.description || request.title }}"
+        impact: "{{ request.isHighImpact ? 'high' : 'low' }}"
+        requestedBy: "{{ request.requestedBy }}"
+        proposedActions: "{{ request.fileMutations ? (request.fileMutations[*].filePath | map('Write {item}')) : ['Execute technical architecture directives'] }}"
+        risks: "{{ concat(['Path traversal and symlink validation required', 'Zero Standing Privilege session timeout enforcement'], plan.escalations[*].reason) }}"
+        rollbackPlan: Revert mutated files and immediately revoke session credentials
+  - set:
+      brief: "{{ standardBrief }}"
+
+  # Human Approval gate (checkpointed, re-entered on resume). Not approved means the run stops here,
+  # and nothing an agent touched while deliberating survives.
+  - when: gateRequired
+    approval:
+      node: humanCoCeoApprovalGate
+      name: Co-CEO
+      label: executive brief
+      require_brief: true
+      state:
+        decision: decision
+        brief: brief
+        status: status
+        id: initiative_id
+      approve: [APPROVED]
+      reject: [REJECTED]
+      unknown: fail
+      statuses:
+        suspended: SUSPENDED_AWAITING_CO_CEO_DECISION
+        approved: APPROVED
+        rejected: REJECTED
+      events:
+        suspended:
+          type: CO_CEO_GATE_SUSPENDED
+          payload:
+            initiativeId: "{{ run.id }}"
+            brief: "{{ brief }}"
+            status: "{{ status }}"
+        approved:
+          type: CO_CEO_GATE_APPROVED
+          payload:
+            initiativeId: "{{ run.id }}"
+            decision: "{{ decision }}"
+        rejected:
+          type: CO_CEO_GATE_REJECTED
+          payload:
+            initiativeId: "{{ run.id }}"
+            decision: "{{ decision }}"
+      on_suspended:
+        - discard_changes:
+            event:
+              type: PRE_APPROVAL_CHANGES_DISCARDED
+              payload:
+                initiativeId: "{{ run.id }}"
+                fileCount: "{{ discarded | count }}"
+        - set:
+            initiative_state: SUSPENDED_AWAITING_CO_CEO_DECISION
+        - finish: suspended
+      on_rejected:
+        - discard_changes:
+            event:
+              type: PRE_APPROVAL_CHANGES_DISCARDED
+              payload:
+                initiativeId: "{{ run.id }}"
+                fileCount: "{{ discarded | count }}"
+        - set:
+            initiative_state: REJECTED
+        - finish: rejected
+
+  - set:
+      initiative_state: APPROVED
+  - set:
+      initiative_state: EXECUTING
+
+  # Read-only inquiry: one analyst answers, nothing is written, no privileged session is opened
+  - if: plan.stages.workspace_inquiry
+    then:
+      - stage: workspace_inquiry
+      # The analyst has no write tools; if anything changed anyway, it does not survive the run
+      - discard_changes:
+          event:
+            type: PRE_APPROVAL_CHANGES_DISCARDED
+            payload:
+              initiativeId: "{{ run.id }}"
+              fileCount: "{{ discarded | count }}"
+      - set:
+          initiative_state: COMPLETED
+      - finish: inquiry
+
+  # Zero Standing Privilege session: elevated credentials exist only while the engineering tiers run
+  - guard:
+      session:
+        id: "zsp-{{ run.id }}-{{ run.now }}"
+        user: "{{ request.requestedBy }}"
+        task: "{{ run.id }}"
+        scopes: [EXECUTE_TASK, MUTATE_WORKSPACE_FILE, RUN_CLAUDE_CODE]
+        ttl_ms: 300000
+      on_error:
+        - set:
+            initiative_state: FAILED
+      steps:
+        # Tier 2: product direction and technical management
+        - stage: product_management
+        - stage: lead_architect
+
+        # Tier 3: engineering and design with the QualityGate feedback loop
+        - repeat:
+            max: remediation.max
+            as: iteration
+            # A policy refusal is deterministic: retrying cannot change the outcome
+            # A remediation is also not done until the CISO's re-audit says ok
+            until: "(stages.quality_gate.passed && (!remediating || reaudit.verdict == 'ok')) || count(stages.software_engineer.blockedFiles) > 0 || stall.stop"
+            carry:
+              feedback: "concat(stages.quality_gate.findings, (remediating && reaudit.verdict != 'ok' && reaudit.verdict != 'pending') ? reaudit.conditions : []) | join('; ')"
+            steps:
+              - if: iteration == 1
+                then:
+                  # The design comes first: the engineer builds against it
+                  - stage: ux_ui_design
+                  - stage: software_engineer
+                else:
+                  - stage: software_engineer
+                    record: false
+                    into: retry
+              # Verification runs AFTER the engineers have finished, so it checks the code that will ship
+              - track_changes:
+                  from: stages.software_engineer.mutatedFiles
+              - verify:
+                  stage: devops_review
+                  blocked: stages.software_engineer.blockedFiles
+                  commands: request.verificationCommands
+                  sub_directory: request.verificationSubDirectory
+              # Taken after DevOps: files an agent wrote during that stage are audited too
+              - track_changes:
+                  from: stages.software_engineer.mutatedFiles
+              # A reviewer reads what the engineer actually changed against what was asked for; its findings join the gate's
+              - let:
+                  review: null
+              - call: collect_diff
+                when: "plan.stages.code_review"
+                into: diff
+              - stage: code_review
+                when: "plan.stages.code_review && !diff.empty && count(stages.software_engineer.blockedFiles) == 0"
+                into: review
+              - stage: quality_gate
+              # The error signal is measured again: the CISO audits what the engineer left (kept apart from the first audit)
+              - stage: ciso_audit
+                when: "remediating && stages.quality_gate.passed && count(stages.software_engineer.blockedFiles) == 0"
+                record: false
+                into: reaudit
+              # Every pass is kept, so the next one (and the lesson at the end) knows what was tried and what failed
+              - call: record_attempt
+                with:
+                  previous: "{{ attempts }}"
+                  iteration: "{{ iteration }}"
+                  files: "{{ changes }}"
+                  findings: "{{ stages.quality_gate.findings }}"
+                  verification: "{{ stages.devops_review.verificationResults }}"
+                  summary: "{{ retry.agentSummary ?? stages.software_engineer.agentSummary ?? stages.software_engineer.summary }}"
+                into: attempts
+              # A pass that failed because the checks cannot run here (a database that is down), or repeated the last one, ends the loop:
+              # another pass costs a whole attempt and cannot change the outcome
+              - call: assess_attempts
+                with:
+                  attempts: "{{ attempts }}"
+                  max: "{{ remediation.max }}"
+                into: stall
+              # After repeated failures the architect is brought back in (the escalation) and told what went wrong
+              - reroute:
+                  event:
+                    type: PLAN_ESCALATED
+                    payload:
+                      initiativeId: "{{ request.initiativeId }}"
+                      added: "{{ added }}"
+                      reasons: "{{ plan.escalations[*].reason }}"
+              - call: describe_attempts
+                when: "!stages.quality_gate.passed && !stall.stop && loop.iteration >= 2 && loop.iteration < remediation.max"
+                with:
+                  attempts: "{{ attempts }}"
+                into: attemptsText
+              - stage: lead_architect
+                when: "!stages.quality_gate.passed && !stall.stop && loop.iteration >= 2 && loop.iteration < remediation.max"
+
+        # QualityGate verdict: never report success for a run the gate rejected, or a remediation the CISO still finds open
+        - if: "!stages.quality_gate.passed || (remediating && reaudit.verdict != 'ok')"
+          then:
+            - rollback:
+                states:
+                  rolled_back: ROLLED_BACK
+                  failed: FAILED
+                code_agent_note_when: stages.software_engineer.claudeCodeResult
+            - track_changes:
+                from: stages.software_engineer.mutatedFiles
+            - set:
+                initiative_state: "{{ rollback.state }}"
+            - call: record_lesson
+              with:
+                outcome: failed
+                route: "{{ plan.archetype }}"
+                title: "{{ request.title }}"
+                attempts: "{{ attempts }}"
+                files: "{{ rollback.files }}"
+            - finish: failed
+
+        # Zero-Trust SLA compliance against what this run actually measured
+        - sla:
+            persona: CISO
+            metrics:
+              identity_risk_index: "stages.quality_gate.riskIndex ?? 0"
+        - set:
+            initiative_state: COMPLETED
+        - track_changes:
+            from: stages.software_engineer.mutatedFiles
+        - call: record_lesson
+          when: "count(attempts) > 1"
+          with:
+            outcome: recovered
+            route: "{{ plan.archetype }}"
+            title: "{{ request.title }}"
+            attempts: "{{ attempts }}"
+            files: "{{ changes }}"
+        - finish: success
+
+# ============================================================================
+# Results
+# ============================================================================
+results:
+  suspended:
+    value:
+      initiativeId: "{{ request.initiativeId }}"
+      status: SUSPENDED_AWAITING_CO_CEO_DECISION
+      state: SUSPENDED_AWAITING_CO_CEO_DECISION
+      executiveBrief: "{{ executiveBrief }}"
+      brief: "{{ standardBrief }}"
+      summary: "Initiative '{{ request.title }}' requires Human Reviewer sign-off. Deliberation phase completed by AI CEO, CTO, CISO, and CFO."
+      mutatedFiles: []
+      auditRecord:
+        ceo: "{{ executiveBrief.ceoAssessment }}"
+        cto: "{{ executiveBrief.ctoAssessment }}"
+        ciso: "{{ executiveBrief.cisoAssessment }}"
+        cfo: "{{ executiveBrief.cfoAssessment }}"
+        coCeoDecision: PENDING_HUMAN_SIGN_OFF
+        executedAt: "{{ run.timestamp }}"
+
+  rejected:
+    value:
+      initiativeId: "{{ request.initiativeId }}"
+      status: REJECTED
+      state: REJECTED
+      executiveBrief: "{{ executiveBrief }}"
+      brief: "{{ standardBrief }}"
+      summary: "Initiative '{{ request.title }}' was rejected by Human Reviewer: {{ state.rejection_reason || 'Vetoed by Human Reviewer during executive review.' }}"
+      mutatedFiles: []
+      auditRecord:
+        ceo: "{{ executiveBrief.ceoAssessment }}"
+        cto: "{{ executiveBrief.ctoAssessment }}"
+        ciso: "{{ executiveBrief.cisoAssessment }}"
+        cfo: "{{ executiveBrief.cfoAssessment }}"
+        coCeoDecision: REJECTED
+        executedAt: "{{ run.timestamp }}"
+
+  inquiry:
+    audit: true
+    value:
+      initiativeId: "{{ request.initiativeId }}"
+      status: EXECUTED_SUCCESSFULLY
+      state: COMPLETED
+      executiveBrief: "{{ executiveBrief }}"
+      brief: "{{ standardBrief }}"
+      executionPlan: "{{ plan }}"
+      summary: "{{ (stages.workspace_inquiry | trim) || 'The analyst returned no answer.' }}"
+      mutatedFiles: []
+      claudeCodeOutput: null
+      auditRecord:
+        ceo: "{{ executiveBrief.ceoAssessment }}"
+        cto: "{{ executiveBrief.ctoAssessment }}"
+        ciso: "{{ executiveBrief.cisoAssessment }}"
+        cfo: "{{ executiveBrief.cfoAssessment }}"
+        coCeoDecision: "{{ executiveBrief.requiresHumanCoCeoApproval ? 'APPROVED' : (request.autonomousDelegation ? 'AUTO_APPROVED_AUTONOMOUS' : (request.isHighImpact ? 'APPROVED' : 'AUTO_APPROVED_LOW_IMPACT')) }}"
+        executedAt: "{{ run.timestamp }}"
+
+  failed:
+    audit: true
+    value:
+      initiativeId: "{{ request.initiativeId }}"
+      status: FAILED_EXECUTION
+      state: "{{ rollback.state }}"
+      executiveBrief: "{{ executiveBrief }}"
+      brief: "{{ standardBrief }}"
+      prd: "{{ stages.product_management }}"
+      architectureSpec: "{{ stages.lead_architect }}"
+      uiUxDeliverable: "{{ stages.ux_ui_design ?? undefined }}"
+      devOpsDeliverable: "{{ stages.devops_review ?? undefined }}"
+      qualityGateResult: "{{ stages.quality_gate ?? undefined }}"
+      summary: "Initiative '{{ request.title }}' failed the QualityGate after {{ loop.iteration }} attempt(s) ({{ (stages.quality_gate.findings ?? ['QualityGate produced no result.']) | join('; ') }}).{{ (remediating && reaudit.verdict != 'ok') ? (' The CISO re-audit still finds open: ' + (reaudit.conditions | join('; '))) : '' }}{{ stall.stop ? (' Stopped early: ' + stall.reason + '.') : '' }} {{ rollback.note }}"
+      mutatedFiles: "{{ rollback.state == 'FAILED' ? changes : [] }}"
+      rolledBackFiles: "{{ rollback.files }}"
+      claudeCodeOutput: "{{ stages.software_engineer.claudeCodeResult ?? null }}"
+      executionPlan: "{{ plan }}"
+      auditRecord:
+        ceo: "{{ executiveBrief.ceoAssessment }}"
+        cto: "{{ executiveBrief.ctoAssessment }}"
+        ciso: "{{ executiveBrief.cisoAssessment }}"
+        cfo: "{{ executiveBrief.cfoAssessment }}"
+        coCeoDecision: "{{ executiveBrief.requiresHumanCoCeoApproval ? 'APPROVED' : (request.autonomousDelegation ? 'AUTO_APPROVED_AUTONOMOUS' : (request.isHighImpact ? 'APPROVED' : 'AUTO_APPROVED_LOW_IMPACT')) }}"
+        executedAt: "{{ run.timestamp }}"
+
+  success:
+    audit: true
+    value:
+      initiativeId: "{{ request.initiativeId }}"
+      status: EXECUTED_SUCCESSFULLY
+      state: COMPLETED
+      executiveBrief: "{{ executiveBrief }}"
+      brief: "{{ standardBrief }}"
+      prd: "{{ stages.product_management }}"
+      architectureSpec: "{{ stages.lead_architect }}"
+      uiUxDeliverable: "{{ stages.ux_ui_design ?? undefined }}"
+      devOpsDeliverable: "{{ stages.devops_review ?? undefined }}"
+      qualityGateResult: "{{ stages.quality_gate ?? undefined }}"
+      executionPlan: "{{ plan }}"
+      summary: "{{ remediating ? ('Audit findings remediated autonomously (' + count(remediationFindings) + ') and confirmed by the CISO re-audit. ' + (stages.software_engineer.summary ?? '')) : (stages.software_engineer.summary ?? defaultSummary) }}"
+      mutatedFiles: "{{ changes }}"
+      claudeCodeOutput: "{{ stages.software_engineer.claudeCodeResult ?? null }}"
+      auditRecord:
+        ceo: "{{ executiveBrief.ceoAssessment }}"
+        cto: "{{ executiveBrief.ctoAssessment }}"
+        ciso: "{{ executiveBrief.cisoAssessment }}"
+        cfo: "{{ executiveBrief.cfoAssessment }}"
+        coCeoDecision: "{{ executiveBrief.requiresHumanCoCeoApproval ? 'APPROVED' : (request.autonomousDelegation ? 'AUTO_APPROVED_AUTONOMOUS' : (request.isHighImpact ? 'APPROVED' : 'AUTO_APPROVED_LOW_IMPACT')) }}"
+        executedAt: "{{ run.timestamp }}"

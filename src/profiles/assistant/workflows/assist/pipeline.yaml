@@ -1,0 +1,368 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+# assistant: a personal assistant's pipeline. The coordinator reads the request and decides what it needs; a researcher
+# looks things up when it does; the communications agent drafts when something must be written or changed; and anything
+# that reaches other people or cannot be undone is shown to the owner first and run only if approved. The run is
+# described here and executed by the generic engine (src/core/pipelines/engine.ts); no repository is involved: there is
+# no journal, no verification and no quality gate, because no agent of this profile holds a tool that writes files.
+#
+# Grammar reference: src/core/pipelines/workflow_spec.ts. Expressions are written bare; templates embed them in {{ }}.
+#
+# How the owner's approval works, end to end:
+#   1. `draft` returns the outbound calls it wants (server, tool, exact arguments, a one-line summary).
+#   2. If there are any, the run stops at the `approval` step and the owner sees them. Reject: nothing runs.
+#   3. On approval `authorize_outbound` records exactly those calls, and `deliver` runs them. The MCP bridge
+#      (src/core/tools/mcp/bridge.ts) refuses an `act` call that was not recorded, whatever any agent says.
+#   4. `request.autonomousDelegation` is the owner's own switch to waive the checkpoint for one run.
+
+version: 1
+description: coordinator plans, researcher looks things up, communications drafts, and the owner approves anything outbound before it runs.
+
+request:
+  id: initiativeId
+
+audit:
+  tenant: assistant-owner
+  workflow: AssistantWorkflow
+  actor: "system:assistant"
+  run_id: "initiative-{{ run.id }}"
+
+# State keys the server's approval endpoint reads and writes (src/core/server/initiative_service.ts)
+state:
+  initiative_state: "user:initiative_state:{{ run.id }}"
+  active_initiative: "temp:active_initiative"
+  initiative_id: "temp:initiative_id"
+  brief: "user:co_ceo_brief:{{ run.id }}"
+  decision: "user:co_ceo_approval:{{ run.id }}"
+  status: "user:co_ceo_status:{{ run.id }}"
+  rejection_reason: "user:co_ceo_rejection_reason:{{ run.id }}"
+
+# ============================================================================
+# Routing: which stages a request needs
+# ============================================================================
+routing:
+  event:
+    type: INTENT_ROUTING_RESOLVED
+    payload:
+      initiativeId: "{{ request.initiativeId }}"
+      archetype: "{{ plan.archetype }}"
+      reasoning: "{{ plan.reasoning }}"
+      activeAgents: "{{ plan.activeAgents }}"
+      bypassedAgents: "{{ plan.bypassedAgents }}"
+
+  patterns:
+    # Words that make a request clearly about the owner's own mail or calendar; recorded in the plan's reasoning only
+    personal: '\b(my|me|our)\b'
+
+  features:
+    title: "request.title || ''"
+    description: "request.description || ''"
+
+  default:
+    archetype: ASSIST
+    reason: A personal request; the coordinator decides which specialists it needs
+
+  # What the coordinator's plan can add once it has read the request, and what the draft stage can add once it has
+  # proposed outbound calls. They only ever add, so a wrong judgment makes a run do more work, never less care.
+  escalations:
+    - when: "stages.intake.needsResearch"
+      stages: [research]
+      reason: "The coordinator found the request needs facts to look up: {{ stages.intake.summary | clip(200) }}"
+    - when: "stages.intake.needsDrafting"
+      stages: [draft]
+      reason: The coordinator found something must be written or changed for the owner
+    - when: "stages.intake.needsResearch && stages.intake.needsDrafting"
+      stages: [report]
+      reason: Research and drafting both ran, so the coordinator reports them together
+    - when: "count(stages.draft.outbound ?? []) > 0"
+      stages: [deliver, report]
+      reason: The owner approved the outbound actions, so they are carried out and reported
+
+  # A stage an archetype does not list is switched off
+  archetypes:
+    ASSIST:
+      stages:
+        intake: true
+
+# ============================================================================
+# Stages
+# ============================================================================
+stages:
+  # The coordinator reads the request, the owner's preferences, and decides what it needs.
+  intake:
+    agent: coordinator
+    prompt: intake
+    requires: requiresIntake
+    label: CoordinatorAgent (Coordinator)
+    vars:
+      title: "{{ request.title }}"
+      description: "{{ request.description }}"
+      today: "{{ run.timestamp }}"
+      preferences: "{{ preferences.text }}"
+      memory: "{{ memory.text }}"
+    schema: assistant_plan
+    # The coordinator answered, but not with a usable plan: look the request up, and draft nothing
+    invalid:
+      summary: "{{ request.title }}"
+      answer: ""
+      needsResearch: true
+      needsDrafting: false
+      steps: []
+      questions: []
+
+  research:
+    agent: researcher
+    prompt: research
+    requires: requiresResearch
+    label: ResearcherAgent (Research)
+    vars:
+      title: "{{ request.title }}"
+      description: "{{ request.description }}"
+      today: "{{ run.timestamp }}"
+      summary: "{{ stages.intake.summary }}"
+      steps: "{{ stages.intake.steps | bullets }}"
+      preferences: "{{ preferences.text }}"
+    output: "{{ reply | text }}"
+    bypass: ""
+
+  # Drafts are saved with "write" tools at once; what reaches other people is only proposed here, in `outbound`
+  draft:
+    agent: communications
+    prompt: draft
+    requires: requiresDraft
+    label: CommunicationsAgent (Drafts)
+    vars:
+      title: "{{ request.title }}"
+      description: "{{ request.description }}"
+      today: "{{ run.timestamp }}"
+      summary: "{{ stages.intake.summary }}"
+      steps: "{{ stages.intake.steps | bullets }}"
+      research: "{{ stages.research }}"
+      preferences: "{{ preferences.text }}"
+    schema: assistant_draft
+    # Nothing is proposed when the agent never produced a valid draft, so nothing can be sent from it
+    invalid:
+      summary: "The communications agent answered, but not in the expected shape ({{ error }}). Nothing was sent."
+      outbound: []
+    bypass:
+      summary: ""
+      outbound: []
+
+  # Runs only what the owner approved (or waived). The bridge refuses any other outbound call.
+  deliver:
+    agent: communications
+    prompt: deliver
+    requires: requiresDelivery
+    label: CommunicationsAgent (Delivery)
+    vars:
+      title: "{{ request.title }}"
+      approved: "{{ stages.draft.outbound | json }}"
+    output: "{{ reply | text }}"
+    fallback: "Delivery did not complete: {{ error }}"
+    bypass: ""
+
+  report:
+    agent: coordinator
+    prompt: report
+    requires: requiresReport
+    label: CoordinatorAgent (Report)
+    vars:
+      title: "{{ request.title }}"
+      description: "{{ request.description }}"
+      summary: "{{ stages.intake.summary }}"
+      research: "{{ stages.research }}"
+      drafts: "{{ stages.draft.summary }}"
+      delivery: "{{ stages.deliver }}"
+    output: "{{ reply | text }}"
+    bypass: ""
+
+# ============================================================================
+# Flow
+# ============================================================================
+flow:
+  - set:
+      initiative_state: IN_PROGRESS
+      active_initiative: "{{ run.id }}"
+      initiative_id: "{{ run.id }}"
+
+  # What the owner told the assistant to remember: standing preferences, and notes that resemble the request
+  - let:
+      preferences:
+        text: ""
+        count: 0
+  - call: recall_notes
+    with:
+      query: "{{ request.title }} {{ request.description }}"
+    into: preferences
+  # What else the system knows that bears on the request: the board's recent work, memories, saved documents, lessons
+  - let:
+      memory:
+        text: ""
+  - call: recall_context
+    with:
+      query: "{{ request.title }} {{ request.description }}"
+      lobes: [tasks, memories, artifacts, lessons]
+    into: memory
+
+  - stage: intake
+  - reroute:
+      event:
+        type: PLAN_ESCALATED
+        payload:
+          initiativeId: "{{ request.initiativeId }}"
+          added: "{{ added }}"
+          reasons: "{{ plan.escalations[*].reason }}"
+
+  - set:
+      initiative_state: EXECUTING
+  - stage: research
+  - stage: draft
+
+  # The gate: decided from what the draft stage proposed, or from a decision already made (a run re-entered after a
+  # suspension must honour it). Only the owner's own Autonomous Delegation switch waives it.
+  - let:
+      outbound: "{{ stages.draft.outbound ?? [] }}"
+  - let:
+      gateRequired: "{{ !!state.decision || !!state.status || (count(outbound) > 0 && !request.autonomousDelegation) }}"
+  - let:
+      executiveBrief:
+        initiativeId: "{{ request.initiativeId }}"
+        title: "{{ request.title }}"
+        ceoAssessment: "{{ stages.intake.summary }}"
+        ctoAssessment: "{{ outbound | json }}"
+        cisoAssessment: ""
+        cfoAssessment: ""
+        actionRequired: "{{ gateRequired ? ('Approve before they run: ' + (outbound[*].summary | join('; '))) : (count(outbound) > 0 ? 'Autonomous Delegation: the owner waived the approval for this run.' : 'Nothing in this run reaches other people, so nothing needs approval.') }}"
+        estimatedTokenCost: "{{ run.tokens ?? 0 }}"
+        requiresHumanCoCeoApproval: "{{ gateRequired }}"
+        escalations: "{{ plan.escalations[*].reason }}"
+      standardBrief:
+        initiativeId: "{{ request.initiativeId }}"
+        title: "{{ request.title }}"
+        summary: "{{ stages.intake.summary }}"
+        impact: "{{ count(outbound) > 0 ? 'high' : 'low' }}"
+        requestedBy: "{{ request.requestedBy }}"
+        proposedActions: "{{ outbound[*].summary }}"
+        risks: ["Messages and invitations that are sent cannot be recalled", "The content of a drafted message came from the owner's request and from sources that may be untrusted"]
+        rollbackPlan: Drafts can be deleted. Sent messages cannot be recalled.
+  - set:
+      brief: "{{ standardBrief }}"
+
+  - when: gateRequired
+    approval:
+      node: ownerApprovalGate
+      name: Owner
+      label: action plan
+      require_brief: true
+      state:
+        decision: decision
+        brief: brief
+        status: status
+        id: initiative_id
+      approve: [APPROVED]
+      reject: [REJECTED]
+      unknown: fail
+      statuses:
+        suspended: SUSPENDED_AWAITING_CO_CEO_DECISION
+        approved: APPROVED
+        rejected: REJECTED
+      events:
+        suspended:
+          type: CO_CEO_GATE_SUSPENDED
+          payload:
+            initiativeId: "{{ run.id }}"
+            brief: "{{ brief }}"
+            status: "{{ status }}"
+        approved:
+          type: CO_CEO_GATE_APPROVED
+          payload:
+            initiativeId: "{{ run.id }}"
+            decision: "{{ decision }}"
+        rejected:
+          type: CO_CEO_GATE_REJECTED
+          payload:
+            initiativeId: "{{ run.id }}"
+            decision: "{{ decision }}"
+      on_suspended:
+        - set:
+            initiative_state: SUSPENDED_AWAITING_CO_CEO_DECISION
+        - finish: suspended
+      on_rejected:
+        - set:
+            initiative_state: REJECTED
+        - finish: rejected
+
+  - set:
+      initiative_state: APPROVED
+
+  # Only now, past the gate, may the calls the owner saw be made. The bridge refuses any other.
+  - call: authorize_outbound
+    when: "count(outbound) > 0"
+    with:
+      actions: "{{ outbound }}"
+  - reroute:
+      event:
+        type: PLAN_ESCALATED
+        payload:
+          initiativeId: "{{ request.initiativeId }}"
+          added: "{{ added }}"
+          reasons: "{{ plan.escalations[*].reason }}"
+  - stage: deliver
+  - stage: report
+
+  - let:
+      answer: "{{ (stages.report | trim) || (stages.draft.summary | trim) || (stages.research | trim) || (stages.intake.answer | trim) || (stages.intake.questions | bullets) || 'The assistant had nothing to report.' }}"
+  - set:
+      initiative_state: COMPLETED
+  - finish: success
+
+# ============================================================================
+# Results
+# ============================================================================
+results:
+  suspended:
+    value:
+      initiativeId: "{{ request.initiativeId }}"
+      status: SUSPENDED_AWAITING_CO_CEO_DECISION
+      state: SUSPENDED_AWAITING_CO_CEO_DECISION
+      executiveBrief: "{{ executiveBrief }}"
+      brief: "{{ standardBrief }}"
+      executionPlan: "{{ plan }}"
+      summary: "'{{ request.title }}' is waiting for your approval: {{ outbound | count }} action(s) would reach other people. Nothing has been sent."
+      mutatedFiles: []
+      claudeCodeOutput: null
+      auditRecord:
+        ownerDecision: PENDING_OWNER_APPROVAL
+        executedAt: "{{ run.timestamp }}"
+
+  rejected:
+    value:
+      initiativeId: "{{ request.initiativeId }}"
+      status: REJECTED
+      state: REJECTED
+      executiveBrief: "{{ executiveBrief }}"
+      brief: "{{ standardBrief }}"
+      executionPlan: "{{ plan }}"
+      summary: "You declined '{{ request.title }}': {{ state.rejection_reason || 'no reason given' }}. Nothing was sent. Drafts that were saved are still in your drafts folder."
+      mutatedFiles: []
+      claudeCodeOutput: null
+      auditRecord:
+        ownerDecision: REJECTED
+        executedAt: "{{ run.timestamp }}"
+
+  success:
+    audit: true
+    value:
+      initiativeId: "{{ request.initiativeId }}"
+      status: EXECUTED_SUCCESSFULLY
+      state: COMPLETED
+      executiveBrief: "{{ executiveBrief }}"
+      brief: "{{ standardBrief }}"
+      executionPlan: "{{ plan }}"
+      summary: "{{ answer }}"
+      mutatedFiles: []
+      claudeCodeOutput: null
+      auditRecord:
+        ownerDecision: "{{ count(outbound) == 0 ? 'NOT_REQUIRED' : (request.autonomousDelegation ? 'WAIVED_BY_OWNER' : 'APPROVED') }}"
+        executedAt: "{{ run.timestamp }}"

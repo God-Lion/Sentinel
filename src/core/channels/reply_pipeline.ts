@@ -1,0 +1,496 @@
+import { createHash } from 'node:crypto';
+/**
+ * Sensory Responder Execution Pipeline.
+ *
+ * Decomposes sensory response generation into ordered, testable stages:
+ * Stage 1: Context-Free (Commands, identity queries, pleasantries, agent roster)
+ * Stage 2: Data-First (Deterministic live state / snapshot inspection)
+ * Stage 3: SLM / Model Dispatch (Local SLM generation with fallback & streaming)
+ * Stage 4: Deterministic Fallback (Living persona when model unavailable)
+ */
+import { performance } from 'node:perf_hooks';
+import type { BoardTask } from '../board/types.js';
+import type { CognitiveContext } from '../memory/hippocampus.js';
+import type { SystemSnapshot } from './system_snapshot.js';
+import type { SensoryResponseContext } from './types.js';
+import { getEntity } from '../entity/index.js';
+import { getBoardService } from '../board/service.js';
+import { frontierAvailable } from '../cognition/index.js';
+import { handleSlashCommand } from './commands.js';
+import {
+  IDENTITY_QUERY_REGEX,
+  WAKE_WORD_REGEX,
+  describeAssistantIdentity,
+  asksForAgents,
+  activeAgentNames,
+  getAssistantProfileContext,
+} from './identity.js';
+import { isStateLookup, pleasantryReply } from './data_first.js';
+import { answerFromSnapshot, detectTopics, snapshotBudget } from './system_snapshot.js';
+import { recordChatStage, recordChatTier, recordChatOutcome, recordTierDecision, onMetricsReset } from './chat_metrics.js';
+import { formatTaskSummary } from './task_format.js';
+import { escalateToFrontier, isEscalationDirective } from './escalation.js';
+import { dispatchPrompt } from './slm_dispatcher.js';
+import {
+  buildBaseSnapshot,
+  buildFocus,
+  recalledForQuestion,
+  modelPatience,
+  primarySystem,
+  primarySystemAsSent,
+  voiceSecondarySystem,
+  voiceFocusBudget,
+  promptFingerprint,
+  snapshotHeader,
+  turnMessage,
+  CHAT_DIRECTIVE,
+  CHAT_RULES_CORE,
+  VOICE_NOTE,
+  debugPromptsEnabled,
+} from './chat_prompt.js';
+
+export interface ChatTurn {
+  trimmed: string;
+  startedAt: number;
+  vitals: ReturnType<ReturnType<typeof getEntity>['getVitals']>;
+  recordedPref: boolean;
+  board: ReturnType<typeof getBoardService>;
+  taskMatch: RegExpMatchArray | null;
+  targetTask: BoardTask | undefined;
+  cognitive: CognitiveContext;
+  memoryText: string;
+  isAskingTaskSummary: boolean;
+  isAskingRecentTasks: boolean;
+  isAskingStatus: boolean;
+  primarySnapshot: SystemSnapshot;
+  fromSnapshot: string | undefined;
+  snapshotFor: (reader: 'primary' | 'secondary' | 'frontier') => SystemSnapshot;
+  escalateToFrontier?: (ctx: SensoryResponseContext, targetTask?: BoardTask, cognitive?: CognitiveContext) => Promise<string>;
+}
+
+/** The turns of the conversation a model is shown: the newest few, each cut, as chat messages. */
+export function historyMessages(
+  history: SensoryResponseContext['history'],
+  turns: number,
+  maxChars: number
+): Array<{ role: string; content: string }> {
+  return (history ?? [])
+    .filter((m: { role: string; content: string }) => (m.role === 'user' || m.role === 'assistant') && m.content?.trim())
+    .slice(-turns)
+    .map((m: { role: string; content: string }) => ({
+      role: m.role,
+      content: m.content.length > maxChars ? `${m.content.slice(0, maxChars)}…` : m.content,
+    }));
+}
+
+/** The answer to "what are you doing?": the task in focus, if any, and what the snapshot has on it. */
+export function statusReply(turn: ChatTurn): string {
+  const { vitals, fromSnapshot } = turn;
+  const running = vitals.currentFocus;
+  const detail = fromSnapshot ? `\n\n${fromSnapshot}` : '';
+  if (running) {
+    const energyInfo = vitals.metabolism.frontierEnabled
+      ? ` (frontier energy: ${vitals.metabolism.energyPercent}%)`
+      : '';
+    return `I received your message. I am currently processing "${running.title}"${running.taskId ? ` [${running.taskId}]` : ''}${energyInfo}. Use /status or /tasks to view live progress.${detail}`;
+  }
+  return `I received your message. There are no active tasks or routines processing right now. The pipeline is idle, vigilant, and ready for your requests. Send me a prompt or /help to see what we can do together.${detail}`;
+}
+
+/**
+ * What the small model is sent for a spoken question, ordered so its server can keep most of it between questions (see chat_prompt.ts):
+ * the system message is the persona, the rules and a short base snapshot, the same for every question until the system changes; the detail
+ * that goes with the question, the time and the question itself come last. Short on purpose: the model reads about 80 tokens a second
+ * before its first word, and a spoken answer is three sentences.
+ */
+function voiceSecondaryMessages(
+  ctx: SensoryResponseContext,
+  turn: ChatTurn,
+  persona: string,
+  preferenceNote: string
+): Array<{ role: string; content: string }> {
+  const base = buildBaseSnapshot({ budgetChars: snapshotBudget('voice') });
+  const focus = buildFocus({ text: ctx.text, base, targetTask: turn.targetTask, memoryText: recalledForQuestion(turn.memoryText), budgetChars: voiceFocusBudget(ctx.text) });
+  return [
+    { role: 'system', content: voiceSecondarySystem({ persona, base }) },
+    ...historyMessages(ctx.history, 3, 240),
+    { role: 'user', content: turnMessage({ question: ctx.text, focus: focus.text, now: new Date(), note: preferenceNote }) },
+  ];
+}
+
+/** How long a spoken question's model may take to start answering before the next one is tried (`VOICE_FIRST_TOKEN_TIMEOUT_MS`, default 8000; 0 turns it off). */
+export function voiceFirstTokenTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
+  const n = Number(env.VOICE_FIRST_TOKEN_TIMEOUT_MS);
+  return env.VOICE_FIRST_TOKEN_TIMEOUT_MS !== undefined && Number.isFinite(n) && n >= 0 ? Math.floor(n) : 8000;
+}
+
+export function modelPrompts(
+  ctx: SensoryResponseContext,
+  turn: ChatTurn
+): {
+  primaryMessages: Array<{ role: string; content: string }>;
+  secondaryMessages: Array<{ role: string; content: string }>;
+} {
+  const persona = getAssistantProfileContext();
+  const preferenceNote = turn.recordedPref
+    ? "You have just saved the owner's stated preference to your memory notes; say so."
+    : '';
+  const base = buildBaseSnapshot();
+  const focus = buildFocus({
+    text: ctx.text,
+    base,
+    targetTask: turn.targetTask,
+    memoryText: recalledForQuestion(turn.memoryText),
+  });
+  return {
+    primaryMessages: [
+      { role: 'system', content: primarySystem({ persona, base }) },
+      ...historyMessages(ctx.history, 8, 500),
+      {
+        role: 'user',
+        content: turnMessage({
+          question: ctx.text,
+          focus: focus.text,
+          now: new Date(),
+          note: [preferenceNote, ctx.voice ? VOICE_NOTE : ''].filter(Boolean).join(' '),
+          channel: ctx.channel,
+          senderName: ctx.senderName,
+        }),
+      },
+    ],
+    secondaryMessages: ctx.voice
+      ? voiceSecondaryMessages(ctx, turn, persona, preferenceNote)
+      : [
+      {
+        role: 'system',
+        content: [
+          persona.split('\n')[0],
+          CHAT_RULES_CORE,
+          preferenceNote,
+          snapshotHeader(ctx.channel, ctx.senderName),
+          turn.snapshotFor('secondary').text,
+          '=== END SNAPSHOT ===',
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+      },
+      ...historyMessages(ctx.history, 3, 240),
+      { role: 'user', content: ctx.text },
+    ],
+  };
+}
+
+/** Stage 1: Context-free reflex replies */
+export async function replyWithoutContext(trimmed: string): Promise<string | undefined> {
+  const cmdMatch = trimmed.match(/^\/([a-z0-9_-]+)(?:\s+(.*))?$/i);
+  if (cmdMatch) {
+    const verb = cmdMatch[1].toLowerCase();
+    const argsRaw = (cmdMatch[2] ?? '').trim();
+    return await handleSlashCommand(verb, { text: argsRaw });
+  }
+
+  if (WAKE_WORD_REGEX.test(trimmed)) return "Yes? I'm listening.";
+  if (IDENTITY_QUERY_REGEX.test(trimmed)) return describeAssistantIdentity();
+
+  const pleasantry = pleasantryReply(trimmed);
+  if (pleasantry) {
+    recordChatStage('reply:data', 0);
+    return pleasantry;
+  }
+
+  if (asksForAgents(trimmed)) {
+    return `Active team agents: ${activeAgentNames().join(', ')}. I can call and coordinate with these specialists for architecture, development, devops, audits, and code review.`;
+  }
+
+  return undefined;
+}
+
+/** Stage 2: Data-first deterministic answers from snapshot / stores */
+export function replyFromData(turn: ChatTurn, spoken = false): string | undefined {
+  const { trimmed, taskMatch, isAskingTaskSummary, isAskingRecentTasks, recordedPref, isAskingStatus, primarySnapshot, fromSnapshot } = turn;
+  if (taskMatch || isAskingTaskSummary || isAskingRecentTasks || recordedPref || !isStateLookup(trimmed, primarySnapshot.topics)) {
+    return undefined;
+  }
+  const direct = isAskingStatus
+    ? statusReply(turn)
+    : spoken
+    ? (answerFromSnapshot(primarySnapshot, { spoken: true }) ?? fromSnapshot)
+    : fromSnapshot;
+  if (!direct) return undefined;
+  recordChatStage('reply:data', performance.now() - turn.startedAt);
+  return direct;
+}
+
+// -------------------------------------------------------------------------------------------------
+// Per-session chat answer cache — avoids re-running the model for identical typed questions while
+// the snapshot (system state) has not changed. Keys on (normalized text, snapshot text prefix);
+// voice turns are never cached because their context (focus, tasks) changes faster than typed chat.
+// -------------------------------------------------------------------------------------------------
+const _chatAnswerCache = new Map<string, { answer: string; expiresAt: number }>();
+const CHAT_CACHE_MAX = 100;
+const CHAT_CACHE_TTL_MS = 5 * 60_000;
+
+function _chatCacheKey(text: string, snapshotText: string, contextId?: string): string {
+  const norm = text.toLowerCase().replace(/\s+/g, ' ').trim();
+  const snapHash = createHash('sha256').update(snapshotText).digest('hex').slice(0, 16);
+  return `${contextId ?? ''}|||${norm}|||${snapHash}`;
+}
+
+function _lookupChatCache(key: string): string | undefined {
+  const entry = _chatAnswerCache.get(key);
+  if (!entry) return undefined;
+  if (Date.now() > entry.expiresAt) { _chatAnswerCache.delete(key); return undefined; }
+  return entry.answer;
+}
+
+function _storeChatCache(key: string, answer: string): void {
+  if (_chatAnswerCache.size >= CHAT_CACHE_MAX) {
+    const first = _chatAnswerCache.keys().next().value;
+    if (first !== undefined) _chatAnswerCache.delete(first);
+  }
+  _chatAnswerCache.set(key, { answer, expiresAt: Date.now() + CHAT_CACHE_TTL_MS });
+}
+
+/** Clears the in-process chat answer cache (useful after a major system state change). */
+export function clearChatAnswerCache(): void { _chatAnswerCache.clear(); }
+
+// Register with the metrics-reset hook so the cache is cleared between tests (any beforeEach that calls resetChatMetrics).
+onMetricsReset(() => _chatAnswerCache.clear());
+
+function _chatCacheGet(ctx: SensoryResponseContext, turn: ChatTurn): string | undefined {
+  if (Boolean(ctx.voice)) return undefined;
+  const key = _chatCacheKey(ctx.text, turn.primarySnapshot.text);
+  const cached = _lookupChatCache(key);
+  if (cached === undefined) return undefined;
+  if (ctx.onToken) ctx.onToken(cached);
+  return cached;
+}
+
+function _chatCacheSet(ctx: SensoryResponseContext, turn: ChatTurn, answer: string): void {
+  if (!Boolean(ctx.voice)) {
+    _storeChatCache(_chatCacheKey(ctx.text, turn.primarySnapshot.text), answer);
+  }
+}
+
+/** Stage 3: SLM / Model turn dispatch */
+export async function replyFromModel(
+  ctx: SensoryResponseContext,
+  turn: ChatTurn,
+  waited: () => number
+): Promise<string | undefined> {
+  const slmModel = process.env.PRIMARY_SLM_MODEL || process.env.WORKER_SLM_MODEL || process.env.LOCAL_LLM_MODEL;
+  if (process.env.VITEST || !slmModel || /^(off|false|0|none)$/i.test(slmModel)) return undefined;
+
+  const cacheHit = _chatCacheGet(ctx, turn);
+  if (cacheHit !== undefined) {
+    recordChatStage('reply:cache', 0);
+    return cacheHit;
+  }
+
+  const modelStartedAt = performance.now();
+  try {
+    const isVoice = Boolean(ctx.voice);
+    const { primaryMessages, secondaryMessages } = modelPrompts(ctx, turn);
+    if (debugPromptsEnabled()) {
+      console.log(
+        `[Chat] prompt: ${promptFingerprint([
+          { ...primaryMessages[0], content: primarySystemAsSent(primaryMessages[0].content) },
+          ...primaryMessages.slice(1),
+        ])}`
+      );
+    }
+    const { primary: chatTimeout, fallback: chatFallbackTimeout } = modelPatience(ctx.deadlineAt);
+    ctx.onStatus?.('thinking');
+
+    let firstWordAfter: number | undefined;
+    const onToken = ctx.onToken
+      ? (delta: string) => {
+          if (firstWordAfter === undefined) {
+            firstWordAfter = waited();
+            recordChatStage('ttft', performance.now() - modelStartedAt);
+          }
+          ctx.onToken?.(delta);
+        }
+      : undefined;
+
+    // First-word deadline. Voice always has one (its latency contract). Typed chat is OFF by default because a legitimately cold
+    // gemma on a CPU can take ~30 s before its first token, and a tight deadline would force every cold turn onto the weaker 1B;
+    // an owner whose prefix is kept warm (see the stable-snapshot + classify-on-secondary fixes) can set PIPELINE_CHAT_FIRST_TOKEN_MS
+    // to bound a genuinely stuck primary — a stall there falls through to the fast secondary.
+    const typedFirstTokenMs = !isVoice && onToken ? Math.max(0, Number(process.env.PIPELINE_CHAT_FIRST_TOKEN_MS) || 0) : 0;
+    const firstTokenMs = isVoice ? voiceFirstTokenTimeoutMs() : typedFirstTokenMs;
+    const result = await dispatchPrompt(primaryMessages, {
+      ...(onToken && { onToken }),
+      directResponse: true,
+      directive: CHAT_DIRECTIVE,
+      voice: isVoice,
+      preferSecondary: isVoice && (process.env.VOICE_SLM_PROVIDER ?? 'ollama') === 'ollama',
+      secondaryPrompt: secondaryMessages,
+      temperature: 0.3,
+      maxTokens: isVoice ? 110 : Math.max(100, Number(process.env.PIPELINE_CHAT_MAX_TOKENS) || 700),
+      ...(ctx.signal && { signal: ctx.signal }),
+      timeoutMs: isVoice ? 8000 : chatTimeout,
+      // Spoken: the small model has seconds, not the half minute a typed question may wait, and silence past a first-word deadline is a failure
+      secondaryTimeoutMs: isVoice ? Math.min(chatFallbackTimeout, 20_000) : chatFallbackTimeout,
+      ...(firstTokenMs > 0 && { firstTokenTimeoutMs: firstTokenMs }),
+    });
+
+    const modelElapsedMs = performance.now() - modelStartedAt;
+    recordChatStage(result.routedToSecondary ? 'reply:fallback' : 'reply:model', modelElapsedMs);
+    if (!result.content) {
+      recordChatOutcome({
+        escalated: false,
+        success: false,
+        durationMs: modelElapsedMs,
+      });
+      return undefined;
+    }
+    const tier = isVoice ? 'voice' : 'conversation';
+    const ttftMs = firstWordAfter ?? waited();
+    recordChatTier(tier, ttftMs);
+    recordTierDecision({
+      tier,
+      provider: result.routedToSecondary ? 'secondary' : 'primary',
+      reasonCategory: 'slm',
+      ms: ttftMs,
+      ts: Date.now(),
+    });
+
+    const reply = await acceptModelReply(ctx, turn, result.content.trim(), performance.now() - modelStartedAt);
+    _chatCacheSet(ctx, turn, reply);
+    return reply;
+  } catch (err) {
+    recordChatOutcome({
+      escalated: false,
+      success: false,
+      durationMs: performance.now() - modelStartedAt,
+    });
+    if (ctx.signal?.aborted) throw err;
+    return undefined;
+  }
+}
+
+async function acceptModelReply(
+  ctx: SensoryResponseContext,
+  turn: ChatTurn,
+  content: string,
+  modelDurationMs = 0
+): Promise<string> {
+  const { targetTask, cognitive, taskMatch, primarySnapshot } = turn;
+  const escalate = turn.escalateToFrontier ?? escalateToFrontier;
+  if (isEscalationDirective(content)) {
+    recordChatOutcome({
+      escalated: true,
+      success: true,
+      durationMs: modelDurationMs,
+    });
+    return await escalate(ctx, targetTask, cognitive);
+  }
+  if (/board_list_agents/i.test(content)) {
+    recordChatOutcome({ escalated: false, success: true, durationMs: modelDurationMs });
+    return `Active team agents: ${activeAgentNames().join(', ')}.`;
+  }
+  if (/board_get_task|mnemory_get_artifact/i.test(content) && targetTask) {
+    recordChatOutcome({ escalated: false, success: true, durationMs: modelDurationMs });
+    return formatTaskSummary(targetTask, cognitive.semanticArtifacts);
+  }
+
+  const isGenericCanned = /awaiting your instructions|ready and awaiting|message received: "/i.test(content);
+  if (taskMatch && isGenericCanned) {
+    recordChatOutcome({ escalated: true, success: true, durationMs: modelDurationMs });
+    return await escalate(ctx, targetTask, cognitive);
+  }
+  if (isGenericCanned && primarySnapshot.topics.length > 0) {
+    recordChatOutcome({ escalated: false, success: true, durationMs: modelDurationMs });
+    const direct = answerFromSnapshot(primarySnapshot);
+    if (direct) return direct;
+  }
+  recordChatOutcome({ escalated: false, success: true, durationMs: modelDurationMs });
+  return content;
+}
+
+/** Stage 4: Deterministic fallback when model produces no output */
+export async function replyWithoutModel(
+  ctx: SensoryResponseContext,
+  turn: ChatTurn
+): Promise<string> {
+  const {
+    trimmed,
+    vitals,
+    board,
+    taskMatch,
+    targetTask,
+    cognitive,
+    isAskingTaskSummary,
+    isAskingRecentTasks,
+    isAskingStatus,
+    primarySnapshot,
+    fromSnapshot,
+    recordedPref,
+  } = turn;
+  const running = vitals.currentFocus;
+  const escalate = turn.escalateToFrontier ?? escalateToFrontier;
+
+  if (targetTask && isAskingTaskSummary) {
+    if (frontierAvailable()) {
+      return await escalate(ctx, targetTask, cognitive);
+    }
+    return formatTaskSummary(targetTask, cognitive.semanticArtifacts);
+  }
+  if (taskMatch && !targetTask && board) {
+    return `I looked up \`${taskMatch[1].toUpperCase()}\` on the task board, but could not find a task matching that ID. Use /tasks to view active and recent tasks.`;
+  }
+
+  if (isAskingRecentTasks && board) {
+    const snap = board.snapshot();
+    const recent = snap.tasks.slice(0, 5);
+    if (recent.length > 0) {
+      const lines = recent.map((t) => {
+        const statusEmoji =
+          t.status === 'done'
+            ? '✅'
+            : t.status === 'failed'
+              ? '❌'
+              : t.status === 'running'
+                ? '⏳'
+                : '📋';
+        return `• ${statusEmoji} \`${t.id}\`: **${t.title}** [${t.status.toUpperCase()}]${t.note ? ` — ${t.note}` : ''}`;
+      });
+      return [
+        '📋 *Recent Tasks from the Board:*',
+        '',
+        ...lines,
+        '',
+        'Send "summarize <TASK-ID>" to get detailed findings.',
+      ].join('\n');
+    }
+  }
+
+  if (recordedPref) {
+    return running
+      ? `I have noted that preference in my memory notes. I'm currently working on "${running.title}", but I will weave this into my next planning cycle.`
+      : `I've recorded that preference into my memory notes and will respect it for you.`;
+  }
+
+  if (isAskingStatus) return statusReply(turn);
+
+  if (primarySnapshot.topics.length > 0 && fromSnapshot) return fromSnapshot;
+
+  if (running) {
+    const energyInfo = vitals.metabolism.frontierEnabled
+      ? ` (frontier energy: ${vitals.metabolism.energyPercent}%)`
+      : '';
+    return `I received your message. I am currently working on "${running.title}"${energyInfo}. Use /tasks or /status to observe progress.`;
+  }
+
+  if (vitals.state === 'HIBERNATING') {
+    return `Message received: Frontier model daily budget is reached ($${vitals.metabolism.spentTodayUsd}/$${vitals.metabolism.dailyBudgetUsd}). Ready to assist using local SLMs.`;
+  }
+
+  const isGreeting = !trimmed || /^(hi|hello|hey|greetings|good\s+(morning|afternoon|evening))\b/i.test(trimmed);
+  if (isGreeting) {
+    return `Hello! I am your personal assistant. I'm active and ready to help you research, draft communications, manage your schedule, and coordinate tasks. Send me a request or /help to see what we can do together.`;
+  }
+
+  return `Message received: "${trimmed}". I am currently ready and awaiting your instructions. Send me a request or /help to see available commands.`;
+}

@@ -1,0 +1,15 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+version: 1
+id: general-it
+name: General IT & Operations
+description: IT service management, access role authorization, incident postmortems, and asset provisioning with IT Director approval.
+workflow: it-service
+humanApproval: required
+approverRole: it-director
+approvalLabel: IT Director Sign-Off
+schema:
+  designSystemPreset: OpsCenterBentoGlass
+  auditFields: [itDirectorSignOff, securityAccessLog]
+presets: presets.json

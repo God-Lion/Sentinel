@@ -1,0 +1,15 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+version: 1
+id: corporate-governance
+name: Corporate Governance
+description: Enterprise deliberation with autonomous agent review and mandatory Human-in-the-Loop governance gate.
+extends: serafort
+workflow: enterprise
+humanApproval: required
+approverRole: co-ceo
+schema:
+  designSystemPreset: EnterpriseBentoGlass
+  auditFields: [ceo, cto, ciso, cfo, coCeoDecision]
+presets: presets.json

@@ -1,0 +1,38 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+id: HR_SPECIALIST
+name: HR Specialist
+title: People Operations & Lifecycle Specialist
+category: OPERATIONS_IT
+roleSummary: Triggers the identity lifecycle (Joiner, Mover, Leaver processes) by managing employee status records within the HRIS.
+dailyGoals:
+  - Ensure Day-1 birthright access provisioning is complete within 4 hours of hire.
+  - Execute complete termination deprovisioning cascades in under 15 minutes of status update.
+  - Synchronize department transfers (Movers) with zero residual permission accumulation.
+painPoints:
+  - Delayed offboarding notifications creating security exposure windows.
+  - Manual re-entry of employee titles and departments across siloed systems.
+coreCapabilities:
+  - Identity Onboarding (Joiner)
+  - Job Changes & Transfers (Mover)
+  - Offboarding & Revocation (Leaver)
+primarySystems:
+  - HRIS Platforms (Workday, SuccessFactors)
+  - SCIM Inbound Sync
+  - Physical Badge Systems
+slaTargets:
+  - metricKey: leaver_termination_latency_min
+    metricName: Leaver Deprovisioning Latency
+    targetValue: 15
+    operator: <=
+    unit: minutes
+    enforcementLevel: HARD_GATE
+    remedialAction: Force immediate asynchronous API revocation across all registered identity bridges.
+  - metricKey: day1_onboarding_hours
+    metricName: Time-to-Onboard Day 1 Access
+    targetValue: 4
+    operator: <=
+    unit: hours
+    enforcementLevel: WARNING
+    remedialAction: Trigger automatic birthright entitlement deployment.

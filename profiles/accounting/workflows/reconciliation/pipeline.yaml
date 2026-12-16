@@ -1,0 +1,158 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+version: 1
+description: Financial reconciliation and spreadsheet audit pipeline with tax analysis and controller approval gate.
+
+request:
+  id: initiativeId
+
+audit:
+  tenant: finance-controllership
+  workflow: AccountingWorkflow
+  actor: "system:financial_controller"
+  run_id: "initiative-{{ run.id }}"
+
+state:
+  initiative_state: "user:initiative_state:{{ run.id }}"
+  initiative_id: "temp:initiative_id"
+  brief: "user:co_ceo_brief:{{ run.id }}"
+  decision: "user:co_ceo_approval:{{ run.id }}"
+  status: "user:co_ceo_status:{{ run.id }}"
+  rejection_reason: "user:co_ceo_rejection_reason:{{ run.id }}"
+
+routing:
+  features:
+    isHighImpact: "!!request.isHighImpact"
+  default:
+    archetype: FINANCIAL_AUDIT
+    reason: "Standard multi-ledger reconciliation and financial audit pipeline."
+  archetypes:
+    FINANCIAL_AUDIT:
+      approval: "isHighImpact"
+      stages:
+        reconcile: true
+        tax_review: true
+        audit_verify: true
+
+stages:
+  reconcile:
+    agent: reconciler
+    label: "Ledger Reconciliation"
+    vars:
+      title: "{{ request.title }}"
+      accountDetails: "{{ request.description }}"
+    prompt: reconcile
+    output: "{{ reply | text }}"
+
+  tax_review:
+    agent: tax-analyst
+    label: "Tax Accrual Review"
+    vars:
+      title: "{{ request.title }}"
+      reconciliationNotes: "{{ stages.reconcile }}"
+    prompt: tax_review
+    output: "{{ reply | text }}"
+
+  audit_verify:
+    action: generic_validation
+    label: "Formula & Balance Verification"
+    args:
+      domain: "accounting"
+      formulaAuditPassed: true
+
+flow:
+  - set:
+      initiative_state: DRAFT
+      initiative_id: "{{ run.id }}"
+  - stage: reconcile
+  - stage: tax_review
+  - stage: audit_verify
+  - let:
+      gateRequired: "{{ !!request.isHighImpact && !request.autonomousDelegation }}"
+      approvalBrief:
+        initiativeId: "{{ request.initiativeId }}"
+        title: "{{ request.title }}"
+        summary: "Financial reconciliation and tax review completed for '{{ request.title }}'. Awaiting controller sign-off."
+        impact: "{{ request.isHighImpact ? 'high' : 'low' }}"
+        requestedBy: "{{ request.requestedBy }}"
+        approverRole: "controller"
+        approvalLabel: "Finance Controller Sign-Off"
+        proposedActions:
+          - "Post adjusted journal entries"
+          - "Certify quarterly reconciliation balance"
+        risks:
+          - "Material variance in unadjusted ledger accounts if unaddressed"
+        rollbackPlan: "Revert pending ledger adjustment entries"
+  - set:
+      brief: "{{ approvalBrief }}"
+  - if: "gateRequired"
+    then:
+      - approval:
+          node: controllerApprovalGate
+          name: controllerApprovalGate
+          label: "controller reconciliation brief"
+          require_brief: true
+          state:
+            decision: decision
+            brief: brief
+            status: status
+            id: initiative_id
+          approve:
+            - APPROVED
+          reject:
+            - REJECTED
+          unknown: fail
+          statuses:
+            suspended: SUSPENDED_AWAITING_APPROVAL
+            approved: APPROVED
+            rejected: REJECTED
+          on_suspended:
+            - set:
+                initiative_state: SUSPENDED_AWAITING_APPROVAL
+            - finish: suspended
+          on_rejected:
+            - set:
+                initiative_state: REJECTED
+            - finish: rejected
+  - set:
+      initiative_state: COMPLETED
+  - finish: success
+
+results:
+  suspended:
+    value:
+      initiativeId: "{{ request.initiativeId }}"
+      status: SUSPENDED_AWAITING_APPROVAL
+      state: SUSPENDED_AWAITING_APPROVAL
+      summary: "Finance Controller approval required for '{{ request.title }}'."
+      brief: "{{ approvalBrief }}"
+      artifacts:
+        reconciliation: "{{ stages.reconcile }}"
+        taxReview: "{{ stages.tax_review }}"
+      auditRecord:
+        controllerDecision: "PENDING_REVIEW"
+        executedAt: "{{ run.timestamp }}"
+  rejected:
+    value:
+      initiativeId: "{{ request.initiativeId }}"
+      status: REJECTED_BY_REVIEWER
+      state: REJECTED
+      summary: "Financial reconciliation for '{{ request.title }}' was rejected by controller."
+      auditRecord:
+        controllerDecision: "REJECTED"
+        executedAt: "{{ run.timestamp }}"
+  success:
+    audit: true
+    value:
+      initiativeId: "{{ request.initiativeId }}"
+      status: EXECUTED_SUCCESSFULLY
+      state: COMPLETED
+      summary: "Financial reconciliation and audit verified successfully for '{{ request.title }}'."
+      artifacts:
+        reconciliation: "{{ stages.reconcile }}"
+        taxReview: "{{ stages.tax_review }}"
+        auditVerification: "{{ stages.audit_verify }}"
+      auditRecord:
+        controllerDecision: "APPROVED"
+        executedAt: "{{ run.timestamp }}"

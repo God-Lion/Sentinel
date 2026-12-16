@@ -1,0 +1,108 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+# Node pack: every ADK node the application exposes, declared as data. The generic engine
+# (src/core/pipelines/nodes.ts) builds them; nothing here is TypeScript.
+#
+# Node types: orchestrator, workflow, approval, stage, agent, alias (see src/core/pipelines/nodes.ts; a new type is
+# one registerNodeType call). `scope` / `args` of a stage node and `prompt` / `output` of an agent node are
+# templates over `input`, the value the node is called with.
+
+version: 1
+name: app
+description: The devlopement and partner workflows and the stage nodes callers may run on their own.
+
+# Host that supplies workspace, journal, sessions, telemetry and the engineering actions (src/core/app/host.ts)
+host: app
+
+# Aliases for the workflows (src/profiles/godlion/workflows/<id>) this pack uses
+workflows:
+  devlopement: devlopement
+
+nodes:
+  # ---- Devlopement: product and engineering tiers ----
+  - name: ExecutiveOrchestrator
+    type: orchestrator
+    workflow: devlopement
+  - name: DevlopementMatrixWorkflow
+    type: workflow
+    orchestrator: ExecutiveOrchestrator
+
+  # ---- Devlopement stages, runnable on their own ----
+  - name: WorkspaceInquiryNode
+    type: stage
+    workflow: devlopement
+    stage: workspace_inquiry
+
+  - name: ProductManagementNode
+    type: stage
+    workflow: devlopement
+    stage: product_management
+    scope:
+      request: "{{ input.initiative ?? input }}"
+      executiveBrief: "{{ input.brief }}"
+      recalled:
+        text: "{{ input.lessons }}"
+
+  - name: LeadArchitectNode
+    type: stage
+    workflow: devlopement
+    stage: lead_architect
+    scope:
+      request: "{{ input.initiative ?? input }}"
+      stages:
+        product_management: "{{ input.prd }}"
+      recalled:
+        text: "{{ input.lessons }}"
+      attemptsText: "{{ input.failures }}"
+      # A stage run on its own is not remediating an audit (the flow sets these)
+      remediating: false
+      remediationFindings: []
+
+  - name: SoftwareEngineerNode
+    type: stage
+    workflow: devlopement
+    stage: software_engineer
+    scope:
+      request: "{{ input.initiative ?? input }}"
+    args:
+      spec: "{{ input.spec }}"
+      prd: "{{ input.prd }}"
+      feedback: "{{ input.feedback }}"
+      iteration: "{{ input.iteration }}"
+      applyMutations: "{{ input.applyMutations }}"
+
+  - name: UxUiDesignNode
+    type: stage
+    workflow: devlopement
+    stage: ux_ui_design
+    scope:
+      request: "{{ input.initiative ?? input }}"
+
+  - name: DevOpsNode
+    type: stage
+    workflow: devlopement
+    stage: devops_review
+    scope:
+      request: "{{ input.initiative ?? input }}"
+    args:
+      commands: "{{ (input.initiative ?? input).verificationCommands ?? [] }}"
+      commandsOnly: "{{ input.commandsOnly == true }}"
+      subDirectory: "{{ (input.initiative ?? input).verificationSubDirectory }}"
+
+  - name: QualityGateNode
+    type: stage
+    workflow: devlopement
+    stage: quality_gate
+    scope:
+      request: "{{ input.initiative }}"
+    args:
+      mutatedFiles: "{{ input.mutatedFiles }}"
+      devOpsResult: "{{ input.devOpsResult }}"
+      blockedFiles: "{{ input.blockedFiles }}"
+      iteration: "{{ input.iteration }}"
+
+  # Backward-compatible alias for existing tests and integrations
+  - name: CtoExecutionNode
+    type: alias
+    of: SoftwareEngineerNode

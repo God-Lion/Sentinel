@@ -1,0 +1,38 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+id: PRIVILEGED_USER
+name: Privileged User / Admin
+title: Senior Infrastructure & Database Systems Engineer
+category: CORE_IDENTITY
+roleSummary: Requires temporary, just-in-time (JIT) elevated access to critical production databases, Kubernetes clusters, and cloud roots.
+dailyGoals:
+  - Resolve production outages rapidly with secure, time-to-live (TTL) bounded access.
+  - Ensure zero unapproved or unrecorded privileged commands.
+  - Maintain session check-in/check-out latency under 2 seconds.
+painPoints:
+  - Lengthy approval bottlenecks delaying critical incident resolution.
+  - Accidental permission creep when temporary elevation fails to auto-revoke.
+coreCapabilities:
+  - Just-in-Time (JIT) Access
+  - Session Recording & Vaulting
+  - Break-Glass Escalation
+primarySystems:
+  - PAM Vaults (CyberArk, BeyondTrust)
+  - Elevated Command Shells
+  - Cloud IAM
+slaTargets:
+  - metricKey: unapproved_privileged_access_events
+    metricName: Unapproved Privileged Access Events
+    targetValue: 0
+    operator: ==
+    unit: count
+    enforcementLevel: HARD_GATE
+    remedialAction: Terminate active session and lock operator account immediately.
+  - metricKey: vault_checkout_latency_sec
+    metricName: Vault Check-out Latency
+    targetValue: 2
+    operator: <=
+    unit: seconds
+    enforcementLevel: WARNING
+    remedialAction: Switch to local cached PAM token broker.

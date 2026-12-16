@@ -1,0 +1,15 @@
+version: 1
+name: app
+description: Node pack mapping for PM cycle workflow.
+host: app
+
+workflows:
+  pm-cycle: pm-cycle
+
+nodes:
+  - name: PmoOrchestrator
+    type: orchestrator
+    workflow: pm-cycle
+  - name: PmoWorkflow
+    type: workflow
+    orchestrator: PmoOrchestrator

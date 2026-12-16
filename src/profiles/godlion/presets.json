@@ -1,0 +1,26 @@
+[
+  {
+    "title": "Add a health endpoint with tests",
+    "description": "Add a GET /health route that reports uptime and version, cover it with tests, and document it in the README.",
+    "requestedBy": "Engineering Lead",
+    "targetDirectory": "src",
+    "isHighImpact": false,
+    "allocatedBudgetUsd": 500
+  },
+  {
+    "title": "Harden request logging against secret leaks",
+    "description": "Audit the logging paths for credentials and tokens, sanitize what is written (CWE-532), and add regression tests for each leak found.",
+    "requestedBy": "Security Lead",
+    "targetDirectory": "src/telemetry",
+    "isHighImpact": true,
+    "allocatedBudgetUsd": 5000
+  },
+  {
+    "title": "Containerize the API with a multi-stage build",
+    "description": "Add a multi-stage Dockerfile and a compose file for the API and its dependencies, with health checks, and verify the build.",
+    "requestedBy": "Platform Lead",
+    "targetDirectory": ".",
+    "isHighImpact": true,
+    "allocatedBudgetUsd": 8000
+  }
+]

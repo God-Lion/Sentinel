@@ -1,0 +1,39 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+id: CISO
+name: The Enforcer (CISO / Security Director)
+title: Chief Information Security Officer
+category: SECURITY_COMPLIANCE
+roleSummary: Security executive responsible for corporate data integrity, identity perimeter protection, and regulatory compliance.
+dailyGoals:
+  - Mitigate identity security vulnerabilities across networks, endpoints, and cloud software.
+  - Maintain flawless compliance records for audits (SOC 2 Type II, GDPR Art. 17, ISO 27001).
+  - Establish sub-hour incident response protocols for potential data breaches.
+painPoints:
+  - Employee non-compliance with multi-factor authentication (MFA) and phishing susceptibility.
+  - Third-party software vendors that fail to meet strict data privacy standards.
+  - Alert fatigue from unprioritized security feeds lacking contextual threat intelligence.
+coreCapabilities:
+  - Identity Risk Posture Overview
+  - High-Level Executive Signing
+  - Incident Response Protocols
+primarySystems:
+  - Executive Risk Dashboards
+  - Continuous Access Evaluation (CAEP)
+  - Security Information and Event Management (SIEM)
+slaTargets:
+  - metricKey: identity_risk_index
+    metricName: Overall Identity Risk Index
+    targetValue: 25
+    operator: <=
+    unit: percentage
+    enforcementLevel: HARD_GATE
+    remedialAction: Invoke global step-up MFA challenge policy across all elevated tenants.
+  - metricKey: incident_response_sla_min
+    metricName: Security Incident Response Latency
+    targetValue: 30
+    operator: <=
+    unit: minutes
+    enforcementLevel: HARD_GATE
+    remedialAction: Trigger automated break-glass session termination and credential quarantine.

@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+id: CFO
+name: The Economic Buyer (CFO)
+title: Chief Financial Officer
+category: EXECUTIVE_LEADERSHIP
+roleSummary: Financial executive managing corporate expenditures, margins, consumption billing health, and capital allocation.
+dailyGoals:
+  - Optimize cost structures to maximize EBITDA and predict cloud usage tiers.
+  - Maintain billing overage budget variance below 5%.
+  - Eliminate license waste by deallocating unused SaaS subscriptions.
+painPoints:
+  - Unpredictable consumption billing spikes from cloud identity platforms.
+  - Lack of ROI clarity on major identity consulting and licensing contracts.
+coreCapabilities:
+  - Consumption Tier Auditing
+  - Cash Flow Forecasting
+  - Contract Variance Detection
+primarySystems:
+  - ERP Systems (SAP, NetSuite)
+  - Subscription Billing Portals
+  - FinOps Dashboards
+slaTargets:
+  - metricKey: billing_variance_pct
+    metricName: Billing Overage Budget Variance
+    targetValue: 5
+    operator: <=
+    unit: percentage
+    enforcementLevel: WARNING
+    remedialAction: Generate FinOps cost allocation report and identify over-consuming tenant clusters.

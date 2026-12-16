@@ -1,0 +1,35 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Persona Definition",
+  "description": "An enterprise persona definition YAML file.",
+  "type": "object",
+  "required": ["id", "name"],
+  "properties": {
+    "id": { "type": "string" },
+    "name": { "type": "string" },
+    "title": { "type": "string" },
+    "category": { "type": "string" },
+    "roleSummary": { "type": "string" },
+    "dailyGoals": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "painPoints": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "coreCapabilities": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "primarySystems": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "slaTargets": {
+      "type": "array",
+      "items": { "type": "object" }
+    }
+  },
+  "additionalProperties": true
+}

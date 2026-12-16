@@ -1,0 +1,81 @@
+{"id":"cmd_status_1","text":"status","expectedIntent":"command","expectedCommand":"status","expectedTier":"reflex","expectedLobes":["preferences","lessons","memories"]}
+{"id":"cmd_status_2","text":"what is currently processing?","expectedIntent":"command","expectedCommand":"status","expectedTier":"reflex","expectedLobes":["preferences","lessons","memories"]}
+{"id":"cmd_status_3","text":"what's running right now","expectedIntent":"command","expectedCommand":"status","expectedTier":"reflex","expectedLobes":["preferences","lessons","memories"]}
+{"id":"cmd_tasks_1","text":"tasks","expectedIntent":"command","expectedCommand":"tasks","expectedTier":"reflex","expectedLobes":["preferences","lessons","memories"]}
+{"id":"cmd_tasks_2","text":"show me open tasks","expectedIntent":"command","expectedCommand":"tasks","expectedTier":"reflex","expectedLobes":["preferences","lessons","memories"]}
+{"id":"cmd_board_1","text":"show the task board","expectedIntent":"command","expectedCommand":"board","expectedTier":"reflex","expectedLobes":["preferences","lessons","memories"]}
+{"id":"cmd_board_2","text":"what's on the board?","expectedIntent":"command","expectedCommand":"board","expectedTier":"reflex","expectedLobes":["preferences","lessons","memories"]}
+{"id":"cmd_schedule_1","text":"what are the scheduled jobs?","expectedIntent":"command","expectedCommand":"schedule","expectedTier":"reflex","expectedLobes":["preferences","lessons","memories"]}
+{"id":"cmd_help_1","text":"help","expectedIntent":"command","expectedCommand":"help","expectedTier":"reflex","expectedLobes":["preferences","lessons","memories"]}
+{"id":"cmd_help_2","text":"what can you do?","expectedIntent":"command","expectedCommand":"help","expectedTier":"reflex","expectedLobes":["preferences","lessons","memories"]}
+{"id":"cmd_agents_1","text":"who is on the team?","expectedIntent":"chat","expectedTier":"reflex","expectedLobes":["preferences","lessons","memories"]}
+{"id":"cmd_agents_2","text":"list available agents","expectedIntent":"chat","expectedTier":"reflex","expectedLobes":["preferences","lessons","memories"]}
+{"id":"convert_task_1","text":"turn this discussion into a task","expectedIntent":"convert_to_task","expectedTier":"reflex","expectedLobes":["preferences","lessons","memories"]}
+{"id":"convert_task_2","text":"convert chat to task on board","expectedIntent":"convert_to_task","expectedTier":"reflex","expectedLobes":["preferences","lessons","memories"]}
+{"id":"convert_task_3","text":"create a task from this requirement","expectedIntent":"convert_to_task","expectedTier":"reflex","expectedLobes":["preferences","lessons","memories"]}
+{"id":"chat_greeting_1","text":"hi seraph","expectedIntent":"chat","expectedTier":"reflex","expectedLobes":["preferences","lessons","memories"]}
+{"id":"chat_greeting_2","text":"hello there!","expectedIntent":"chat","expectedTier":"reflex","expectedLobes":["preferences","lessons","memories"]}
+{"id":"chat_greeting_3","text":"good morning","expectedIntent":"chat","expectedTier":"reflex","expectedLobes":["preferences","lessons","memories"]}
+{"id":"chat_thanks_1","text":"thank you so much!","expectedIntent":"chat","expectedTier":"reflex","expectedLobes":["preferences","lessons","memories"]}
+{"id":"chat_thanks_2","text":"great job, thanks","expectedIntent":"chat","expectedTier":"reflex","expectedLobes":["preferences","lessons","memories"]}
+{"id":"chat_identity_1","text":"who are you?","expectedIntent":"chat","isIdentity":true,"expectedTier":"reflex","expectedLobes":["preferences","lessons","memories"]}
+{"id":"chat_identity_2","text":"what is your name?","expectedIntent":"chat","isIdentity":true,"expectedTier":"reflex","expectedLobes":["preferences","lessons","memories"]}
+{"id":"reflex_lookup_1","text":"what did I miss today?","expectedIntent":"chat","isLookup":true,"expectedTier":"reflex","expectedLobes":["preferences","lessons","memories"]}
+{"id":"reflex_lookup_2","text":"which tasks failed today?","expectedIntent":"chat","isLookup":true,"expectedTier":"reflex","expectedLobes":["preferences","lessons","memories"]}
+{"id":"reflex_question_1","text":"why did the build fail?","expectedIntent":"chat","expectedTier":"reflex","expectedLobes":["preferences","lessons","memories"]}
+{"id":"reflex_question_2","text":"how does the router choose?","expectedIntent":"chat","expectedTier":"reflex","expectedLobes":["preferences","lessons","memories"]}
+{"id":"task_summary_1","text":"summarize TASK-101","expectedIntent":"chat","expectedTier":"reflex","expectedLobes":["tasks","artifacts","preferences","memories"]}
+{"id":"task_summary_2","text":"what did TASK-889 accomplish?","expectedIntent":"chat","expectedTier":"reflex","expectedLobes":["tasks","artifacts","preferences","memories"]}
+{"id":"task_summary_3","text":"details on TASK-204 please","expectedIntent":"chat","expectedTier":"reflex","expectedLobes":["tasks","artifacts","preferences","memories"]}
+{"id":"code_symbol_1","text":"check function validateToken in src/auth.ts","expectedIntent":"chat","expectedTier":"reflex","expectedLobes":["preferences","lessons","memories","code"]}
+{"id":"code_symbol_2","text":"where is class HippocampusService defined in src/core/memory/hippocampus.ts?","expectedIntent":"chat","expectedTier":"reflex","expectedLobes":["preferences","lessons","memories","code"]}
+{"id":"code_symbol_3","text":"inspect symbol resolveFrontierProvider in src/core/models/router.ts","expectedIntent":"chat","expectedTier":"reflex","expectedLobes":["preferences","lessons","memories","code"]}
+{"id":"code_symbol_4","text":"how does method decideTier in src/core/cognition/cortex.ts work?","expectedIntent":"chat","expectedTier":"reflex","expectedLobes":["preferences","lessons","memories","code"]}
+{"id":"domain_eng_1","text":"Refactor JWT authentication middleware in src/core/auth.ts","expectedIntent":"initiative","expectedDomain":"engineering","expectedProfile":"engineering","expectedTier":"standard"}
+{"id":"domain_eng_2","text":"Fix null pointer exception in handleInitiative handler","expectedIntent":"initiative","expectedDomain":"engineering","expectedProfile":"engineering","expectedTier":"standard"}
+{"id":"domain_eng_3","text":"Add unit test suite for token bucket rate limiter in src/core/ratelimit.ts","expectedIntent":"initiative","expectedDomain":"engineering","expectedProfile":"engineering","expectedTier":"standard"}
+{"id":"domain_eng_4","text":"Export new telemetry helper in src/core/telemetry/metrics.ts","expectedIntent":"initiative","expectedDomain":"engineering","expectedProfile":"engineering","expectedTier":"standard"}
+{"id":"domain_gov_1","text":"Conduct SOC2 audit and review security policy compliance","expectedIntent":"initiative","expectedDomain":"governance","expectedProfile":"corporate-governance","expectedTier":"frontier"}
+{"id":"domain_gov_2","text":"Review zero-standing privilege ZSP access control policies","expectedIntent":"initiative","expectedDomain":"governance","expectedProfile":"corporate-governance","expectedTier":"frontier"}
+{"id":"domain_gov_3","text":"Audit cryptographic key rotation and PCI-DSS compliance across all endpoints","expectedIntent":"initiative","expectedDomain":"governance","expectedProfile":"corporate-governance","expectedTier":"frontier"}
+{"id":"domain_gov_4","text":"Perform corporate security vulnerability scan across production infrastructure","expectedIntent":"initiative","expectedDomain":"governance","expectedProfile":"corporate-governance","expectedTier":"frontier"}
+{"id":"domain_imp_1","text":"Trigger auto-heal self-repair on broken engine pipeline","expectedIntent":"initiative","expectedDomain":"improver","expectedProfile":"improver","expectedTier":"standard"}
+{"id":"domain_imp_2","text":"Run system reflex pipeline optimization for slow queries","expectedIntent":"initiative","expectedDomain":"improver","expectedProfile":"improver","expectedTier":"standard"}
+{"id":"domain_imp_3","text":"Analyze pipeline lessons and synthesize improvement heuristics","expectedIntent":"initiative","expectedDomain":"improver","expectedProfile":"improver","expectedTier":"standard"}
+{"id":"domain_imp_4","text":"Execute autonomic self-upgrade routine on worker agent models","expectedIntent":"initiative","expectedDomain":"improver","expectedProfile":"improver","expectedTier":"standard"}
+{"id":"arch_frontier_1","text":"As principal devsecops architect, design zero-trust boundary spec","expectedIntent":"initiative","expectedDomain":"governance","expectedProfile":"corporate-governance","expectedTier":"frontier"}
+{"id":"arch_frontier_2","text":"Create C4 model architecture specification for distributed agent mesh","expectedIntent":"initiative","expectedDomain":"engineering","expectedProfile":"engineering","expectedTier":"frontier"}
+{"id":"arch_frontier_3","text":"Evaluate AST blast radius and cryptographic security audit on kernel core","expectedIntent":"initiative","expectedDomain":"governance","expectedProfile":"corporate-governance","expectedTier":"frontier"}
+{"id":"pref_1","text":"Please remember that I prefer TypeScript strict mode","isPreference":true}
+{"id":"pref_2","text":"Note that we always deploy to us-central1","isPreference":true}
+{"id":"pref_3","text":"Make sure to always format code with biome","isPreference":true}
+{"id":"pref_4","text":"I always prefer concise markdown replies without filler","isPreference":true}
+{"id":"pref_5","text":"Remember that we never use any in TypeScript","isPreference":true}
+{"id":"not_pref_1","text":"Why does the build always fail on windows?","isPreference":false}
+{"id":"not_pref_2","text":"never mind, let's do something else","isPreference":false}
+{"id":"not_pref_3","text":"Does the team always deploy on Fridays?","isPreference":false}
+{"id":"not_pref_4","text":"Could you check if tests always pass in CI?","isPreference":false}
+{"id":"not_pref_5","text":"Is it preferred to use pnpm or npm?","isPreference":false}
+{"id":"entropy_low_1","text":"status","expectedEntropyRange":[0.0,0.3]}
+{"id":"entropy_low_2","text":"tasks","expectedEntropyRange":[0.0,0.3]}
+{"id":"entropy_low_3","text":"board","expectedEntropyRange":[0.0,0.3]}
+{"id":"entropy_low_4","text":"fix typo in function calculateTotal in src/math.ts","expectedEntropyRange":[0.0,0.4]}
+{"id":"entropy_low_5","text":"export const VERSION = '1.0.0' in src/version.ts","expectedEntropyRange":[0.0,0.4]}
+{"id":"entropy_low_6","text":"add test for parseClassification in test/classifier.test.ts","expectedEntropyRange":[0.0,0.45]}
+{"id":"entropy_high_1","text":"Maybe investigate why everything is broken somehow, perhaps overhaul and rearchitect various systems simultaneously","expectedEntropyRange":[0.65,1.0]}
+{"id":"entropy_high_2","text":"Somehow whatever is slow, investigate why and completely overhaul multiple subsystems","expectedEntropyRange":[0.65,1.0]}
+{"id":"entropy_high_3","text":"Perhaps everything in the codebase is not working, maybe rearchitect all files","expectedEntropyRange":[0.65,1.0]}
+{"id":"entropy_boundary_check_1","text":"We have many company reports that run slowly","expectedEntropyRange":[0.2,0.65]}
+{"id":"entropy_boundary_check_2","text":"Any developer in our company can review pull requests","expectedEntropyRange":[0.2,0.65]}
+{"id":"escalate_directive_1","text":"[ESCALATE_TO_FRONTIER]","shouldEscalate":true}
+{"id":"escalate_directive_2","text":"[escalate: complex architectural refactoring needed]","shouldEscalate":true}
+{"id":"escalate_directive_3","text":"escalate_to_frontier","shouldEscalate":true}
+{"id":"escalate_directive_4","text":"escalate_to_frontier(\"Synthesize multi-cluster topology\")","shouldEscalate":true}
+{"id":"escalate_negative_1","text":"I evaluated the request and decided not to escalate to frontier because local SLM handles it well.","shouldEscalate":false}
+{"id":"escalate_negative_2","text":"Here is how to avoid needing to escalate_to_frontier in future turns.","shouldEscalate":false}
+{"id":"routine_chat_1","text":"What is the current version in package.json?","expectedIntent":"chat","expectedTier":"reflex","expectedLobes":["preferences","lessons","memories"]}
+{"id":"routine_chat_2","text":"Can you explain what a cognitive bascule does?","expectedIntent":"chat","expectedTier":"reflex","expectedLobes":["preferences","lessons","memories"]}
+{"id":"routine_chat_3","text":"Summarize the role of the hippocampus in brain cognition","expectedIntent":"chat","expectedTier":"reflex","expectedLobes":["preferences","lessons","memories"]}
+{"id":"routine_chat_4","text":"Is the redis cache currently connected?","expectedIntent":"chat","expectedTier":"reflex","expectedLobes":["preferences","lessons","memories"]}
+{"id":"routine_chat_5","text":"How do I run vitest with filter?","expectedIntent":"chat","expectedTier":"reflex","expectedLobes":["preferences","lessons","memories"]}
+{"id":"routine_chat_6","text":"Tell me a joke about distributed systems","expectedIntent":"chat","expectedTier":"reflex","expectedLobes":["preferences","lessons","memories"]}

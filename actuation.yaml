@@ -1,0 +1,47 @@
+# What Seraph may do to the house (src/core/home/policy.ts). The operator's file: an agent cannot change it (the change policy
+# keeps it for a person), and it is re-read when it changes.
+#
+# Every Home Assistant entity belongs to one class:
+#   read        looking only: no service can be called on it
+#   reversible  lights, media, scenes: allowed
+#   guarded     thermostat, plugs, blinds: asks you, unless a device permission you gave covers it (Task Board > Standing permissions)
+#   critical    locks, garage, alarms, cameras: always asks. No permission can cover these.
+#
+# A rule here can only make an entity stricter, never milder; to relax a whole domain, change it under `domains` where it shows.
+# Names that sound like a door, a lock, an alarm or a camera are rated critical whatever domain Home Assistant files them under.
+# After a run has read a web page, a search result or an email, everything it asks of the house waits for you.
+version: 1
+
+# A domain not listed under `domains` is rated like this
+unknown: critical
+
+# The starting class of a Home Assistant domain (these are the built-in values; list a domain to change it)
+domains:
+  sensor: read
+  binary_sensor: read
+  light: reversible
+  media_player: reversible
+  scene: reversible
+  switch: guarded
+  climate: guarded
+  cover: guarded
+  lock: critical
+  alarm_control_panel: critical
+  camera: critical
+
+# Stricter than the domain, by entity, device class or area. First, a few examples (uncomment and adapt):
+rules: []
+#  - match: { entity: "switch.workshop_*" }
+#    class: critical
+#  - match: { area: "Nursery" }
+#    class: guarded
+
+# What may be called, per domain. A service not listed here is refused outright. The built-in lists are used for a domain not listed.
+services: {}
+#  light: [turn_on, turn_off, toggle]
+
+# Changes in the house Seraph hears of. Locks, alarm panels, door and window sensors, and garage doors are always watched and told
+# to you; list more here. `notify: true` means Seraph tells you unprompted; without it the change is only part of what it knows.
+watch: []
+#  - match: { entity: "binary_sensor.washing_machine_done" }
+#    notify: true

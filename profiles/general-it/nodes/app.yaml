@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+version: 1
+name: app
+description: General IT and operations service desk workflow nodes with IT Director approval gate.
+host: app
+
+workflows:
+  it-service: it-service
+
+nodes:
+  - name: ItServiceOrchestrator
+    type: orchestrator
+    workflow: it-service
+  - name: ItServiceWorkflow
+    type: workflow
+    orchestrator: ItServiceOrchestrator
+  - name: itDirectorApprovalGate
+    type: approval
+    workflow: it-service

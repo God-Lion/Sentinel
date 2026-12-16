@@ -1,0 +1,17 @@
+# yaml-language-server: $schema=none
+# Profile manifest (src/core/app/profile.ts). improver: reads how another team's recent runs went and proposes changes to
+# that team's agents. It only ever *proposes*: a proposal is validated and kept for a person to approve (see
+# src/core/improvement), and nothing here has a tool that writes. It is never a target of its own proposals.
+version: 1
+id: improver
+name: improver
+description: Reviews how a team's recent runs went and proposes improvements to its agents, for a person to approve.
+workflow: reflect
+governance:
+  mode: autonomous
+  approverRole: owner
+  approvalLabel: Autonomous Improver
+humanApproval: none
+schema:
+  designSystemPreset: Default
+

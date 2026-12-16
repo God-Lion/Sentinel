@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agent-pipeline-config
+  labels:
+    app.kubernetes.io/name: agent-pipeline
+    app.kubernetes.io/part-of: agent-platform
+data:
+  NODE_ENV: "production"
+  SERVER_PORT: "8787"
+  PORT: "8787"
+  PIPELINE_WORKSPACE_DB: "/app/db/workspaces"
+  PIPELINE_BOARD_DB: "/app/db/board.db"
+  PIPELINE_SCHEDULE_DB: "/app/db/schedules.db"
+  PIPELINE_PREFS_DB: "/app/db/preferences.db"
+  PIPELINE_LESSONS_DB: "/app/db/lessons.db"
+  PIPELINE_RUN_DB: "/app/db/run_state.db"
+  PIPELINE_LOG_DIR: "/app/logs"
+  PIPELINE_LOG_RETENTION_DAYS: "30"

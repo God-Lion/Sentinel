@@ -1,0 +1,104 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-pipeline
+  labels:
+    app.kubernetes.io/name: agent-pipeline
+    app.kubernetes.io/component: core-server
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: agent-pipeline
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: agent-pipeline
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+      containers:
+        - name: agent-pipeline
+          image: ghcr.io/org/agent-pipeline:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8787
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: agent-pipeline-config
+          env:
+            - name: GEMINI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: agent-pipeline-secrets
+                  key: gemini-api-key
+                  optional: true
+            - name: DEEPSEEK_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: agent-pipeline-secrets
+                  key: deepseek-api-key
+                  optional: true
+            - name: ANTHROPIC_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: agent-pipeline-secrets
+                  key: anthropic-api-key
+                  optional: true
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+            limits:
+              cpu: "2"
+              memory: 3Gi
+          startupProbe:
+            httpGet:
+              path: /api/health
+              port: 8787
+              httpHeaders:
+                - name: x-pipeline-client
+                  value: ui
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 10
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 8787
+              httpHeaders:
+                - name: x-pipeline-client
+                  value: ui
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 8787
+              httpHeaders:
+                - name: x-pipeline-client
+                  value: ui
+            periodSeconds: 20
+            failureThreshold: 3
+          volumeMounts:
+            - name: agent-data
+              mountPath: /app/db
+            - name: agent-workspace
+              mountPath: /app/workspace
+            - name: agent-logs
+              mountPath: /app/logs
+      volumes:
+        - name: agent-data
+          persistentVolumeClaim:
+            claimName: agent-pipeline-pvc
+        - name: agent-workspace
+          emptyDir: {}
+        - name: agent-logs
+          emptyDir: {}

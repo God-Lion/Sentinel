@@ -1,0 +1,30 @@
+# Dependencies and artifacts
+node_modules
+dist
+coverage
+*.log
+logs/
+
+# Database files and persistent local storage
+db/*.db
+db/*.db-*
+db/workspaces/
+workspace/
+
+# Environment files
+.env
+.env.*
+!.env.example
+!.env.mnemory.example
+
+# Git and IDE
+.git
+.gitignore
+.vscode
+.gemini
+.agents
+
+# Testing & temporary
+test/
+screenshots/
+scratch/

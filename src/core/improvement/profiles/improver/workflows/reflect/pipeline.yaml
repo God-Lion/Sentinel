@@ -1,0 +1,368 @@
+# yaml-language-server: $schema=none
+# improver reflect workflow: shows a critic how a team's recent runs went and either one of its agent prompts (level 1) or the
+# routing block of one of its workflows (level 2), and hands whatever it proposes to the improvement service
+# (src/core/improvement). The service validates the proposal and keeps it for a person to approve; this workflow changes
+# nothing itself.
+#
+# The request names what to improve in `targetDirectory`:
+#   "<profile>/<agent>"                  an agent prompt, for example "my-team/triage"
+#   "<profile>/workflows/<workflow>"     a workflow's routing, for example "my-team/workflows/devlopement"
+#   "<profile>/tools"                    a new engine operation (level 3), learning from that profile's runs; the result is a
+#                                        patch for a person to apply by hand, never applied or loaded by the pipeline
+#
+# Grammar reference: src/core/pipelines/workflow_spec.ts.
+
+version: 1
+description: shows a critic a team's recent runs and one agent prompt or one workflow's routing, and submits what it proposes for review.
+
+request:
+  id: initiativeId
+
+routing:
+  patterns:
+    # "<profile>/workflows/<workflow>"
+    workflowTarget: '^[a-z][a-z0-9-]*/workflows/[a-z0-9-]+$'
+    # "<profile>/tools"
+    toolsTarget: '^[a-z][a-z0-9-]*/tools$'
+    # "<profile>/server/routes/<name>" or "server/routes/<name>" or "engine/routes/<name>"
+    serverRouteTarget: '^([a-z][a-z0-9-]*/server/routes/[a-z0-9_]+|(server|engine)/routes/[a-z0-9_]+)$'
+    # "engine/core/<component>" or "src/core/<path>"
+    engineTarget: '^(engine/core/[a-z0-9_\/-]+|src/core/.+)$'
+  features:
+    target: "request.targetDirectory ?? ''"
+    isRoutingTarget: "target =~ patterns.workflowTarget"
+    isToolsTarget: "target =~ patterns.toolsTarget"
+    isServerRouteTarget: "target =~ patterns.serverRouteTarget"
+    isEngineTarget: "target =~ patterns.engineTarget"
+  rules:
+    - archetype: REFLECT_ROUTING
+      when: isRoutingTarget
+      reason: The target names a workflow, so the routing is reviewed.
+    - archetype: REFLECT_TOOLS
+      when: isToolsTarget
+      reason: The target asks for an engine tool, so a patch is proposed.
+    - archetype: REFLECT_SERVER_ROUTE
+      when: isServerRouteTarget
+      reason: The target asks for an HTTP server route, so a server route extension is proposed.
+    - archetype: REFLECT_ENGINE_UPGRADE
+      when: isEngineTarget
+      reason: The target asks for a core engine upgrade, so engine logic is improved.
+  default:
+    archetype: REFLECT_PROMPT
+    reason: The target names an agent, so its prompt is reviewed.
+  archetypes:
+    REFLECT_PROMPT:
+      approval: "false"
+      stages:
+        reflect: true
+    REFLECT_ROUTING:
+      approval: "false"
+      stages:
+        reflect_routing: true
+    REFLECT_TOOLS:
+      approval: "false"
+      stages:
+        propose_tool: true
+    REFLECT_SERVER_ROUTE:
+      approval: "false"
+      stages:
+        propose_server_route: true
+    REFLECT_ENGINE_UPGRADE:
+      approval: "false"
+      stages:
+        propose_engine_upgrade: true
+
+stages:
+  reflect:
+    agent: self-critic
+    prompt: reflect
+    requires: requiresReflect
+    label: SelfCriticAgent (Self-critic)
+    vars:
+      profile: "{{ evidence.profile }}"
+      agent: "{{ evidence.agent }}"
+      target: "{{ evidence.target }}"
+      runsText: "{{ evidence.text }}"
+      current: "{{ evidence.base }}"
+    schema: prompt_proposal
+    output: "{{ reply }}"
+    bypass:
+      change: false
+      newContent: ""
+      rationale: The reflect stage did not run.
+
+  reflect_routing:
+    agent: pipeline-analyst
+    prompt: reflect-routing
+    requires: requiresReflectRouting
+    label: PipelineAnalystAgent (Pipeline analyst)
+    vars:
+      profile: "{{ routingEvidence.profile }}"
+      workflow: "{{ routingEvidence.workflow }}"
+      target: "{{ routingEvidence.target }}"
+      runsText: "{{ routingEvidence.text }}"
+      current: "{{ routingEvidence.block }}"
+    schema: routing_proposal
+    output: "{{ reply }}"
+    bypass:
+      change: false
+      routing: ""
+      rationale: The routing stage did not run.
+
+  propose_tool:
+    agent: tool-proposer
+    prompt: propose-tool
+    requires: requiresProposeTool
+    label: ToolProposerAgent (Tool proposer)
+    vars:
+      profile: "{{ toolEvidence.profile }}"
+      runsText: "{{ toolEvidence.text }}"
+    schema: tool_proposal
+    output: "{{ reply }}"
+    bypass:
+      change: false
+      name: ""
+      source: ""
+      test: ""
+      rationale: The tool stage did not run.
+
+  propose_server_route:
+    agent: route-proposer
+    prompt: propose-server-route
+    requires: requiresProposeServerRoute
+    label: RouteProposerAgent (Server route proposer)
+    vars:
+      profile: "{{ serverEvidence.profile }}"
+      name: "{{ serverEvidence.name }}"
+      runsText: "{{ serverEvidence.text }}"
+    schema: route_proposal
+    output: "{{ reply }}"
+    bypass:
+      change: false
+      name: ""
+      source: ""
+      test: ""
+      rationale: The server route stage did not run.
+
+  propose_engine_upgrade:
+    agent: engine-architect
+    prompt: propose-engine-upgrade
+    requires: requiresProposeEngineUpgrade
+    label: EngineArchitectAgent (Engine architect)
+    vars:
+      profile: "{{ engineEvidence.profile }}"
+      target: "{{ engineEvidence.target }}"
+      runsText: "{{ engineEvidence.text }}"
+      current: "{{ engineEvidence.currentContent }}"
+    schema: engine_upgrade_proposal
+    output: "{{ reply }}"
+    bypass:
+      change: false
+      target: ""
+      source: ""
+      test: ""
+      rationale: The engine upgrade stage did not run.
+
+flow:
+  - let:
+      evidence:
+        runs: 0
+      routingEvidence:
+        runs: 0
+      toolEvidence:
+        runs: 0
+      serverEvidence:
+        runs: 0
+      engineEvidence:
+        runs: 0
+      critique: null
+      proposal:
+        submitted: false
+        status: no_runs
+        findings: []
+      summary: Nothing was reviewed.
+
+  # An agent prompt. Fails the run for a target that cannot be improved
+  - if: plan.stages.reflect
+    then:
+      - call: collect_run_evidence
+        with:
+          target: "{{ request.targetDirectory }}"
+        into: evidence
+      # With no runs to learn from there is nothing to ask the model
+      - if: evidence.runs > 0
+        then:
+          - stage: reflect
+          - let:
+              critique: "{{ stages.reflect }}"
+          - call: submit_proposal
+            with:
+              profile: "{{ evidence.profile }}"
+              agent: "{{ evidence.agent }}"
+              reply: "{{ critique }}"
+              evidence: "{{ evidence }}"
+            into: proposal
+          - if: proposal.submitted && (request.autoApply || request.autonomousDelegation)
+            then:
+              - call: apply_proposal
+                with:
+                  id: "{{ proposal.id }}"
+                  autoRestart: "{{ request.autoRestart ?? false }}"
+                  skipQualityGate: "{{ request.skipQualityGate ?? false }}"
+                into: appliedResult
+              - let:
+                  summary: "{{ appliedResult.applied ? ('Proposal ' + proposal.id + ' for ' + evidence.target + ' of ' + evidence.profile + ' was applied and verified by Quality Gate.') : ('Proposal ' + proposal.id + ' failed auto-application: ' + (appliedResult.findings | join('; '))) }}"
+            else:
+              - let:
+                  summary: "{{ proposal.submitted ? ('Proposal ' + proposal.id + ' for ' + evidence.target + ' of ' + evidence.profile + ' is waiting for review.') : (proposal.id ? ('The critic proposed a change to ' + evidence.target + ' but it did not pass the rules (' + (proposal.findings | join('; ')) + ').') : ('The critic found nothing worth changing in ' + evidence.target + '.')) }}"
+        else:
+          - let:
+              summary: "No runs of {{ evidence.profile }} have been recorded yet, so there is nothing to learn from."
+
+  # A workflow's routing
+  - if: plan.stages.reflect_routing
+    then:
+      - call: collect_routing_evidence
+        with:
+          target: "{{ request.targetDirectory }}"
+        into: routingEvidence
+      - if: routingEvidence.runs > 0
+        then:
+          - stage: reflect_routing
+          - let:
+              critique: "{{ stages.reflect_routing }}"
+          - call: submit_routing_proposal
+            with:
+              profile: "{{ routingEvidence.profile }}"
+              workflow: "{{ routingEvidence.workflow }}"
+              reply: "{{ critique }}"
+              evidence: "{{ routingEvidence }}"
+            into: proposal
+          - if: proposal.submitted && (request.autoApply || request.autonomousDelegation)
+            then:
+              - call: apply_proposal
+                with:
+                  id: "{{ proposal.id }}"
+                  autoRestart: "{{ request.autoRestart ?? false }}"
+                  skipQualityGate: "{{ request.skipQualityGate ?? false }}"
+                into: appliedResult
+              - let:
+                  summary: "{{ appliedResult.applied ? ('Proposal ' + proposal.id + ' for the routing of ' + routingEvidence.workflow + ' in ' + routingEvidence.profile + ' was applied and verified by Quality Gate.') : ('Proposal ' + proposal.id + ' failed auto-application: ' + (appliedResult.findings | join('; '))) }}"
+            else:
+              - let:
+                  summary: "{{ proposal.submitted ? ('Proposal ' + proposal.id + ' for the routing of ' + routingEvidence.workflow + ' in ' + routingEvidence.profile + ' is waiting for review.') : (proposal.id ? ('The critic proposed a routing change but it did not pass the rules (' + (proposal.findings | join('; ')) + ').') : ('The critic found nothing worth changing in the routing of ' + routingEvidence.workflow + '.')) }}"
+        else:
+          - let:
+              summary: "No runs of {{ routingEvidence.profile }} have been recorded yet, so there is nothing to learn from."
+
+  # An engine tool, as a patch for a person to apply by hand
+  - if: plan.stages.propose_tool
+    then:
+      - call: collect_tool_evidence
+        with:
+          target: "{{ request.targetDirectory }}"
+        into: toolEvidence
+      - if: toolEvidence.runs > 0
+        then:
+          - stage: propose_tool
+          - let:
+              critique: "{{ stages.propose_tool }}"
+          - call: submit_tool_proposal
+            with:
+              profile: "{{ toolEvidence.profile }}"
+              reply: "{{ critique }}"
+              evidence: "{{ toolEvidence }}"
+            into: proposal
+          - if: proposal.submitted && (request.autoApply || request.autonomousDelegation)
+            then:
+              - call: apply_proposal
+                with:
+                  id: "{{ proposal.id }}"
+                  autoRestart: "{{ request.autoRestart ?? false }}"
+                  skipQualityGate: "{{ request.skipQualityGate ?? false }}"
+                into: appliedResult
+              - let:
+                  summary: "{{ appliedResult.applied ? ('Proposal ' + proposal.id + ' for a new engine tool was applied and verified by Quality Gate.') : ('Proposal ' + proposal.id + ' failed auto-application: ' + (appliedResult.findings | join('; '))) }}"
+            else:
+              - let:
+                  summary: "{{ proposal.submitted ? ('Proposal ' + proposal.id + ' for a new engine tool is waiting for review. It is a patch to apply by hand.') : (proposal.id ? ('The critic proposed a tool but it did not pass the rules (' + (proposal.findings | join('; ')) + ').') : 'The critic found no missing capability worth a new tool.') }}"
+        else:
+          - let:
+              summary: "No runs of {{ toolEvidence.profile }} have been recorded yet, so there is nothing to learn from."
+
+  # An HTTP server route
+  - if: plan.stages.propose_server_route
+    then:
+      - call: collect_server_evidence
+        with:
+          target: "{{ request.targetDirectory }}"
+        into: serverEvidence
+      - stage: propose_server_route
+      - let:
+          critique: "{{ stages.propose_server_route }}"
+      - call: submit_server_route_proposal
+        with:
+          profile: "{{ serverEvidence.profile }}"
+          target: "{{ serverEvidence.target }}"
+          reply: "{{ critique }}"
+          evidence: "{{ serverEvidence }}"
+        into: proposal
+      - if: proposal.submitted && (request.autoApply || request.autonomousDelegation)
+        then:
+          - call: apply_proposal
+            with:
+              id: "{{ proposal.id }}"
+              autoRestart: "{{ request.autoRestart ?? true }}"
+              skipQualityGate: "{{ request.skipQualityGate ?? false }}"
+            into: appliedResult
+          - let:
+              summary: "{{ appliedResult.applied ? ('Proposal ' + proposal.id + ' for server route was applied and verified by Quality Gate.') : ('Proposal ' + proposal.id + ' failed auto-application: ' + (appliedResult.findings | join('; '))) }}"
+        else:
+          - let:
+              summary: "{{ proposal.submitted ? ('Proposal ' + proposal.id + ' for server route is waiting for review.') : (proposal.id ? ('The critic proposed a route but it did not pass the rules (' + (proposal.findings | join('; ')) + ').') : 'The critic found no missing server route.') }}"
+
+  # A core engine upgrade
+  - if: plan.stages.propose_engine_upgrade
+    then:
+      - call: collect_engine_evidence
+        with:
+          target: "{{ request.targetDirectory }}"
+        into: engineEvidence
+      - stage: propose_engine_upgrade
+      - let:
+          critique: "{{ stages.propose_engine_upgrade }}"
+      - call: submit_engine_upgrade_proposal
+        with:
+          profile: "{{ engineEvidence.profile }}"
+          target: "{{ engineEvidence.target }}"
+          reply: "{{ critique }}"
+          evidence: "{{ engineEvidence }}"
+        into: proposal
+      - if: proposal.submitted && (request.autoApply || request.autonomousDelegation)
+        then:
+          - call: apply_proposal
+            with:
+              id: "{{ proposal.id }}"
+              autoRestart: "{{ request.autoRestart ?? true }}"
+              skipQualityGate: "{{ request.skipQualityGate ?? false }}"
+            into: appliedResult
+          - let:
+              summary: "{{ appliedResult.applied ? ('Proposal ' + proposal.id + ' for engine upgrade was applied and verified by Quality Gate.') : ('Proposal ' + proposal.id + ' failed auto-application: ' + (appliedResult.findings | join('; '))) }}"
+        else:
+          - let:
+              summary: "{{ proposal.submitted ? ('Proposal ' + proposal.id + ' for engine upgrade is waiting for review.') : (proposal.id ? ('The critic proposed an upgrade but it did not pass the rules (' + (proposal.findings | join('; ')) + ').') : 'The critic proposed no engine upgrade.') }}"
+
+  - finish: done
+
+results:
+  done:
+    value:
+      initiativeId: "{{ request.initiativeId }}"
+      status: EXECUTED_SUCCESSFULLY
+      state: COMPLETED
+      summary: "{{ summary }}"
+      proposal: "{{ proposal }}"
+      mutatedFiles: []
+      executionPlan: "{{ plan }}"
+      auditRecord:
+        executedAt: "{{ run.timestamp }}"

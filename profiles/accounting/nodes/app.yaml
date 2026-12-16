@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+version: 1
+name: app
+description: Accounting and financial reconciliation workflow nodes and controller approval gate.
+host: app
+
+workflows:
+  reconciliation: reconciliation
+
+nodes:
+  - name: AccountingOrchestrator
+    type: orchestrator
+    workflow: reconciliation
+  - name: AccountingWorkflow
+    type: workflow
+    orchestrator: AccountingOrchestrator
+  - name: controllerApprovalGate
+    type: approval
+    workflow: reconciliation

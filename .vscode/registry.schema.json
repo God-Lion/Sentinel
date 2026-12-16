@@ -1,0 +1,88 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "SERAPH Capabilities Registry",
+  "description": "profiles/registry.yaml, validated at runtime by loadRegistry in src/core/a2a/registry.ts. Each entry makes a profile routable from the assistant.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "entries"],
+  "properties": {
+    "version": { "type": "integer", "const": 1 },
+    "ignore": {
+      "description": "Profile folders that are not routing targets (the assistant is the router).",
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "entries": { "type": "array", "items": { "$ref": "#/definitions/entry" } }
+  },
+  "definitions": {
+    "capability": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+      "description": "Lowercase words joined by \"-\", for example \"tax-analysis\"."
+    },
+    "attributeValue": { "type": ["string", "number", "boolean"] },
+    "entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "summary", "capabilities"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "description": "The profile's folder name." },
+        "summary": { "type": "string", "minLength": 1 },
+        "capabilities": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/capability" } },
+        "examples": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Requests in the owner's words; they anchor semantic routing." },
+        "agents": {
+          "type": "array",
+          "description": "Agents the assistant may call directly, without the workflow.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "capabilities"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "capabilities": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/capability" } }
+            }
+          }
+        },
+        "workflow": { "type": "string", "minLength": 1, "description": "Defaults to the profile's own workflow." },
+        "sla": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["typical_seconds", "max_seconds"],
+          "properties": {
+            "typical_seconds": { "type": "number", "exclusiveMinimum": 0 },
+            "max_seconds": { "type": "number", "exclusiveMinimum": 0, "description": "Past this the task moves to the background." },
+            "degrade_factor": { "type": "number", "exclusiveMinimum": 0, "default": 3, "description": "Runs slower than this many times typical_seconds mark the profile degraded." }
+          }
+        },
+        "cache": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["ttl_seconds"],
+          "properties": { "ttl_seconds": { "type": "number", "exclusiveMinimum": 0 } },
+          "description": "A validated result may be reused for a very similar request until it expires. Never for sensitive profiles or confidential work."
+        },
+        "can_arbitrate": { "type": "boolean", "default": false },
+        "fallback_to": { "type": "string", "minLength": 1, "description": "Another registered profile that takes the task when this one is unavailable." },
+        "access": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "required_roles": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "The principal must hold one of these; empty means any principal." },
+            "required_attributes": {
+              "type": "object",
+              "additionalProperties": {
+                "oneOf": [
+                  { "$ref": "#/definitions/attributeValue" },
+                  { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/attributeValue" } }
+                ]
+              }
+            },
+            "classification": { "type": "string", "enum": ["public", "internal", "confidential"], "default": "internal" },
+            "sensitive": { "type": "boolean", "default": false, "description": "Every task is marked high impact so the profile's own gate engages." },
+            "allow_ungated_roles": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Roles that may reach a sensitive profile that has no human checkpoint." }
+          }
+        }
+      }
+    }
+  }
+}

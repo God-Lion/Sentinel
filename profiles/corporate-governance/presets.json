@@ -1,0 +1,12 @@
+[
+  {
+    "title": "Corporate Zero-Trust Infrastructure Migration",
+    "description": "Enterprise-wide transition to Zero Standing Privilege (ZSP) ephemeral credentials across all production services.",
+    "isHighImpact": true
+  },
+  {
+    "title": "Annual Compliance and Security Policy Audit",
+    "description": "Formal audit of data retention, SOC2 compliance policies, and executive risk assessment matrix.",
+    "isHighImpact": true
+  }
+]

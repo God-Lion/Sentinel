@@ -1,0 +1,15 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+version: 1
+id: architecture
+name: Enterprise & Cloud Architecture
+description: Enterprise systems modeling, C4 architecture blueprints, cloud infrastructure cost forecasting, and regulatory compliance validation.
+workflow: architecture-review
+humanApproval: required
+approverRole: chief-architect
+approvalLabel: Chief Architect Sign-Off
+schema:
+  designSystemPreset: BlueprintBentoGlass
+  auditFields: [chiefArchitectSignOff, securityComplianceClearance]
+presets: presets.json

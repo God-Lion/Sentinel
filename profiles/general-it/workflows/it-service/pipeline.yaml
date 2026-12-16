@@ -1,0 +1,161 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+version: 1
+description: IT service desk and operations pipeline with incident diagnosis, access authorization, and IT Director approval gate.
+
+request:
+  id: initiativeId
+
+audit:
+  tenant: it-service-desk
+  workflow: ItServiceWorkflow
+  actor: "system:it_director"
+  run_id: "initiative-{{ run.id }}"
+
+state:
+  initiative_state: "user:initiative_state:{{ run.id }}"
+  initiative_id: "temp:initiative_id"
+  brief: "user:co_ceo_brief:{{ run.id }}"
+  decision: "user:co_ceo_approval:{{ run.id }}"
+  status: "user:co_ceo_status:{{ run.id }}"
+  rejection_reason: "user:co_ceo_rejection_reason:{{ run.id }}"
+
+routing:
+  features:
+    isHighImpact: "!!request.isHighImpact"
+  default:
+    archetype: IT_INCIDENT_OR_REQUEST
+    reason: "Standard IT service request, access governance, and incident pipeline."
+  archetypes:
+    IT_INCIDENT_OR_REQUEST:
+      approval: "isHighImpact"
+      stages:
+        triage_resolve: true
+        access_audit: true
+        asset_record: true
+
+stages:
+  triage_resolve:
+    agent: support-engineer
+    label: "Incident Triage & Root Cause"
+    vars:
+      title: "{{ request.title }}"
+      ticketDetails: "{{ request.description }}"
+    prompt: triage_resolve
+    output: "{{ reply | text }}"
+
+  access_audit:
+    agent: access-manager
+    label: "Access Governance & IAM Audit"
+    vars:
+      title: "{{ request.title }}"
+      details: "{{ stages.triage_resolve }}"
+    prompt: access_audit
+    output: "{{ reply | text }}"
+
+  asset_record:
+    agent: asset-officer
+    label: "Asset & License Provisioning"
+    vars:
+      title: "{{ request.title }}"
+      accessReview: "{{ stages.access_audit }}"
+    prompt: asset_record
+    output: "{{ reply | text }}"
+
+flow:
+  - set:
+      initiative_state: DRAFT
+      initiative_id: "{{ run.id }}"
+  - stage: triage_resolve
+  - stage: access_audit
+  - stage: asset_record
+  - let:
+      gateRequired: "{{ !!request.isHighImpact && !request.autonomousDelegation }}"
+      approvalBrief:
+        initiativeId: "{{ request.initiativeId }}"
+        title: "{{ request.title }}"
+        summary: "Incident resolution, access audit, and provisioning brief prepared for '{{ request.title }}'. Awaiting IT Director authorization."
+        impact: "{{ request.isHighImpact ? 'high' : 'low' }}"
+        requestedBy: "{{ request.requestedBy }}"
+        approverRole: "it-director"
+        approvalLabel: "IT Director Authorization"
+        proposedActions:
+          - "Grant requested privileges in identity provider"
+          - "Authorize hardware and software license procurement"
+        risks:
+          - "Privilege escalation or unauthorized data access if unverified"
+        rollbackPlan: "Revoke pending IAM role grant and de-provision license seat"
+  - set:
+      brief: "{{ approvalBrief }}"
+  - if: "gateRequired"
+    then:
+      - approval:
+          node: itDirectorApprovalGate
+          name: itDirectorApprovalGate
+          label: "it director authorization brief"
+          require_brief: true
+          state:
+            decision: decision
+            brief: brief
+            status: status
+            id: initiative_id
+          approve:
+            - APPROVED
+          reject:
+            - REJECTED
+          unknown: fail
+          statuses:
+            suspended: SUSPENDED_AWAITING_APPROVAL
+            approved: APPROVED
+            rejected: REJECTED
+          on_suspended:
+            - set:
+                initiative_state: SUSPENDED_AWAITING_APPROVAL
+            - finish: suspended
+          on_rejected:
+            - set:
+                initiative_state: REJECTED
+            - finish: rejected
+  - set:
+      initiative_state: COMPLETED
+  - finish: success
+
+results:
+  suspended:
+    value:
+      initiativeId: "{{ request.initiativeId }}"
+      status: SUSPENDED_AWAITING_APPROVAL
+      state: SUSPENDED_AWAITING_APPROVAL
+      summary: "IT Director authorization required for '{{ request.title }}'."
+      brief: "{{ approvalBrief }}"
+      artifacts:
+        triage: "{{ stages.triage_resolve }}"
+        accessAudit: "{{ stages.access_audit }}"
+        assetRecord: "{{ stages.asset_record }}"
+      auditRecord:
+        itDirectorSignOff: "PENDING_REVIEW"
+        executedAt: "{{ run.timestamp }}"
+  rejected:
+    value:
+      initiativeId: "{{ request.initiativeId }}"
+      status: REJECTED_BY_REVIEWER
+      state: REJECTED
+      summary: "IT request for '{{ request.title }}' was rejected by IT Director."
+      auditRecord:
+        itDirectorSignOff: "REJECTED"
+        executedAt: "{{ run.timestamp }}"
+  success:
+    audit: true
+    value:
+      initiativeId: "{{ request.initiativeId }}"
+      status: EXECUTED_SUCCESSFULLY
+      state: COMPLETED
+      summary: "IT service request, access governance, and provisioning completed for '{{ request.title }}'."
+      artifacts:
+        triage: "{{ stages.triage_resolve }}"
+        accessAudit: "{{ stages.access_audit }}"
+        assetRecord: "{{ stages.asset_record }}"
+      auditRecord:
+        itDirectorSignOff: "APPROVED"
+        executedAt: "{{ run.timestamp }}"

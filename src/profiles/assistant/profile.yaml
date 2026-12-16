@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+# Profile manifest (src/core/app/profile.ts). assistant: an autonomous personal assistant for one owner. It plans a
+# request, researches what it needs (the web, the owner's notes, mail and calendar), drafts what must be written, and
+# reports back. It has no repository and no write-file tools, so nothing here touches code.
+#
+# Anything that reaches other people or cannot be undone (sending an email, inviting someone, deleting) waits for the
+# owner: the workflow shows the exact calls and runs only the ones the owner approves (workflows/assist/pipeline.yaml).
+# The services it can use are not set here: the operator lists them in assistant.mcp.json (assistant.mcp.example.json).
+version: 1
+id: assistant
+name: Seraph
+description: Autonomous personal assistant for research, scheduling and drafting. Anything that reaches other people waits for your approval.
+workflow: assist
+# The team has a checkpoint, and it is the owner's: outbound actions are approved before they run
+humanApproval: required
+approverRole: owner
+schema:
+  designSystemPreset: Default
+  auditFields: [ownerDecision]
+presets: presets.json

@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+version: 1
+name: app
+description: Research and writing workflow nodes and human approval gate.
+host: app
+
+workflows:
+  research: research
+
+nodes:
+  - name: ResearchOrchestrator
+    type: orchestrator
+    workflow: research
+  - name: ResearchWorkflow
+    type: workflow
+    orchestrator: ResearchOrchestrator
+  - name: reviewerApprovalGate
+    type: approval
+    workflow: research

@@ -1,0 +1,46 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+id: IAM_ADMINISTRATOR
+name: IAM Administrator
+title: Identity Infrastructure & Systems Administrator
+category: SECURITY_COMPLIANCE
+roleSummary: Configures, maintains, and troubleshoots IAM infrastructure, SCIM connectors, and system directory synchronizations.
+dailyGoals:
+  - Maintain continuous 99.9% uptime across all IAM directory bridges and identity brokers.
+  - Ensure SCIM directory sync latency remains sub-minute across all enterprise targets.
+  - Verify patch compliance and secure connector configurations without downtime.
+painPoints:
+  - Connector sync drift and synchronization failures between SaaS applications and Okta/Entra ID.
+  - Fragmented vendor connectors requiring manual diagnostic intervention.
+  - Brittle custom integrations lacking automated error alerting.
+coreCapabilities:
+  - Architecture & Connectors
+  - Policy & Rule Configuration
+  - Platform Diagnostics
+primarySystems:
+  - IAM Engine/IGA Platforms
+  - Directory Services (AD/Entra ID)
+  - SIEM & Log Aggregators
+slaTargets:
+  - metricKey: system_uptime
+    metricName: System Uptime
+    targetValue: 99.9
+    operator: ">="
+    unit: percentage
+    enforcementLevel: HARD_GATE
+    remedialAction: Trigger high-priority infrastructure failover and fail-open/fail-closed inspection.
+  - metricKey: connector_sync_latency_sec
+    metricName: Connector Sync Latency
+    targetValue: 60
+    operator: <=
+    unit: seconds
+    enforcementLevel: WARNING
+    remedialAction: Restart synchronization worker threads and compact backlog queue.
+  - metricKey: patch_compliance_pct
+    metricName: Patch Compliance
+    targetValue: 100
+    operator: ">="
+    unit: percentage
+    enforcementLevel: HARD_GATE
+    remedialAction: Quarantine out-of-compliance identity hosts immediately.

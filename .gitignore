@@ -1,0 +1,22 @@
+node_modules/
+dist/
+*.log
+.env
+.DS_Store
+graphify-out/
+db/
+*.db-wal
+*.db-shm
+.env.mnemory
+workspace/
+archive/
+screenshots/
+# The personal assistant's connected services (credentials and what it may call): copy assistant.mcp.example.json
+assistant.mcp.json
+
+# Evaluation harness output
+.pipeline/
+librnnoise.dll
+
+# Voice models fetched by hand (hundreds of MB; see .env.example PIPELINE_VOICE_{STT,TTS}_MODEL_DIR)
+/models/

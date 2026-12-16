@@ -1,0 +1,14 @@
+[
+  {
+    "title": "Quarterly Roadmap Scope Analysis",
+    "description": "Deconstruct Q4 delivery targets into two-week epics with risk scores.",
+    "isHighImpact": true,
+    "allocatedBudgetUsd": 25
+  },
+  {
+    "title": "Weekly Backlog Grooming",
+    "description": "Review outstanding backlog items and assign priority tags.",
+    "isHighImpact": false,
+    "allocatedBudgetUsd": 5
+  }
+]

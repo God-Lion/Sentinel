@@ -1,0 +1,169 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+version: 1
+description: Autonomous media production pipeline coordinating creative direction, scriptwriting, storyboarding, and asset packaging with human producer approval.
+
+request:
+  id: initiativeId
+
+audit:
+  tenant: media-studio
+  workflow: MediaWorkflow
+  actor: "system:media_producer"
+  run_id: "initiative-{{ run.id }}"
+
+state:
+  initiative_state: "user:initiative_state:{{ run.id }}"
+  initiative_id: "temp:initiative_id"
+  brief: "user:co_ceo_brief:{{ run.id }}"
+  decision: "user:co_ceo_approval:{{ run.id }}"
+  status: "user:co_ceo_status:{{ run.id }}"
+  rejection_reason: "user:co_ceo_rejection_reason:{{ run.id }}"
+
+routing:
+  features:
+    isHighImpact: "!!request.isHighImpact"
+  default:
+    archetype: MEDIA_PROJECT
+    reason: "Standard creative direction, scriptwriting, and production pipeline."
+  archetypes:
+    MEDIA_PROJECT:
+      approval: "isHighImpact"
+      stages:
+        concept: true
+        script: true
+        storyboard: true
+        packaging: true
+
+stages:
+  concept:
+    agent: creative-director
+    label: "Creative Direction"
+    vars:
+      title: "{{ request.title }}"
+      prompt: "{{ request.description }}"
+    prompt: concept
+    output: "{{ reply | text }}"
+
+  script:
+    agent: scriptwriter
+    label: "Scriptwriting"
+    vars:
+      title: "{{ request.title }}"
+      concept: "{{ stages.concept }}"
+    prompt: script
+    output: "{{ reply | text }}"
+
+  storyboard:
+    agent: storyboard-artist
+    label: "Storyboarding"
+    vars:
+      title: "{{ request.title }}"
+      script: "{{ stages.script }}"
+    prompt: storyboard
+    output: "{{ reply | text }}"
+
+  packaging:
+    agent: asset-coordinator
+    label: "Asset Packaging"
+    vars:
+      title: "{{ request.title }}"
+      storyboard: "{{ stages.storyboard }}"
+    prompt: packaging
+    output: "{{ reply | text }}"
+
+flow:
+  - set:
+      initiative_state: DRAFT
+      initiative_id: "{{ run.id }}"
+  - stage: concept
+  - stage: script
+  - stage: storyboard
+  - let:
+      gateRequired: "{{ !!request.isHighImpact && !request.autonomousDelegation }}"
+      approvalBrief:
+        initiativeId: "{{ request.initiativeId }}"
+        title: "{{ request.title }}"
+        summary: "Media pre-production package completed for '{{ request.title }}'. Awaiting producer sign-off before packaging."
+        impact: "{{ request.isHighImpact ? 'high' : 'low' }}"
+        requestedBy: "{{ request.requestedBy }}"
+        proposedActions:
+          - "Approve script and storyboard for final production packaging"
+        risks: []
+        rollbackPlan: "Revert pre-production package"
+  - set:
+      brief: "{{ approvalBrief }}"
+  - if: "gateRequired"
+    then:
+      - approval:
+          node: producerApprovalGate
+          name: producerApprovalGate
+          label: "media production brief"
+          require_brief: true
+          state:
+            decision: decision
+            brief: brief
+            status: status
+            id: initiative_id
+          approve:
+            - APPROVED
+          reject:
+            - REJECTED
+          unknown: fail
+          statuses:
+            suspended: SUSPENDED_AWAITING_APPROVAL
+            approved: APPROVED
+            rejected: REJECTED
+          on_suspended:
+            - set:
+                initiative_state: SUSPENDED_AWAITING_APPROVAL
+            - finish: suspended
+          on_rejected:
+            - set:
+                initiative_state: REJECTED
+            - finish: rejected
+  - stage: packaging
+  - set:
+      initiative_state: COMPLETED
+  - finish: success
+
+results:
+  suspended:
+    value:
+      initiativeId: "{{ request.initiativeId }}"
+      status: SUSPENDED_AWAITING_APPROVAL
+      state: SUSPENDED_AWAITING_APPROVAL
+      summary: "Producer approval required for media production '{{ request.title }}'."
+      brief: "{{ approvalBrief }}"
+      artifacts:
+        concept: "{{ stages.concept }}"
+        script: "{{ stages.script }}"
+        storyboard: "{{ stages.storyboard }}"
+      auditRecord:
+        reviewerDecision: "PENDING_PRODUCER_SIGN_OFF"
+        executedAt: "{{ run.timestamp }}"
+  rejected:
+    value:
+      initiativeId: "{{ request.initiativeId }}"
+      status: REJECTED_BY_REVIEWER
+      state: REJECTED
+      summary: "Production package for '{{ request.title }}' was rejected by the producer."
+      auditRecord:
+        reviewerDecision: "REJECTED"
+        executedAt: "{{ run.timestamp }}"
+  success:
+    audit: true
+    value:
+      initiativeId: "{{ request.initiativeId }}"
+      status: EXECUTED_SUCCESSFULLY
+      state: COMPLETED
+      summary: "{{ stages.packaging }}"
+      artifacts:
+        concept: "{{ stages.concept }}"
+        script: "{{ stages.script }}"
+        storyboard: "{{ stages.storyboard }}"
+        deliveryManifest: "{{ stages.packaging }}"
+      auditRecord:
+        reviewerDecision: "APPROVED"
+        executedAt: "{{ run.timestamp }}"

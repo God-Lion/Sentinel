@@ -1,0 +1,340 @@
+{
+  "mcpServers": {
+    "mnemory": {
+      "type": "streamable-http",
+      "url": "http://localhost:8050/mcp",
+      "headers": {
+        "X-Agent-Id": "agent-pipline-serafort"
+      }
+    },
+    "graphify": {
+      "command": "python",
+      "args": [
+        "-m",
+        "graphify.serve",
+        "graphify-out/graph.json"
+      ],
+      "read": [
+        "query_graph",
+        "get_node",
+        "get_neighbors",
+        "get_community",
+        "god_nodes",
+        "graph_stats",
+        "shortest_path"
+      ]
+    },
+    "search": {
+      "description": "Web search through an MCP server, when you prefer it to BRAVE_SEARCH_API_KEY / SEARXNG_URL (the assistant's own web_search and web_fetch need no server).",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-brave-search"
+      ],
+      "env": {
+        "BRAVE_API_KEY": "${BRAVE_SEARCH_API_KEY}"
+      },
+      "read": [
+        "brave_web_search"
+      ],
+      "disabled": true
+    },
+    "StitchMCP": {
+      "args": [
+        "-y",
+        "mcp-remote",
+        "https://stitch.googleapis.com/mcp",
+        "--header",
+        "X-Goog-Api-Key: ${STITCH_API_KEY}"
+      ],
+      "command": "npx"
+    },
+    "context7": {
+      "args": [
+        "C:/Users/bicoz/node_modules/@upstash/context7-mcp/dist/index.js",
+        "--api-key",
+        "${CONTEXT7_API_KEY}"
+      ],
+      "command": "node",
+      "disabled": false,
+      "read": [
+        "resolve-library-id",
+        "query-docs"
+      ]
+    },
+    "git": {
+      "args": [
+        "-y",
+        "@cyanheads/git-mcp-server"
+      ],
+      "command": "npx",
+      "read": [
+        "git_status",
+        "git_log",
+        "git_diff",
+        "git_show",
+        "git_blame"
+      ]
+    },
+    "github": {
+      "args": [
+        "C:/Users/bicoz/node_modules/@modelcontextprotocol/server-github/dist/index.js"
+      ],
+      "command": "node",
+      "env": {
+        "GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_PERSONAL_ACCESS_TOKEN}"
+      },
+      "read": [
+        "get_file_contents",
+        "search_code",
+        "search_repositories",
+        "list_commits",
+        "list_issues",
+        "get_issue",
+        "list_pull_requests",
+        "get_pull_request",
+        "get_pull_request_files"
+      ]
+    },
+    "mui-mcp": {
+      "args": [
+        "C:/Users/bicoz/node_modules/@mui/mcp/dist/stdio.cjs.js"
+      ],
+      "command": "node",
+      "read": [
+        "fetchDocs",
+        "useMuiDocs"
+      ]
+    },
+    "mysql": {
+      "args": [
+        "--from",
+        "mysql-mcp-server",
+        "mysql_mcp_server.exe"
+      ],
+      "command": "uvx",
+      "disabled": true,
+      "env": {
+        "MYSQL_DATABASE": "app",
+        "MYSQL_HOST": "127.0.0.1",
+        "MYSQL_PASSWORD": "${MYSQL_PASSWORD}",
+        "MYSQL_PORT": "3306",
+        "MYSQL_USER": "root"
+      }
+    },
+    "redis": {
+      "args": [
+        "C:/Users/bicoz/node_modules/@liangshanli/mcp-server-redis/bin/cli.js"
+      ],
+      "command": "node",
+      "env": {
+        "HOST": "127.0.0.1",
+        "PORT": "6379"
+      }
+    },
+    "chrome-devtools-mcp": {
+      "$typeName": "exa.cascade_plugins_pb.CascadePluginCommandTemplate",
+      "command": "npx",
+      "args": [
+        "-y",
+        "chrome-devtools-mcp@latest"
+      ],
+      "env": {}
+    },
+    "chrome-devtools": {
+      "args": [
+        "-y",
+        "chrome-devtools-mcp@latest",
+        "--browser-url=http://[IP_ADDRESS]"
+      ],
+      "command": "npx"
+    },
+    "parallel-search": {
+      "$typeName": "exa.cascade_plugins_pb.CascadePluginCommandTemplate",
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-remote",
+        "https://search.parallel.ai/mcp"
+      ],
+      "env": {}
+    },
+    "mail": {
+      "description": "Your mail. Reading and drafting are allowed; sending needs your approval each time. Replace the tool names with the ones your mail server offers.",
+      "url": "https://your-mail-mcp.example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${MAIL_MCP_TOKEN}"
+      },
+      "read": [
+        "search_threads",
+        "get_thread",
+        "get_message",
+        "list_labels",
+        "list_drafts"
+      ],
+      "write": [
+        "create_draft",
+        "update_draft"
+      ],
+      "act": [
+        "send_message",
+        "reply",
+        "forward"
+      ],
+      "disabled": true
+    },
+    "calendar": {
+      "description": "Your calendar. Reading and tentative holds are allowed; invitations that go to other people need your approval.",
+      "url": "https://your-calendar-mcp.example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${CALENDAR_MCP_TOKEN}"
+      },
+      "read": [
+        "list_events",
+        "get_event",
+        "find_free_time"
+      ],
+      "write": [
+        "create_hold"
+      ],
+      "act": [
+        "create_event_with_guests",
+        "update_event",
+        "delete_event"
+      ],
+      "disabled": true
+    },
+    "postgres": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-postgres",
+        "postgresql://postgres:password@localhost:5432/votre_base"
+      ]
+    },
+    "sequential-thinking": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-sequential-thinking"
+      ]
+    },
+    "brave-search": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-brave-search"
+      ],
+      "env": {
+        "BRAVE_API_KEY": "VOTRE_CLE_API_ICI"
+      }
+    },
+    "composio": {
+      "description": "Composio unified gateway connector for 400+ business SaaS apps (QuickBooks, Jira, Salesforce, Google, Microsoft).",
+      "command": "npx",
+      "args": [
+        "-y",
+        "composio-core",
+        "mcp"
+      ],
+      "env": {
+        "COMPOSIO_API_KEY": "${COMPOSIO_API_KEY}"
+      }
+    },
+    "quickbooks": {
+      "description": "Intuit QuickBooks Online MCP connector for invoices, balance sheets, and reconciliation journals.",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@composio/mcp-quickbooks"
+      ],
+      "env": {
+        "QUICKBOOKS_CLIENT_ID": "${QUICKBOOKS_CLIENT_ID}",
+        "QUICKBOOKS_CLIENT_SECRET": "${QUICKBOOKS_CLIENT_SECRET}",
+        "QUICKBOOKS_REALM_ID": "${QUICKBOOKS_REALM_ID}"
+      }
+    },
+    "xero": {
+      "description": "Xero Accounting MCP connector for ledger reconciliations, billing records, and tax reports.",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@composio/mcp-xero"
+      ],
+      "env": {
+        "XERO_CLIENT_ID": "${XERO_CLIENT_ID}",
+        "XERO_CLIENT_SECRET": "${XERO_CLIENT_SECRET}"
+      }
+    },
+    "stripe": {
+      "description": "Stripe Payments MCP connector for charges, payment intents, payouts, and dispute auditing.",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@stripe/mcp"
+      ],
+      "env": {
+        "STRIPE_API_KEY": "${STRIPE_API_KEY}"
+      }
+    },
+    "jira": {
+      "description": "Atlassian Jira MCP connector for sprint tracking, issue creation, and RACI workstream updates.",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-jira"
+      ],
+      "env": {
+        "JIRA_URL": "${JIRA_URL}",
+        "JIRA_EMAIL": "${JIRA_EMAIL}",
+        "JIRA_API_TOKEN": "${JIRA_API_TOKEN}"
+      }
+    },
+    "linear": {
+      "description": "Linear project tracking MCP connector for issues, cycles, and engineering tasks.",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-linear"
+      ],
+      "env": {
+        "LINEAR_API_KEY": "${LINEAR_API_KEY}"
+      }
+    },
+    "asana": {
+      "description": "Asana task and portfolio management MCP connector for cross-functional deliverables.",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@composio/mcp-asana"
+      ],
+      "env": {
+        "ASANA_ACCESS_TOKEN": "${ASANA_ACCESS_TOKEN}"
+      }
+    },
+    "google-workspace": {
+      "description": "Google Workspace MCP connector for Google Drive, Sheets, Docs, and Slides.",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-google-workspace"
+      ],
+      "env": {
+        "GOOGLE_APPLICATION_CREDENTIALS": "${GOOGLE_APPLICATION_CREDENTIALS}"
+      }
+    },
+    "microsoft-365": {
+      "description": "Microsoft 365 MCP connector for OneDrive, Excel, Word, and Microsoft Teams.",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@composio/mcp-microsoft-teams"
+      ],
+      "env": {
+        "AZURE_CLIENT_ID": "${AZURE_CLIENT_ID}",
+        "AZURE_TENANT_ID": "${AZURE_TENANT_ID}",
+        "AZURE_CLIENT_SECRET": "${AZURE_CLIENT_SECRET}"
+      }
+    }
+  }
+}

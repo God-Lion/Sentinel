@@ -1,0 +1,38 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+id: CUSTOMER_SUCCESS_MANAGER
+name: The Retention Guardian (CSM)
+title: Enterprise Customer Success Manager
+category: SALES_CUSTOMER_SUCCESS
+roleSummary: Client account advocate responsible for product adoption, account retention, passkey adoption, and preventing subscription churn.
+dailyGoals:
+  - Drive measurable authentication feature adoption (Passkeys >= 60%) in the first 90 days.
+  - Surface accounts exhibiting declining login velocity (>15% drop) before renewal cycles.
+  - Maintain client account satisfaction above 90%.
+painPoints:
+  - Lack of proactive telemetry or feature adoption metrics in customer accounts.
+  - Discovering customer dissatisfaction only after churn notice is received.
+coreCapabilities:
+  - Customer Telemetry Auditing
+  - Early Churn Risk Detection
+  - Feature Adoption Tracking
+primarySystems:
+  - Customer CRM (Salesforce)
+  - Product Usage Telemetry
+  - Gainsight
+slaTargets:
+  - metricKey: passkey_adoption_rate_pct
+    metricName: Passkey / Modern Auth Adoption
+    targetValue: 60
+    operator: ">="
+    unit: percentage
+    enforcementLevel: WARNING
+    remedialAction: Schedule customer enablement session for passwordless authentication.
+  - metricKey: login_velocity_drop_pct
+    metricName: Login Velocity Decline Threshold
+    targetValue: 15
+    operator: <=
+    unit: percentage
+    enforcementLevel: HARD_GATE
+    remedialAction: Flag account as High Churn Risk and alert account executive team.

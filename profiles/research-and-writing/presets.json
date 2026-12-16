@@ -1,0 +1,12 @@
+[
+  {
+    "title": "Quantum Computing Algorithmic Advancements Synthesis",
+    "description": "Synthesize recent breakthroughs in quantum algorithms, error correction, and near-term NISQ practical applications.",
+    "isHighImpact": true
+  },
+  {
+    "title": "Autonomous Agent Safety and Governance Whitepaper",
+    "description": "Draft a comprehensive technical whitepaper analyzing fail-closed verification gates and human-in-the-loop oversight.",
+    "isHighImpact": false
+  }
+]

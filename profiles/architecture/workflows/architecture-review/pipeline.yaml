@@ -1,0 +1,162 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+version: 1
+description: Enterprise architecture review pipeline with C4 systems modeling, security compliance audit, and cloud cost projections.
+
+request:
+  id: initiativeId
+
+audit:
+  tenant: enterprise-architecture
+  workflow: ArchitectureWorkflow
+  actor: "system:chief_architect"
+  run_id: "initiative-{{ run.id }}"
+
+state:
+  initiative_state: "user:initiative_state:{{ run.id }}"
+  initiative_id: "temp:initiative_id"
+  brief: "user:co_ceo_brief:{{ run.id }}"
+  decision: "user:co_ceo_approval:{{ run.id }}"
+  status: "user:co_ceo_status:{{ run.id }}"
+  rejection_reason: "user:co_ceo_rejection_reason:{{ run.id }}"
+
+routing:
+  features:
+    isHighImpact: "!!request.isHighImpact"
+  default:
+    archetype: ARCHITECTURE_SPEC
+    reason: "Standard enterprise architecture modeling and governance pipeline."
+  archetypes:
+    ARCHITECTURE_SPEC:
+      approval: "isHighImpact"
+      stages:
+        blueprint: true
+        compliance: true
+        finops: true
+
+stages:
+  blueprint:
+    agent: systems-architect
+    label: "C4 Blueprint & Boundary Modeling"
+    vars:
+      title: "{{ request.title }}"
+      requirements: "{{ request.description }}"
+    prompt: blueprint
+    output: "{{ reply | text }}"
+
+  compliance:
+    agent: security-reviewer
+    label: "Security & Compliance Review"
+    vars:
+      title: "{{ request.title }}"
+      blueprint: "{{ stages.blueprint }}"
+    prompt: compliance
+    output: "{{ reply | text }}"
+
+  finops:
+    agent: cost-estimator
+    label: "Cloud Cost & FinOps Projection"
+    vars:
+      title: "{{ request.title }}"
+      blueprint: "{{ stages.blueprint }}"
+      complianceNotes: "{{ stages.compliance }}"
+    prompt: finops
+    output: "{{ reply | text }}"
+
+flow:
+  - set:
+      initiative_state: DRAFT
+      initiative_id: "{{ run.id }}"
+  - stage: blueprint
+  - stage: compliance
+  - stage: finops
+  - let:
+      gateRequired: "{{ !!request.isHighImpact && !request.autonomousDelegation }}"
+      approvalBrief:
+        initiativeId: "{{ request.initiativeId }}"
+        title: "{{ request.title }}"
+        summary: "Architecture blueprint, compliance review, and cost forecast completed for '{{ request.title }}'. Awaiting Chief Architect sign-off."
+        impact: "{{ request.isHighImpact ? 'high' : 'low' }}"
+        requestedBy: "{{ request.requestedBy }}"
+        approverRole: "chief-architect"
+        approvalLabel: "Chief Architect Sign-Off"
+        proposedActions:
+          - "Ratify C4 container model into enterprise registry"
+          - "Approve cloud infrastructure budget projection"
+        risks:
+          - "Long-term egress bandwidth and managed cluster cost variances"
+        rollbackPlan: "Retain existing architecture baseline without provisioning new resources"
+  - set:
+      brief: "{{ approvalBrief }}"
+  - if: "gateRequired"
+    then:
+      - approval:
+          node: chiefArchitectApprovalGate
+          name: chiefArchitectApprovalGate
+          label: "chief architect review brief"
+          require_brief: true
+          state:
+            decision: decision
+            brief: brief
+            status: status
+            id: initiative_id
+          approve:
+            - APPROVED
+          reject:
+            - REJECTED
+          unknown: fail
+          statuses:
+            suspended: SUSPENDED_AWAITING_APPROVAL
+            approved: APPROVED
+            rejected: REJECTED
+          on_suspended:
+            - set:
+                initiative_state: SUSPENDED_AWAITING_APPROVAL
+            - finish: suspended
+          on_rejected:
+            - set:
+                initiative_state: REJECTED
+            - finish: rejected
+  - set:
+      initiative_state: COMPLETED
+  - finish: success
+
+results:
+  suspended:
+    value:
+      initiativeId: "{{ request.initiativeId }}"
+      status: SUSPENDED_AWAITING_APPROVAL
+      state: SUSPENDED_AWAITING_APPROVAL
+      summary: "Chief Architect authorization required for '{{ request.title }}'."
+      brief: "{{ approvalBrief }}"
+      artifacts:
+        blueprint: "{{ stages.blueprint }}"
+        compliance: "{{ stages.compliance }}"
+        finops: "{{ stages.finops }}"
+      auditRecord:
+        chiefArchitectSignOff: "PENDING_REVIEW"
+        executedAt: "{{ run.timestamp }}"
+  rejected:
+    value:
+      initiativeId: "{{ request.initiativeId }}"
+      status: REJECTED_BY_REVIEWER
+      state: REJECTED
+      summary: "Architecture proposal for '{{ request.title }}' was rejected by Chief Architect."
+      auditRecord:
+        chiefArchitectSignOff: "REJECTED"
+        executedAt: "{{ run.timestamp }}"
+  success:
+    audit: true
+    value:
+      initiativeId: "{{ request.initiativeId }}"
+      status: EXECUTED_SUCCESSFULLY
+      state: COMPLETED
+      summary: "Enterprise architecture blueprint and cost review approved for '{{ request.title }}'."
+      artifacts:
+        blueprint: "{{ stages.blueprint }}"
+        compliance: "{{ stages.compliance }}"
+        finops: "{{ stages.finops }}"
+      auditRecord:
+        chiefArchitectSignOff: "APPROVED"
+        executedAt: "{{ run.timestamp }}"

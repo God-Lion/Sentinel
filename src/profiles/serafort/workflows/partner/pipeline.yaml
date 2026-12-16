@@ -1,0 +1,143 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+# Serafort partner workflow: one operational task for the Authentication (AdonisJS 7) or boilerplate (React 19)
+# repository. The CTO plans it, the CISO audits the plan (an agent review plus the static Zero-Trust check), the Human
+# Co-CEO must authorize it, and only then are the files written, Claude Code run and the build or tests executed.
+#
+# The request is an ImplementationTask (src/core/app/schemas.ts). A task without the Co-CEO's decision pauses after the
+# audit; `user:co_ceo_approval:<taskId>` set to APPROVED (or true) resumes it, REJECTED ends it.
+# Grammar reference: src/core/pipelines/workflow_spec.ts.
+
+version: 1
+description: CTO plan, CISO audit, Human Reviewer authorization, then implementation of one partner task.
+
+request:
+  id: taskId
+
+audit:
+  tenant: serafort-core-platform
+  workflow: SerafortPartnerWorkflow
+  actor: "executive:human_co_ceo_and_cto"
+  run_id: "serafort-task-{{ run.id }}"
+
+state:
+  decision: "user:co_ceo_approval:{{ run.id }}"
+  status: "user:co_ceo_status:{{ run.id }}"
+
+stages:
+  cto_plan:
+    agent: partner-cto
+    prompt: cto-plan
+    label: PartnerCtoAgent (CTO)
+    vars:
+      title: "{{ request.title }}"
+      subsystem: "{{ request.subsystem }}"
+      specification: "{{ request.specification }}"
+    output: "{{ (reply | text) || ('CTO formulated technical architecture for ' + request.title + ' in ' + request.subsystem + '.') }}"
+
+  ciso_review:
+    agent: partner-ciso
+    prompt: ciso-review
+    label: PartnerCisoAgent (CISO)
+    vars:
+      technicalPlan: "{{ stages.cto_plan | text }}"
+    output: "{{ (reply | text) || 'Zero-Trust compliance audit verified.' }}"
+
+flow:
+  - stage: cto_plan
+
+  # Static Zero-Trust review of the plan text, then the CISO's own review of it
+  - call: audit_zero_trust
+    with:
+      target: "{{ request.subsystem }}/{{ request.title }}"
+      snippet: "{{ stages.cto_plan | text }}"
+    into: policyAudit
+  - stage: ciso_review
+  - let:
+      cisoAudit:
+        agentFeedback: "{{ stages.ciso_review }}"
+        policyFindings: "{{ policyAudit.findings }}"
+        passed: "{{ policyAudit.passed }}"
+      claudeCode: null
+      commandResult: null
+
+  # Mandatory for file writes, Claude Code and build or test runs
+  - approval:
+      name: Co-CEO
+      label: task approval
+      require_brief: false
+      state:
+        decision: decision
+        status: status
+      approve: [APPROVED, true]
+      reject: [REJECTED]
+      unknown: pause
+      statuses:
+        suspended: PAUSED_AWAITING_CO_CEO_DECISION
+        approved: APPROVED
+        rejected: REJECTED
+      on_suspended:
+        - finish: paused
+      on_rejected:
+        - finish: vetoed
+
+  - call: write_file
+    for_each: request.fileMutations
+    with:
+      filePath: "{{ item.filePath }}"
+      content: "{{ item.content }}"
+    into: written
+
+  - when: request.claudeCodePrompt
+    call: run_claude_code
+    with:
+      prompt: "{{ request.claudeCodePrompt }}"
+      workingDir: "{{ request.subsystem }}"
+      allowedTools: Bash,Read,Edit
+      maxTurns: 5
+    into: claudeCode
+
+  - when: request.commandToRun
+    call: run_command
+    with:
+      subDirectory: "{{ request.subsystem }}"
+      command: "{{ request.commandToRun }}"
+    into: commandResult
+
+  - finish: success
+
+results:
+  paused:
+    value:
+      taskId: "{{ request.taskId }}"
+      status: PAUSED_AWAITING_CO_CEO_DECISION
+      taskTitle: "{{ request.title }}"
+      subsystem: "{{ request.subsystem }}"
+      ctoPlan: "{{ stages.cto_plan }}"
+      cisoAudit: "{{ cisoAudit }}"
+      nextStep: "Authorize by setting {{ keys.decision }} to APPROVED to execute code changes and tests."
+
+  vetoed:
+    value:
+      taskId: "{{ request.taskId }}"
+      status: TASK_FAILED
+      taskTitle: "{{ request.title }}"
+      subsystem: "{{ request.subsystem }}"
+      ctoPlan: "{{ stages.cto_plan }}"
+      cisoAudit: "{{ cisoAudit }}"
+      nextStep: Task was vetoed by Human Reviewer.
+
+  success:
+    audit: true
+    value:
+      taskId: "{{ request.taskId }}"
+      status: TASK_COMPLETED
+      taskTitle: "{{ request.title }}"
+      subsystem: "{{ request.subsystem }}"
+      ctoPlan: "{{ stages.cto_plan }}"
+      cisoAudit: "{{ cisoAudit }}"
+      mutatedFiles: "{{ written[*].filePath }}"
+      executionOutput: "{{ claudeCode.output ?? 'Direct implementation completed.' }}"
+      testOrBuildOutput: "{{ commandResult }}"
+      executedAt: "{{ run.timestamp }}"

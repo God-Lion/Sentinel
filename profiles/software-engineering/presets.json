@@ -1,0 +1,12 @@
+[
+  {
+    "title": "Build user authentication endpoint",
+    "description": "Implement JWT and passkey authentication endpoint with input validation and security tests.",
+    "isHighImpact": false
+  },
+  {
+    "title": "Refactor database connection pool",
+    "description": "Optimize database client connection pooling with graceful retry and health check monitoring.",
+    "isHighImpact": false
+  }
+]

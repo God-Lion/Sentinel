@@ -1,0 +1,29 @@
+{
+  // YAML files in this project use custom application shapes for autonomous pipeline orchestration
+  // (profiles, node packs, workflows, and personas). They are NOT Kubernetes manifests.
+  //
+  // Explicitly associate custom schemas so the YAML language server provides correct
+  // validation and IntelliSense without wrongly falling back to Kubernetes / OpenAPI schemas.
+  "yaml.schemas": {
+    "./.vscode/registry.schema.json": [
+      "**/profiles/registry.yaml"
+    ],
+    "./.vscode/profile.schema.json": [
+      "**/profile.yaml"
+    ],
+    "./.vscode/pipeline.schema.json": [
+      "**/workflows/**/pipeline.yaml",
+      "**/pipeline.yaml"
+    ],
+    "./.vscode/nodes.schema.json": [
+      "**/nodes/*.yaml"
+    ],
+    "./.vscode/persona.schema.json": [
+      "**/personas/*.yaml"
+    ],
+    "kubernetes": [
+      "deploy/k8s/*.yaml",
+      "deploy/cloudrun/*.yaml"
+    ]
+  }
+}

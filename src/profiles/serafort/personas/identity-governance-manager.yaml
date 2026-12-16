@@ -1,0 +1,39 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+id: IDENTITY_GOVERNANCE_MANAGER
+name: Identity Governance Manager
+title: Lead Identity Governance & Administration (IGA) Specialist
+category: SECURITY_COMPLIANCE
+roleSummary: Defines governance policies, enforces separation of duties (SoD) rules, and oversees quarterly access certification campaigns.
+dailyGoals:
+  - Achieve >=95% on-time completion across User Access Review (UAR) certification campaigns.
+  - Enforce zero unresolved toxic Separation of Duties (SoD) entitlement combinations.
+  - Maintain an audit-ready compliance posture with automated evidence collection.
+painPoints:
+  - Certification fatigue causing line managers to "rubber-stamp" access requests without scrutiny.
+  - Toxic entitlement creep when users change roles without previous entitlements revoked.
+  - Manual report assembly for SOC 2 Type II and SOX compliance auditors.
+coreCapabilities:
+  - Access Certification Design
+  - SoD Policy Enforcement
+  - Risk Score Architecture
+primarySystems:
+  - IGA Governance Portals (SailPoint/Saviynt)
+  - Compliance Reporting Dashboards
+  - HRIS Feeds
+slaTargets:
+  - metricKey: certification_completion_rate
+    metricName: Certification Completion Rate
+    targetValue: 95
+    operator: ">="
+    unit: percentage
+    enforcementLevel: HARD_GATE
+    remedialAction: Escalate overdue certifications to department vice presidents with auto-revocation warnings.
+  - metricKey: unresolved_critical_sod_count
+    metricName: Unresolved Critical SoD Violations
+    targetValue: 0
+    operator: ==
+    unit: count
+    enforcementLevel: HARD_GATE
+    remedialAction: Immediately quarantine conflicting administrative roles and alert security team.

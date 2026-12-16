@@ -1,0 +1,47 @@
+# ==============================================================================
+# Fly.io Application Configuration
+# https://fly.io/docs/reference/configuration/
+# ==============================================================================
+
+app = "agent-pipeline"
+primary_region = "iad"
+
+[build]
+dockerfile = "docker/Dockerfile"
+
+[env]
+NODE_ENV = "production"
+SERVER_PORT = "8787"
+PORT = "8787"
+PIPELINE_WORKSPACE_DB = "/app/db/workspaces"
+PIPELINE_BOARD_DB = "/app/db/board.db"
+PIPELINE_SCHEDULE_DB = "/app/db/schedules.db"
+PIPELINE_PREFS_DB = "/app/db/preferences.db"
+PIPELINE_LESSONS_DB = "/app/db/lessons.db"
+PIPELINE_LOG_DIR = "/app/logs"
+
+[http_service]
+internal_port = 8787
+force_https = true
+auto_stop_machines = "stop"
+auto_start_machines = true
+min_machines_running = 1
+processes = ["app"]
+
+[[http_service.checks]]
+interval = "15s"
+timeout = "5s"
+grace_period = "10s"
+method = "GET"
+path = "/api/health"
+protocol = "http"
+
+[[mounts]]
+source = "agent_pipeline_data"
+destination = "/app/db"
+initial_size = "10gb"
+
+[[vm]]
+cpu_kind = "shared"
+cpus = 2
+memory_mb = 2048
