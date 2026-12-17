@@ -25,7 +25,7 @@ copyFileSync(source, copy);
 useBoardService(new BoardService({ store: new BoardStore(copy), launcher: {} as any, artifactsOf: async () => [], log: () => undefined }));
 
 const base = (process.env.SECONDARY_SLM_BASE_URL || 'http://127.0.0.1:11434/v1').replace(/\/+$/, '');
-const model = process.env.SECONDARY_SLM_MODEL || 'llama_3.2_1b_intruct_tool_calling_v2';
+const model = process.env.SECONDARY_SLM_MODEL || 'qwen3:8b';
 const QUESTIONS = ['What are you working on today?', 'Which tasks failed last night?', 'How is the backlog looking?', 'What did we finish this week?', 'Is anything waiting for my approval?'];
 
 const turnFor = (text: string) =>

@@ -232,6 +232,18 @@ describe('Hybrid Model Routing & Circuit-Breaker', () => {
       expect(resolveProvider('SoftwareEngineerAgent')).toBe('gemini');
       expect(resolveProvider()).toBe('gemini');
     });
+
+    it('keeps TaskPlanner on local when LLM_PROVIDER=local and no frontier keys are set', () => {
+      delete process.env.GEMINI_API_KEY;
+      delete process.env.GOOGLE_API_KEY;
+      delete process.env.LLM_PROVIDER_TASK_PLANNER;
+      process.env.LLM_PROVIDER = 'local';
+
+      expect(resolveProvider('TaskPlanner')).toBe('local');
+
+      process.env.LLM_PROVIDER_TASK_PLANNER = 'gemini';
+      expect(resolveProvider('TaskPlanner')).toBe('gemini');
+    });
   });
 
   describe('Pre-Flight Heuristic Routing & Zero-Token Decision', () => {

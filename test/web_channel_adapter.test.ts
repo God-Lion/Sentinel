@@ -201,7 +201,7 @@ describe('WebChannelAdapter & ChannelGateway Integration', () => {
         if (u.includes('11434')) {
           // Secondary Ollama
           if (u.includes('/models')) {
-            return new Response(JSON.stringify({ data: [{ id: 'llama_3.2_1b_intruct_tool_calling_v2' }] }), {
+            return new Response(JSON.stringify({ data: [{ id: 'qwen3:8b' }] }), {
               status: 200,
               headers: { 'content-type': 'application/json' },
             });

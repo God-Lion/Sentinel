@@ -19,7 +19,7 @@ function servers() {
   const impl = async (url: any, init?: RequestInit) => {
     const u = String(url);
     if (u.includes('11434')) {
-      if (u.includes('/models')) return new Response(JSON.stringify({ data: [{ id: 'llama_3.2_1b_intruct_tool_calling_v2' }] }), { status: 200 });
+      if (u.includes('/models')) return new Response(JSON.stringify({ data: [{ id: 'qwen3:8b' }] }), { status: 200 });
       log.push('ollama');
       return json('small model');
     }

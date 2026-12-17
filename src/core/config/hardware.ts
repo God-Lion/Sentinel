@@ -5,6 +5,7 @@
  * (e.g. Intel Core i7-1185G7 with 4 physical cores / 8 logical CPUs + Intel Dynamic Tuning) and
  * integrated graphics (Intel Iris Xe with 128 MB dedicated VRAM + shared system memory, no CUDA).
  */
+import { existsSync } from 'node:fs';
 import os from 'node:os';
 
 export interface HardwareProfile {
@@ -13,6 +14,7 @@ export interface HardwareProfile {
   readonly physicalCores: number;
   readonly isMobileCpu: boolean;
   readonly isIntelCpu: boolean;
+  readonly hasNvidiaGpu: boolean;
   readonly totalMemoryMb: number;
   readonly hasAbundantMemory: boolean;
   /** Libuv worker pool size (`UV_THREADPOOL_SIZE`) for parallel async file, crypto, and compression I/O. */
@@ -38,6 +40,7 @@ export interface HardwareProfile {
 export interface HardwareProbeInput {
   cpus?: Array<{ model: string }>;
   totalMemBytes?: number;
+  hasNvidiaGpu?: boolean;
 }
 
 const MOBILE_CPU_PATTERN = /\b(?:\d{4,5}(?:G[147]|U|P|H|HS|HX)|Core\(TM\)\s+Ultra\s+\d+\s+\d+[HU])\b/i;
@@ -61,6 +64,8 @@ export function detectHardwareProfile(input: HardwareProbeInput = {}): HardwareP
   const isIntelCpu = /\bIntel\b/i.test(cpuModel);
   const isMobileCpu = MOBILE_CPU_PATTERN.test(cpuModel);
   const physicalCores = estimatePhysicalCores(logicalCpus, cpuModel);
+  const hasNvidiaGpu =
+    input.hasNvidiaGpu ?? (input.cpus === undefined && process.platform === 'linux' && existsSync('/dev/nvidia0'));
 
   const totalBytes = input.totalMemBytes ?? os.totalmem();
   const totalMemoryMb = Math.max(512, Math.round(totalBytes / (1024 * 1024)));
@@ -76,6 +81,7 @@ export function detectHardwareProfile(input: HardwareProbeInput = {}): HardwareP
     physicalCores,
     isMobileCpu,
     isIntelCpu,
+    hasNvidiaGpu,
     totalMemoryMb,
     hasAbundantMemory,
     uvThreadpoolSize: clamp(logicalCpus, 4, 16),
@@ -128,9 +134,9 @@ export function applyProcessHardwareDefaults(
   if (!env.MKL_NUM_THREADS?.trim()) env.MKL_NUM_THREADS = threads;
   if (!env.OPENBLAS_NUM_THREADS?.trim()) env.OPENBLAS_NUM_THREADS = threads;
 
-  // Prevent Python/ONNX subprocesses from probing non-existent NVIDIA CUDA drivers unless explicitly opted in
+  // Prevent Python/ONNX subprocesses from probing non-existent NVIDIA CUDA drivers unless explicitly opted in or an NVIDIA GPU is present
   const cudaOptIn = /^(1|true|yes|on)$/i.test(env.COLI_CUDA?.trim() ?? '');
-  if (env.CUDA_VISIBLE_DEVICES === undefined && !cudaOptIn) {
+  if (env.CUDA_VISIBLE_DEVICES === undefined && !cudaOptIn && !profile.hasNvidiaGpu) {
     env.CUDA_VISIBLE_DEVICES = '';
   }
 

@@ -65,7 +65,7 @@ const hashOf = (text: string): string => createHash('sha1').update(text).digest(
 export function lmStudioPrime(env: NodeJS.ProcessEnv = process.env): PrimeCall {
   return async (messages, signal) => {
     const baseUrl = (env.PRIMARY_SLM_BASE_URL || PRIMARY_SLM_BASE_URL).replace(/\/+$/, '');
-    const model = env.PRIMARY_SLM_MODEL || PRIMARY_SLM_MODEL || 'gemma-4-e2b-it-qat';
+    const model = env.PRIMARY_SLM_MODEL || PRIMARY_SLM_MODEL || 'gemma4:12b';
     const engine = engineForBaseUrl(baseUrl, env);
     const admission = await getSlmScheduler().acquire(engine, 'background', { signal, maxWaitMs: 500 });
     if (!admission.ok) {

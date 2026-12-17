@@ -52,7 +52,8 @@ try { process.loadEnvFile('.env'); } catch { console.warn('⚠ no .env found —
   if (!process.env.OMP_NUM_THREADS?.trim()) process.env.OMP_NUM_THREADS = inferenceThreads;
   if (!process.env.MKL_NUM_THREADS?.trim()) process.env.MKL_NUM_THREADS = inferenceThreads;
   if (!process.env.OPENBLAS_NUM_THREADS?.trim()) process.env.OPENBLAS_NUM_THREADS = inferenceThreads;
-  if (process.env.CUDA_VISIBLE_DEVICES === undefined && !/^(1|true|yes|on)$/i.test(process.env.COLI_CUDA?.trim() || '')) {
+  const hasNvidiaGpu = process.platform === 'linux' && existsSync('/dev/nvidia0');
+  if (process.env.CUDA_VISIBLE_DEVICES === undefined && !/^(1|true|yes|on)$/i.test(process.env.COLI_CUDA?.trim() || '') && !hasNvidiaGpu) {
     process.env.CUDA_VISIBLE_DEVICES = '';
   }
 
@@ -103,8 +104,15 @@ function getLmsCmd() {
 const isOllamaUrl = (url) => /:11434(\/|$)/i.test(url || '');
 const isColibriUrl = (url) => /:8000(\/|$)/i.test(url || '') || (e.CLASSIFY_SLM_PROVIDER || '').toLowerCase() === 'colibri';
 const isLmsUrl = (url) => !isColibriUrl(url) && (/:1234(\/|$)/i.test(url || '') || !/:(\d+)(\/|$)/i.test(url || ''));
+const pythonCmd =
+  process.platform === 'win32' && existsSync('C:\\Python314\\python.exe')
+    ? 'C:\\Python314\\python.exe'
+    : spawnSync('python3 --version', { shell: true, stdio: 'ignore' }).status === 0
+      ? 'python3'
+      : 'python';
 let ollamaProc;
 let colibriProc;
+let viteProc;
 process.env.OLLAMA_NUM_PARALLEL = process.env.OLLAMA_NUM_PARALLEL || e.OLLAMA_NUM_PARALLEL || '2';
 
 async function ensureLocalColibri() {
@@ -129,13 +137,12 @@ async function ensureLocalColibri() {
 
   if (!isUp && hasServerPy) {
     console.log(`\n▶ Colibri server is not running. Starting via \`python c/openai_server.py\` (model=${modelId}, kv-slots=${kvSlots})...`);
-    const pythonExe = process.platform === 'win32' && existsSync('C:\\Python314\\python.exe') ? 'C:\\Python314\\python.exe' : 'python';
     const colibriEnv = { ...process.env };
     // Default to CPU inference ('0') when unset so 30B+ models run in system RAM rather than overflowing integrated GPU shared VRAM
     if (e.COLI_VULKAN !== undefined && e.COLI_VULKAN !== '') colibriEnv.COLI_VULKAN = e.COLI_VULKAN;
     else if (!colibriEnv.COLI_VULKAN) colibriEnv.COLI_VULKAN = '0';
 
-    colibriProc = spawn(pythonExe, [
+    colibriProc = spawn(pythonCmd, [
       serverPy,
       '--model', modelPath,
       '--model-id', modelId,
@@ -213,7 +220,7 @@ async function ensureLocalOllama() {
       neededOllama.add(secModel);
     }
     if ((provider === 'local' || provider === 'ollama') && (isOllamaUrl(e.LOCAL_LLM_BASE_URL) || provider === 'ollama')) {
-      neededOllama.add(e.LOCAL_LLM_MODEL || 'llama3.2-1b-tool');
+      neededOllama.add(e.LOCAL_LLM_MODEL || e.PRIMARY_SLM_MODEL || 'gemma4:12b');
     }
     const primModel = e.PRIMARY_SLM_MODEL || e.WORKER_SLM_MODEL;
     const primBase = e.PRIMARY_SLM_BASE_URL || e.WORKER_SLM_BASE_URL;
@@ -228,9 +235,9 @@ async function ensureLocalOllama() {
         return m === norm || m === `${norm}:latest` || mBase === norm || norm.startsWith(mBase) || mBase.startsWith(norm);
       });
       if (found) {
-        ok(`Secondary SLM (Ollama) model "${model}" ready at ${ollamaBase} (parallel slots: ${process.env.OLLAMA_NUM_PARALLEL || '2'})`);
+        ok(`Ollama model "${model}" ready at ${ollamaBase} (parallel slots: ${process.env.OLLAMA_NUM_PARALLEL || '2'})`);
       } else {
-        warn(`Ollama model "${model}" not found in \`ollama list\` (registered: ${availableModels.join(', ') || 'none'}). Run \`ollama create ${model} -f <Modelfile>\``);
+        warn(`Ollama model "${model}" not found in \`ollama list\` (registered: ${availableModels.join(', ') || 'none'}). Run \`ollama pull ${model}\` (or \`ollama create ${model} -f <Modelfile>\`)`);
       }
     }
   }
@@ -251,7 +258,7 @@ async function ensureLocalLms() {
     isUp = res.ok;
   } catch { }
 
-  const primaryModel = (e.PRIMARY_SLM_MODEL || e.LOCAL_LLM_MODEL || 'gemma-4-e2b-it-qat').trim();
+  const primaryModel = (e.PRIMARY_SLM_MODEL || e.LOCAL_LLM_MODEL || 'gemma4:12b').trim();
 
   // If pointing to Colibri or another OpenAI-compatible server on a non-default LMS port, just verify connection
   if (!isLmsUrl(localBase)) {
@@ -345,7 +352,7 @@ if (isColibriUrl(primBase) || (provider === 'local' && isColibriUrl(e.LOCAL_LLM_
 } else if (provider === 'local' || (primModel && !/^(off|false|0|none)$/i.test(primModel) && !isOllamaUrl(primBase))) {
   localBootTasks.push(ensureLocalLms());
 }
-if (provider === 'ollama' || (secModel && !/^(off|false|0|none)$/i.test(secModel)) || isOllamaUrl(primBase) || isOllamaUrl(secBase)) {
+if (provider === 'ollama' || (secModel && !/^(off|false|0|none)$/i.test(secModel)) || isOllamaUrl(primBase) || isOllamaUrl(secBase) || isOllamaUrl(e.LOCAL_LLM_BASE_URL)) {
   localBootTasks.push(ensureLocalOllama());
 }
 if (localBootTasks.length > 0) {
@@ -356,7 +363,7 @@ if (localBootTasks.length > 0) {
 const pingTasks = [];
 
 if (provider === 'local' || provider === 'ollama') {
-  const localBase = e.LOCAL_LLM_BASE_URL || (provider === 'ollama' ? 'http://localhost:11434/v1' : 'http://localhost:1234/v1');
+  const localBase = e.LOCAL_LLM_BASE_URL || e.PRIMARY_SLM_BASE_URL || e.WORKER_SLM_BASE_URL || (provider === 'ollama' ? 'http://localhost:11434/v1' : 'http://localhost:1234/v1');
   const isOllama = isOllamaUrl(localBase) || provider === 'ollama';
   const isColibri = isColibriUrl(localBase);
   const label = isColibri ? 'Primary Local (Colibri)' : isOllama ? 'Primary Local (Ollama)' : 'Primary Local (LM Studio)';
@@ -390,7 +397,7 @@ if (!hasFlag('--skip-checks')) {
 }
 
 // ---- graphify MCP ----
-const gfy = spawnSync('python -c "import mcp, graphify"', { shell: true, stdio: 'ignore' });
+const gfy = spawnSync(`${pythonCmd} -c "import mcp, graphify"`, { shell: true, stdio: 'ignore' });
 gfy.status === 0 ? ok('graphify MCP dependencies installed') : warn('graphify MCP needs: pip install "graphifyy[mcp]"');
 
 // ---- NeMo Parakeet model (voice STT, src/core/voice/sherpa.ts + local_stt_ws.ts): warn once if missing ----
@@ -400,7 +407,7 @@ function voiceEnabled() {
 if (voiceEnabled() && ['sherpa-nemo', 'auto', 'ws'].includes((e.PIPELINE_VOICE_STT || 'auto').trim().toLowerCase())) {
   const dir = e.PIPELINE_VOICE_STT_MODEL_DIR?.trim();
   if (dir && existsSync(dir) && existsSync(`${dir}/tokens.txt`)) ok('NeMo Parakeet model found for voice STT');
-  else warn('No NeMo Parakeet model folder set (PIPELINE_VOICE_STT_MODEL_DIR) - there is no auto-download: fetch one by hand, e.g. huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8, and point PIPELINE_VOICE_STT_MODEL_DIR at it (voice STT falls back to Windows speech until then)');
+  else warn(`No NeMo Parakeet model folder set (PIPELINE_VOICE_STT_MODEL_DIR) - there is no auto-download: fetch one by hand, e.g. huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8, and point PIPELINE_VOICE_STT_MODEL_DIR at it${process.platform === 'win32' ? ' (voice STT falls back to Windows speech until then)' : ''}`);
 }
 
 // ---- 6. API server (runs the real pipeline with the live LLM; the UI talks to it via /api) ----
@@ -478,9 +485,18 @@ const stopColibri = () => {
   } catch { }
 };
 
+const stopVite = () => {
+  if (!viteProc?.pid) return;
+  try {
+    if (process.platform === 'win32') spawnSync(`taskkill /pid ${viteProc.pid} /T /F`, { shell: true, stdio: 'ignore' });
+    else viteProc.kill();
+  } catch { }
+};
+
 const cleanupAndExit = () => {
   if (shuttingDown) return;
   shuttingDown = true;
+  stopVite();
   stopApi();
   stopLms();
   stopOllama();
@@ -491,6 +507,7 @@ const cleanupAndExit = () => {
 process.on('SIGINT', cleanupAndExit);
 process.on('SIGTERM', cleanupAndExit);
 process.on('exit', () => {
+  stopVite();
   stopApi();
   stopLms();
   stopOllama();
@@ -573,5 +590,9 @@ else {
 }
 
 // ---- 7. UI ----
-console.log('\n▶ UI dev server → http://localhost:5173  (Ctrl+C to stop)');
-spawn('pnpm exec vite', { stdio: 'inherit', shell: true }).on('exit', (c) => process.exit(c ?? 0));
+const uiPort = e.PIPELINE_UI_PORT?.trim() || '5173';
+console.log(`\n▶ UI dev server → http://localhost:${uiPort}  (Ctrl+C to stop)`);
+viteProc = spawn('pnpm exec vite', { stdio: 'inherit', shell: true });
+viteProc.on('exit', (c) => {
+  if (!shuttingDown) process.exit(c ?? 0);
+});

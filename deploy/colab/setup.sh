@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ==============================================================================
+# Google Colab Setup for agent_pipline
+# Installs Node.js 22, pnpm, Ollama, cloudflared, optional sherpa-onnx voice
+# models, pulls GPU-sized SLMs, and writes a ready-to-run .env.
+# ==============================================================================
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+cd "${REPO_ROOT}"
+
+INSTALL_VOICE_MODELS="${INSTALL_VOICE_MODELS:-1}"
+OVERWRITE_ENV="${OVERWRITE_ENV:-0}"
+GEMINI_API_KEY="${GEMINI_API_KEY:-}"
+
+echo "▶ Repo root: ${REPO_ROOT}"
+
+# 1. System packages
+if command -v apt-get >/dev/null 2>&1; then
+  SUDO=""
+  if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1; then
+    SUDO="sudo"
+  fi
+  ${SUDO} apt-get update -qq
+  ${SUDO} apt-get install -y -qq zstd build-essential cmake git curl unzip >/dev/null
+fi
+
+# 2. Node.js 22 & pnpm 10.32.1
+NEED_NODE=1
+if command -v node >/dev/null 2>&1; then
+  NODE_MAJOR="$(node -v | sed -E 's/^v([0-9]+).*/\1/')"
+  if [ "${NODE_MAJOR:-0}" -ge 22 ]; then
+    NEED_NODE=0
+  fi
+fi
+if [ "${NEED_NODE}" -eq 1 ]; then
+  echo "▶ Installing Node.js 22..."
+  curl -fsSL https://deb.nodesource.com/setup_22.x | ${SUDO:-} bash -
+  ${SUDO:-} apt-get install -y -qq nodejs >/dev/null
+fi
+
+if ! command -v pnpm >/dev/null 2>&1 || [ "$(pnpm -v)" != "10.32.1" ]; then
+  echo "▶ Installing pnpm@10.32.1..."
+  npm install -g pnpm@10.32.1
+fi
+
+# 3. Ollama
+if ! command -v ollama >/dev/null 2>&1; then
+  echo "▶ Installing Ollama..."
+  curl -fsSL https://ollama.com/install.sh | sh
+fi
+
+# 4. Cloudflare Tunnel (cloudflared)
+if ! command -v cloudflared >/dev/null 2>&1; then
+  echo "▶ Installing cloudflared..."
+  TMP_DEB="/tmp/cloudflared-linux-amd64.deb"
+  curl -fsSL -o "${TMP_DEB}" https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
+  ${SUDO:-} dpkg -i "${TMP_DEB}"
+  rm -f "${TMP_DEB}"
+fi
+
+# 5. Node dependencies
+echo "▶ Installing workspace dependencies with pnpm..."
+pnpm install
+
+# 6. Optional voice models (NeMo Parakeet STT + Piper TTS)
+STT_DIR="${REPO_ROOT}/models/stt"
+TTS_DIR="${REPO_ROOT}/models/tts"
+if [ "${INSTALL_VOICE_MODELS}" = "1" ]; then
+  mkdir -p "${STT_DIR}" "${TTS_DIR}"
+  if [ ! -f "${STT_DIR}/tokens.txt" ]; then
+    echo "▶ Downloading NeMo Parakeet STT model..."
+    curl -fsSL -o /tmp/parakeet.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2
+    tar -xjf /tmp/parakeet.tar.bz2 -C "${STT_DIR}" --strip-components=1
+    rm -f /tmp/parakeet.tar.bz2
+  fi
+  if [ ! -f "${TTS_DIR}/tokens.txt" ]; then
+    echo "▶ Downloading Piper TTS voice..."
+    curl -fsSL -o /tmp/piper.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-amy-medium.tar.bz2
+    tar -xjf /tmp/piper.tar.bz2 -C "${TTS_DIR}" --strip-components=1
+    rm -f /tmp/piper.tar.bz2
+  fi
+fi
+
+# 7. Start Ollama server if not already listening on :11434
+if ! curl -fsS --max-time 2 http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
+  echo "▶ Starting Ollama server..."
+  OLLAMA_LOG="/content/ollama.log"
+  [ -d /content ] || OLLAMA_LOG="${REPO_ROOT}/logs/ollama.log"
+  mkdir -p "$(dirname "${OLLAMA_LOG}")"
+  CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}" \
+  OLLAMA_NUM_PARALLEL="${OLLAMA_NUM_PARALLEL:-2}" \
+  OLLAMA_KEEP_ALIVE="${OLLAMA_KEEP_ALIVE:--1}" \
+  OLLAMA_FLASH_ATTENTION="${OLLAMA_FLASH_ATTENTION:-1}" \
+  nohup ollama serve > "${OLLAMA_LOG}" 2>&1 &
+  for _ in $(seq 1 20); do
+    if curl -fsS --max-time 2 http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
+      break
+    fi
+    sleep 1
+  done
+fi
+
+# 8. Select SLMs (default: gemma4:12b + qwen3:8b) and pull them
+VRAM_MB=0
+if command -v nvidia-smi >/dev/null 2>&1; then
+  VRAM_MB="$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -n 1 | tr -dc '0-9' || echo 0)"
+fi
+VRAM_MB="${VRAM_MB:-0}"
+
+PRIMARY_SLM_MODEL="${PRIMARY_SLM_MODEL:-gemma4:12b}"
+SECONDARY_SLM_MODEL="${SECONDARY_SLM_MODEL:-qwen3:8b}"
+
+echo "▶ GPU VRAM detected: ${VRAM_MB} MiB -> Primary SLM: ${PRIMARY_SLM_MODEL}, Secondary SLM: ${SECONDARY_SLM_MODEL}"
+ollama pull "${SECONDARY_SLM_MODEL}"
+ollama pull "${PRIMARY_SLM_MODEL}"
+
+# 9. Write .env
+if [ -f "${REPO_ROOT}/.env" ] && [ "${OVERWRITE_ENV}" != "1" ]; then
+  echo "▶ .env already exists (set OVERWRITE_ENV=1 to regenerate)."
+else
+  if [ -n "${GEMINI_API_KEY}" ]; then
+    LLM_PROVIDER_VAL="gemini"
+  else
+    LLM_PROVIDER_VAL="local"
+  fi
+
+  cat <<EOF > "${REPO_ROOT}/.env"
+# --- Provider ---
+LLM_PROVIDER=${LLM_PROVIDER_VAL}
+GEMINI_API_KEY=${GEMINI_API_KEY}
+LOCAL_LLM_BASE_URL=http://127.0.0.1:11434/v1
+LOCAL_LLM_MODEL=${PRIMARY_SLM_MODEL}
+
+# --- GPU ---
+CUDA_VISIBLE_DEVICES=0
+
+# --- Primary Local SLM ---
+PRIMARY_SLM_MODEL=${PRIMARY_SLM_MODEL}
+PRIMARY_SLM_BASE_URL=http://127.0.0.1:11434/v1
+PRIMARY_SLM_TIMEOUT_MS=25000
+SLM_PRIMARY_SLOTS=2
+
+# --- Secondary Local SLM ---
+SECONDARY_SLM_MODEL=${SECONDARY_SLM_MODEL}
+SECONDARY_SLM_BASE_URL=http://127.0.0.1:11434/v1
+SECONDARY_SLM_TIMEOUT_MS=8000
+SLM_SECONDARY_SLOTS=2
+OLLAMA_NUM_PARALLEL=2
+
+# --- Voice STT (NeMo Parakeet) & TTS (Piper) ---
+PIPELINE_VOICE=${INSTALL_VOICE_MODELS}
+PIPELINE_VOICE_STT=sherpa-nemo
+PIPELINE_VOICE_STT_MODEL_DIR=${STT_DIR}
+PIPELINE_VOICE_TTS=sherpa-piper
+PIPELINE_VOICE_TTS_MODEL_DIR=${TTS_DIR}
+PIPELINE_VOICE_ONNX_PROVIDER=cpu
+PIPELINE_VOICE_ONNX_THREADS=4
+
+# --- Colab / Remote Web Access ---
+PIPELINE_UI_HOST=0.0.0.0
+PIPELINE_UI_PORT=5173
+PIPELINE_ALLOWED_HOSTS=*
+PIPELINE_API_AUTH=off
+EOF
+  echo "✔ Wrote ${REPO_ROOT}/.env (LLM_PROVIDER=${LLM_PROVIDER_VAL})"
+fi
+
+echo "✔ Colab setup complete. Run: python3 deploy/colab/start.py --tunnel"

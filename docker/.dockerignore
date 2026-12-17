@@ -9,7 +9,7 @@ logs/
 db/*.db
 db/*.db-*
 db/workspaces/
-workspace/
+/workspace/
 
 # Environment files
 .env

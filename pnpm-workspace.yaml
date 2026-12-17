@@ -1,5 +1,5 @@
 allowBuilds:
   onnxruntime-node: false
   sharp: false
-  better-sqlite3: true
+  better-sqlite3: false
   esbuild: true

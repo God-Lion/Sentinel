@@ -71,6 +71,17 @@ describe('Hardware profile optimization (i7-1185G7 / 32 GB RAM / Iris Xe / NVMe)
     expect(customEnv.OMP_NUM_THREADS).toBe('4');
     expect(customEnv.NODE_OPTIONS).toBe('--max-old-space-size=4096 --enable-source-maps --max-semi-space-size=64');
     expect(buildNodeOptions('--expose-gc', profile)).toBe('--expose-gc --max-old-space-size=8192 --max-semi-space-size=64');
+
+    // NVIDIA GPU hosts and COLI_CUDA=1 keep CUDA_VISIBLE_DEVICES untouched
+    const gpuProfile = detectHardwareProfile({ cpus: I7_1185G7_CPUS, totalMemBytes: RAM_32GB_BYTES, hasNvidiaGpu: true });
+    expect(gpuProfile.hasNvidiaGpu).toBe(true);
+    const gpuEnv: NodeJS.ProcessEnv = {};
+    applyProcessHardwareDefaults(gpuEnv, gpuProfile);
+    expect(gpuEnv.CUDA_VISIBLE_DEVICES).toBeUndefined();
+
+    const coliEnv: NodeJS.ProcessEnv = { COLI_CUDA: '1' };
+    applyProcessHardwareDefaults(coliEnv, profile);
+    expect(coliEnv.CUDA_VISIBLE_DEVICES).toBeUndefined();
   });
 
   it('supports DirectML and OpenVINO for ONNX speech while rejecting unavailable CUDA providers', () => {

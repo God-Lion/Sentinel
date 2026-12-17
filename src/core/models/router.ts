@@ -83,7 +83,10 @@ export function resolveProvider(role?: string): Provider {
   const override = scopeOverride || envOverride;
 
   const isPlanner = role && /planner/i.test(role);
-  const plannerDefault = isPlanner ? (env('LLM_PROVIDER_TASK_PLANNER')?.toLowerCase() as Provider || 'gemini') : undefined;
+  const plannerDefault = isPlanner
+    ? ((env('LLM_PROVIDER_TASK_PLANNER')?.toLowerCase() as Provider | undefined) ||
+        (areFrontierModelsEnabled() ? 'gemini' : undefined))
+    : undefined;
 
   const base = override || roleEnv || plannerDefault || env('LLM_PROVIDER') || 'gemini';
   const resolved = parseProvider(roleEnv || base);
@@ -94,11 +97,17 @@ export function resolveProvider(role?: string): Provider {
   return resolved;
 }
 
+const localModelOf = (): string =>
+  env('LOCAL_LLM_MODEL') ?? env('PRIMARY_SLM_MODEL') ?? env('WORKER_SLM_MODEL') ?? LOCAL_LLM_MODEL;
+
+const localBaseUrlOf = (): string =>
+  env('LOCAL_LLM_BASE_URL') ?? env('PRIMARY_SLM_BASE_URL') ?? env('WORKER_SLM_BASE_URL') ?? LOCAL_LLM_BASE_URL;
+
 export function modelNameOf(provider: Provider): string {
   switch (provider) {
     case 'deepseek': return DEEPSEEK_MODEL;
     case 'anthropic': return ANTHROPIC_LLM_MODEL;
-    case 'local': return LOCAL_LLM_MODEL;
+    case 'local': return localModelOf();
     case 'groq': return GROQ_MODEL;
     case 'openrouter': return OPENROUTER_MODEL;
     case 'huggingface': return HUGGINGFACE_MODEL;
@@ -109,7 +118,7 @@ export function modelNameOf(provider: Provider): string {
   }
 }
 
-const localLlm = () => new DeepSeekLlm({ provider: 'local', model: LOCAL_LLM_MODEL, baseUrl: LOCAL_LLM_BASE_URL });
+const localLlm = () => new DeepSeekLlm({ provider: 'local', model: localModelOf(), baseUrl: localBaseUrlOf() });
 const deepseekLlm = () => new DeepSeekLlm({ model: DEEPSEEK_MODEL, apiKey: env('DEEPSEEK_API_KEY'), baseUrl: env('DEEPSEEK_BASE_URL') });
 const anthropicLlm = () => new AnthropicLlm({ model: ANTHROPIC_LLM_MODEL, apiKey: env('ANTHROPIC_API_KEY'), baseUrl: env('ANTHROPIC_BASE_URL') });
 const groqLlm = () => new DeepSeekLlm({ provider: 'groq', model: GROQ_MODEL, apiKey: env('GROQ_API_KEY'), baseUrl: GROQ_BASE_URL });

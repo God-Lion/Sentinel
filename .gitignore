@@ -8,7 +8,7 @@ db/
 *.db-wal
 *.db-shm
 .env.mnemory
-workspace/
+/workspace/
 archive/
 screenshots/
 # The personal assistant's connected services (credentials and what it may call): copy assistant.mcp.example.json

@@ -1,11 +1,21 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { createLogger, defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import { viteAllowedHostsFromEnv } from './src/core/server/local_origin.js';
+
+try {
+  if (typeof process.loadEnvFile === 'function') process.loadEnvFile('.env');
+} catch {
+  // no .env file: rely on the real environment
+}
 
 // The dev server listens on this machine only. It used to listen on every network interface (`host: true`), and its /api proxy
 // rewrites the Host header, which defeated the backend's loopback check: anyone on the network could start agent runs through it.
 // PIPELINE_UI_HOST=0.0.0.0 exposes it on purpose; the API token is then NOT added to proxied requests (a person must send their own).
 const uiHost = process.env.PIPELINE_UI_HOST?.trim() || '127.0.0.1';
+const parsedUiPort = Number(process.env.PIPELINE_UI_PORT?.trim());
+const uiPort = Number.isInteger(parsedUiPort) && parsedUiPort > 0 && parsedUiPort <= 65535 ? parsedUiPort : 5173;
+const allowedHosts = viteAllowedHostsFromEnv();
 const isLoopback = /^(127\.0\.0\.1|localhost|\[?::1\]?)$/.test(uiHost);
 
 /** The API's shared token (see src/core/server/api_auth.ts), read per request so it is picked up when the API starts after the UI. */
@@ -41,8 +51,9 @@ export default defineConfig({
     global: 'globalThis',
   },
   server: {
-    port: 5173,
+    port: uiPort,
     host: uiHost,
+    ...(allowedHosts !== undefined && { allowedHosts }),
     watch: {
       // Ephemeral worktrees, sqlite databases, logs, and native binaries aren't source files;
       // watching them risks uncaught EBUSY crashes or redundant browser reloads during agent runs.

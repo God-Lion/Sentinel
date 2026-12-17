@@ -1,6 +1,7 @@
 /**
  * Centralized model configuration, environment reading, and 4-tier mapping.
  */
+import '../config/load_env.js';
 import type { FourTierCategory, ModelTier, Provider } from './types.js';
 
 const env = (k: string): string | undefined =>
@@ -43,19 +44,22 @@ export function cloudflareBaseUrl(): string | undefined {
 }
 
 // ---- Local SLMs (Dual On-Machine Models) ----
-export const LOCAL_LLM_MODEL = env('LOCAL_LLM_MODEL') ?? 'gemma-4-e2b-it-qat';
+export const LOCAL_LLM_MODEL =
+  env('LOCAL_LLM_MODEL') ?? env('PRIMARY_SLM_MODEL') ?? env('WORKER_SLM_MODEL') ?? 'gemma4:12b';
 export const LOCAL_LLM_BASE_URL =
   env('LOCAL_LLM_BASE_URL') ??
+  env('PRIMARY_SLM_BASE_URL') ??
+  env('WORKER_SLM_BASE_URL') ??
   (env('LLM_PROVIDER')?.toLowerCase() === 'ollama' ? 'http://localhost:11434/v1' : 'http://localhost:1234/v1');
 
-// Primary Local SLM (default: LM Studio running Gemma 4 E2B)
-export const PRIMARY_SLM_MODEL = env('PRIMARY_SLM_MODEL') ?? env('WORKER_SLM_MODEL') ?? 'gemma-4-e2b-it-qat';
+// Primary Local SLM (default: Gemma 4 12B)
+export const PRIMARY_SLM_MODEL = env('PRIMARY_SLM_MODEL') ?? env('WORKER_SLM_MODEL') ?? 'gemma4:12b';
 export const PRIMARY_SLM_BASE_URL = env('PRIMARY_SLM_BASE_URL') ?? env('WORKER_SLM_BASE_URL') ?? 'http://localhost:1234/v1';
 export const WORKER_SLM_MODEL = PRIMARY_SLM_MODEL;
 export const WORKER_SLM_BASE_URL = PRIMARY_SLM_BASE_URL;
 
-// Secondary Local SLM (default: Ollama running Llama 3.2 1B Tool Calling)
-export const SECONDARY_SLM_MODEL = env('SECONDARY_SLM_MODEL') ?? env('BACKUP_SLM_MODEL') ?? 'llama_3.2_1b_intruct_tool_calling_v2';
+// Secondary Local SLM (default: Ollama running Qwen 3 8B)
+export const SECONDARY_SLM_MODEL = env('SECONDARY_SLM_MODEL') ?? env('BACKUP_SLM_MODEL') ?? 'qwen3:8b';
 export const SECONDARY_SLM_BASE_URL = env('SECONDARY_SLM_BASE_URL') ?? env('BACKUP_SLM_BASE_URL') ?? 'http://localhost:11434/v1';
 export const BACKUP_SLM_MODEL = SECONDARY_SLM_MODEL;
 export const BACKUP_SLM_BASE_URL = SECONDARY_SLM_BASE_URL;

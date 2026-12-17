@@ -87,6 +87,39 @@ export function isHostAllowed(host: string | undefined, env: NodeJS.ProcessEnv =
   return !!allowed && matchesHostList(host, allowed);
 }
 
+/**
+ * Translates `PIPELINE_ALLOWED_HOSTS` into Vite's `server.allowedHosts` option (`true` or `string[]`).
+ * Returns `undefined` when unset so Vite keeps its default localhost-only restriction.
+ */
+export function viteAllowedHostsFromEnv(env: NodeJS.ProcessEnv = process.env): true | string[] | undefined {
+  const raw = env.PIPELINE_ALLOWED_HOSTS?.trim();
+  if (!raw) return undefined;
+
+  const entries = raw.split(',').map((h) => h.trim()).filter(Boolean);
+  if (entries.length === 0) return undefined;
+  if (entries.some((h) => h === '*' || /^true$/i.test(h))) return true;
+
+  const mapped: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    let host: string;
+    if (entry.startsWith('*.')) {
+      const base = extractHostname(entry.slice(2));
+      host = base ? `.${base}` : '';
+    } else if (entry.startsWith('.')) {
+      const base = extractHostname(entry.slice(1));
+      host = base ? `.${base}` : '';
+    } else {
+      host = extractHostname(entry);
+    }
+    if (host && !seen.has(host)) {
+      seen.add(host);
+      mapped.push(host);
+    }
+  }
+  return mapped.length > 0 ? mapped : undefined;
+}
+
 /** Configured origin allowlist: PIPELINE_ALLOWED_ORIGINS when set, else PIPELINE_ALLOWED_HOSTS */
 export function isOriginAllowed(origin: string | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
   if (!origin) return true;

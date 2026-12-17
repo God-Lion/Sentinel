@@ -1,0 +1,45 @@
+# Running `agent_pipline` in Google Colab
+
+This folder provides a reproducible setup and launcher for running `agent_pipline` on a Colab GPU runtime (T4, L4, or A100).
+
+## Cell 1 — Clone & Setup
+
+```bash
+%%bash
+git clone https://github.com/God-Lion/agent_pipline.git /content/agent_pipline
+cd /content/agent_pipline
+# Optional: pass GEMINI_API_KEY="your-key" to use Gemini as the frontier brain;
+# leave unset to run 100% locally via Ollama.
+bash deploy/colab/setup.sh
+```
+
+`setup.sh` installs Node.js 22, `pnpm@10.32.1`, Ollama, `cloudflared`, workspace dependencies, optional Sherpa-ONNX STT/TTS voice models (`INSTALL_VOICE_MODELS=0` to skip), pulls `gemma4:12b` (primary/local SLM) and `qwen3:8b` (secondary SLM) by default, and generates `.env` with `PIPELINE_UI_HOST=0.0.0.0` and `PIPELINE_ALLOWED_HOSTS=*`.
+
+## Cell 2 — Launch UI
+
+### Option A: Public Browser Link via Cloudflare Tunnel (recommended)
+
+```python
+!python3 /content/agent_pipline/deploy/colab/start.py --tunnel
+```
+
+Wait for `🎉 LIVE BROWSER LINK: https://....trycloudflare.com` and open it in Chrome while keeping the cell running.
+
+### Option B: Inline Colab Iframe
+
+```python
+!python3 /content/agent_pipline/deploy/colab/start.py --iframe
+```
+
+## Cell 3 — Switching Models, Optional Colibri CUDA, & Logs
+
+- **Inspect logs & GPU state:**
+  ```bash
+  %%bash
+  tail -n 30 /content/pipeline.log
+  curl -s -H "x-pipeline-client: ui" http://127.0.0.1:8787/api/health
+  ollama ps
+  nvidia-smi
+  ```
+- **Switch Ollama models:** pull the new models (`ollama pull <model>`), update `PRIMARY_SLM_MODEL` / `SECONDARY_SLM_MODEL` / `LOCAL_LLM_MODEL` in `/content/agent_pipline/.env`, and re-run Cell 2 (`start.py` automatically stops old `vite`, server, and `cloudflared` processes).
+- **Optional Colibri CUDA backend:** clone `https://github.com/JustVugg/colibri.git`, build with `make qwen36 CUDA=1 CUDA_ARCH=native`, start `openai_server.py` on `:8000`, and point `PRIMARY_SLM_BASE_URL=http://127.0.0.1:8000/v1` and `COLI_CUDA=1` in `.env`.

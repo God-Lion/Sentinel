@@ -44,7 +44,7 @@ describe('Brain Optimization Phase Verification Tests', () => {
         if (urlStr.includes('11434')) {
           if (urlStr.endsWith('/models')) {
             return new Response(
-              JSON.stringify({ data: [{ id: 'llama_3.2_1b_intruct_tool_calling_v2' }] }),
+              JSON.stringify({ data: [{ id: 'qwen3:8b' }] }),
               { status: 200, headers: { 'content-type': 'application/json' } }
             );
           }
