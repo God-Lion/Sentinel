@@ -30,7 +30,7 @@ import { answerFromSnapshot, detectTopics, snapshotBudget } from './system_snaps
 import { recordChatStage, recordChatTier, recordChatOutcome, recordTierDecision, onMetricsReset } from './chat_metrics.js';
 import { formatTaskSummary } from './task_format.js';
 import { escalateToFrontier, isEscalationDirective } from './escalation.js';
-import { dispatchPrompt } from './slm_dispatcher.js';
+import { dispatchPrompt, voiceUsesPrimary } from './slm_dispatcher.js';
 import {
   buildBaseSnapshot,
   buildFocus,
@@ -43,7 +43,9 @@ import {
   promptFingerprint,
   snapshotHeader,
   turnMessage,
+  selectReasoningEffort,
   CHAT_DIRECTIVE,
+  CHAT_THINKING_DIRECTIVE,
   CHAT_RULES_CORE,
   VOICE_NOTE,
   debugPromptsEnabled,
@@ -146,7 +148,7 @@ export function modelPrompts(
   return {
     primaryMessages: [
       { role: 'system', content: primarySystem({ persona, base }) },
-      ...(ctx.voice ? historyMessages(ctx.history, 3, 240) : historyMessages(ctx.history, 8, 500)),
+      ...(ctx.voice ? historyMessages(ctx.history, 6, 400) : historyMessages(ctx.history, 12, 900)),
       {
         role: 'user',
         content: turnMessage({
@@ -320,15 +322,28 @@ export async function replyFromModel(
     // to bound a genuinely stuck primary — a stall there falls through to the fast secondary.
     const typedFirstTokenMs = !isVoice && onToken ? Math.max(0, Number(process.env.PIPELINE_CHAT_FIRST_TOKEN_MS) || 0) : 0;
     const firstTokenMs = isVoice ? voiceFirstTokenTimeoutMs() : typedFirstTokenMs;
+    const usePrimaryForVoice = isVoice && voiceUsesPrimary();
+    const preferSecondary = isVoice && !usePrimaryForVoice;
+    const reasoningEffort = selectReasoningEffort(ctx.text, { voice: isVoice });
+    const thinking = reasoningEffort !== 'none';
+    const rawTemp = Number(process.env.PIPELINE_CHAT_TEMPERATURE);
+    const temperature = Number.isFinite(rawTemp) ? Math.min(1.5, Math.max(0, rawTemp)) : 0.55;
+    const baseChatMaxTokens = Math.max(100, Number(process.env.PIPELINE_CHAT_MAX_TOKENS) || 1200);
+    const voicePrimaryMaxTokens = Math.max(110, Number(process.env.PIPELINE_VOICE_MAX_TOKENS) || 260);
+    const maxTokens = isVoice
+      ? (usePrimaryForVoice ? voicePrimaryMaxTokens : 110)
+      : (thinking ? Math.max(baseChatMaxTokens, 2048) : baseChatMaxTokens);
+
     const result = await dispatchPrompt(primaryMessages, {
       ...(onToken && { onToken }),
-      directResponse: true,
-      directive: CHAT_DIRECTIVE,
+      directResponse: !thinking,
+      directive: thinking ? CHAT_THINKING_DIRECTIVE : CHAT_DIRECTIVE,
+      reasoningEffort,
       voice: isVoice,
-      preferSecondary: isVoice && (process.env.VOICE_SLM_PROVIDER ?? 'ollama') === 'ollama',
+      preferSecondary,
       secondaryPrompt: secondaryMessages,
-      temperature: 0.3,
-      maxTokens: isVoice ? 110 : Math.max(100, Number(process.env.PIPELINE_CHAT_MAX_TOKENS) || 700),
+      temperature,
+      maxTokens,
       ...(ctx.signal && { signal: ctx.signal }),
       timeoutMs: isVoice ? Math.min(chatTimeout, 15_000) : chatTimeout,
       // Spoken: the small model has seconds, not the half minute a typed question may wait, and silence past a first-word deadline is a failure

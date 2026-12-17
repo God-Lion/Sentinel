@@ -12,12 +12,13 @@ import { buildBaseSnapshot, voiceSecondarySystem } from './chat_prompt.js';
 import { recordChatStage } from './chat_metrics.js';
 import { getAssistantProfileContext } from './identity.js';
 import { SYSTEM_PROMPT as CLASSIFIER_PROMPT } from './intent_classifier.js';
-import { callOllama, isSecondaryModelAvailable } from './slm_dispatcher.js';
+import { callOllama, isSecondaryModelAvailable, voiceUsesPrimary } from './slm_dispatcher.js';
 import { snapshotBudget } from './system_snapshot.js';
 
 /** Whether spoken questions go to the small local model first (the only one this primes). */
 export function voicePrimingEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   if (/^(0|off|false|no)$/i.test(env.PIPELINE_VOICE_PRIME?.trim() ?? '')) return false;
+  if (voiceUsesPrimary(env)) return false;
   if ((env.VOICE_SLM_PROVIDER ?? 'ollama') !== 'ollama') return false;
   const model = env.SECONDARY_SLM_MODEL || SECONDARY_SLM_MODEL;
   return Boolean(model) && !/^(off|false|0|none)$/i.test(model);

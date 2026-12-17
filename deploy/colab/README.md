@@ -69,3 +69,9 @@ Or from `/content/agent_pipline`:
 ```bash
 pnpm colab:update
 ```
+
+To also restart Ollama with updated GPU context/KV-cache settings (`OLLAMA_CONTEXT_LENGTH=16384`, `OLLAMA_KV_CACHE_TYPE=q8_0`, `VOICE_SLM_PROVIDER=primary`, `CLASSIFY_SLM_PROVIDER=secondary`, `PIPELINE_CHAT_THINKING=auto`, `PIPELINE_WORKSPACE=/content/agent_pipline`) while keeping Vite and the Cloudflare tunnel alive:
+
+```bash
+pnpm --dir /content/agent_pipline colab:update -- --restart-ollama
+```

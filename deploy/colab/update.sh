@@ -21,6 +21,7 @@ cd "${REPO_ROOT}"
 
 BRANCH=""
 FORCE_INSTALL=0
+RESTART_OLLAMA=0
 API_PORT_ARG=""
 TIMEOUT_SEC=60
 
@@ -33,6 +34,10 @@ while [ $# -gt 0 ]; do
       ;;
     --install)
       FORCE_INSTALL=1
+      shift
+      ;;
+    --restart-ollama)
+      RESTART_OLLAMA=1
       shift
       ;;
     --api-port)
@@ -52,6 +57,7 @@ Usage: bash deploy/colab/update.sh [OPTIONS]
 Options:
   --branch <name>    Git branch to pull from origin (default: current branch or main)
   --install          Force `pnpm install` even if package manifests did not change
+  --restart-ollama   Restart Ollama with updated GPU context/KV settings and pre-warm models
   --api-port <port>  API health-check port (default: SERVER_PORT from .env or 8787)
   --timeout <sec>    Seconds to wait for API server health (default: 60)
   -h, --help         Show this help message
@@ -116,9 +122,87 @@ if [ "${FORCE_INSTALL}" -eq 1 ] || [ "${MANIFEST_CHANGED}" -eq 1 ]; then
   pnpm install --frozen-lockfile || pnpm install
 fi
 
-if [ -f "${REPO_ROOT}/.env" ] && ! grep -Eq '^[[:space:]]*OLLAMA_MAX_LOADED_MODELS=' "${REPO_ROOT}/.env"; then
-  echo "OLLAMA_MAX_LOADED_MODELS=2" >> "${REPO_ROOT}/.env"
-  echo "✔ Added OLLAMA_MAX_LOADED_MODELS=2 to .env"
+ensure_env_default() {
+  local key="$1"
+  local val="$2"
+  local env_file="${REPO_ROOT}/.env"
+  [ -f "${env_file}" ] || return 0
+  if ! grep -Eq "^[[:space:]]*${key}=" "${env_file}"; then
+    echo "${key}=${val}" >> "${env_file}"
+    echo "✔ Added ${key}=${val} to .env"
+  fi
+}
+
+ensure_env_default OLLAMA_MAX_LOADED_MODELS 2
+ensure_env_default OLLAMA_CONTEXT_LENGTH 16384
+ensure_env_default OLLAMA_KV_CACHE_TYPE q8_0
+ensure_env_default LOCAL_LLM_CONTEXT_LENGTH 16384
+ensure_env_default PIPELINE_WORKSPACE "${REPO_ROOT}"
+ensure_env_default VOICE_SLM_PROVIDER primary
+ensure_env_default CLASSIFY_SLM_PROVIDER secondary
+ensure_env_default PIPELINE_CHAT_THINKING auto
+ensure_env_default PIPELINE_CHAT_MAX_TOKENS 1500
+ensure_env_default PIPELINE_VOICE_MAX_TOKENS 260
+ensure_env_default VOICE_SPOKEN_CHARS 450
+
+if [ "${RESTART_OLLAMA}" -eq 1 ]; then
+  OLLAMA_LOG="/content/ollama.log"
+  [ -d /content ] || OLLAMA_LOG="${REPO_ROOT}/logs/ollama.log"
+  mkdir -p "$(dirname "${OLLAMA_LOG}")"
+
+  CUDA_DEV_VAL="${CUDA_VISIBLE_DEVICES:-$(read_env_var CUDA_VISIBLE_DEVICES)}"
+  OLLAMA_PAR_VAL="${OLLAMA_NUM_PARALLEL:-$(read_env_var OLLAMA_NUM_PARALLEL)}"
+  OLLAMA_MAX_VAL="${OLLAMA_MAX_LOADED_MODELS:-$(read_env_var OLLAMA_MAX_LOADED_MODELS)}"
+  OLLAMA_CTX_VAL="${OLLAMA_CONTEXT_LENGTH:-$(read_env_var OLLAMA_CONTEXT_LENGTH)}"
+  OLLAMA_KV_VAL="${OLLAMA_KV_CACHE_TYPE:-$(read_env_var OLLAMA_KV_CACHE_TYPE)}"
+  PRIMARY_M_VAL="${PRIMARY_SLM_MODEL:-$(read_env_var PRIMARY_SLM_MODEL)}"
+  SECONDARY_M_VAL="${SECONDARY_SLM_MODEL:-$(read_env_var SECONDARY_SLM_MODEL)}"
+
+  CUDA_DEV_VAL="${CUDA_DEV_VAL:-0}"
+  OLLAMA_PAR_VAL="${OLLAMA_PAR_VAL:-2}"
+  OLLAMA_MAX_VAL="${OLLAMA_MAX_VAL:-2}"
+  OLLAMA_CTX_VAL="${OLLAMA_CTX_VAL:-16384}"
+  OLLAMA_KV_VAL="${OLLAMA_KV_VAL:-q8_0}"
+  PRIMARY_M_VAL="${PRIMARY_M_VAL:-gemma4:12b}"
+  SECONDARY_M_VAL="${SECONDARY_M_VAL:-qwen3:8b}"
+
+  OLLAMA_PIDS="$(pgrep -x ollama || true)"
+  if [ -n "${OLLAMA_PIDS}" ]; then
+    echo "▶ Stopping Ollama process(es): $(echo "${OLLAMA_PIDS}" | tr '\n' ' ')"
+    pkill -TERM -x ollama || true
+    for _ in $(seq 1 20); do
+      if ! pgrep -x ollama >/dev/null 2>&1; then
+        break
+      fi
+      sleep 0.5
+    done
+    if pgrep -x ollama >/dev/null 2>&1; then
+      pkill -9 -x ollama || true
+    fi
+  fi
+
+  echo "▶ Starting Ollama (ctx=${OLLAMA_CTX_VAL}, kv=${OLLAMA_KV_VAL}, parallel=${OLLAMA_PAR_VAL})..."
+  CUDA_VISIBLE_DEVICES="${CUDA_DEV_VAL}" \
+  OLLAMA_NUM_PARALLEL="${OLLAMA_PAR_VAL}" \
+  OLLAMA_MAX_LOADED_MODELS="${OLLAMA_MAX_VAL}" \
+  OLLAMA_CONTEXT_LENGTH="${OLLAMA_CTX_VAL}" \
+  OLLAMA_KV_CACHE_TYPE="${OLLAMA_KV_VAL}" \
+  OLLAMA_KEEP_ALIVE="${OLLAMA_KEEP_ALIVE:--1}" \
+  OLLAMA_FLASH_ATTENTION="${OLLAMA_FLASH_ATTENTION:-1}" \
+  nohup ollama serve > "${OLLAMA_LOG}" 2>&1 &
+
+  for _ in $(seq 1 20); do
+    if curl -fsS --max-time 2 http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
+      break
+    fi
+    sleep 1
+  done
+
+  echo "▶ Pre-warming ${SECONDARY_M_VAL} and ${PRIMARY_M_VAL} into GPU VRAM..."
+  curl -fsS --max-time 180 http://127.0.0.1:11434/api/generate \
+    -d "{\"model\":\"${SECONDARY_M_VAL}\",\"prompt\":\"\",\"keep_alive\":-1}" >/dev/null || true
+  curl -fsS --max-time 180 http://127.0.0.1:11434/api/generate \
+    -d "{\"model\":\"${PRIMARY_M_VAL}\",\"prompt\":\"\",\"keep_alive\":-1}" >/dev/null || true
 fi
 
 if [ -d /content ]; then

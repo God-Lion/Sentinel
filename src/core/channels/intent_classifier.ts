@@ -19,6 +19,7 @@ import { looksUnfinished } from '../voice/speech.js';
 import { classifyReflex } from './reflex.js';
 import { calculateEntropyScore } from '../config/bascule.js';
 import { IDENTITY_QUERY_REGEX, WAKE_WORD_REGEX } from './identity.js';
+import { voiceUsesPrimary } from './slm_dispatcher.js';
 
 export { PLEASANTRY_REGEX, WAKE_WORD_REGEX };
 
@@ -349,11 +350,11 @@ export class LocalSlmClassifier implements IntentClassifier {
     // Voice routes by VOICE_SLM_PROVIDER and never falls back to the primary (its latency contract). Typed chat sends the
     // classify to the small model to spare the reply model's KV-cache (see classifyPrefersSecondary), but DOES fall back to
     // the primary if the small model fails, since a typed turn can afford the wait.
-    const voicePrefersSecondary = Boolean(voice && process.env.VOICE_SLM_PROVIDER !== 'lmstudio');
-    const typedSecondaryFirst = !voice && classifyPrefersSecondary();
+    const voicePrefersSecondary = Boolean(voice && !voiceUsesPrimary());
+    const secondaryPreferredForClassify = classifyPrefersSecondary();
     const resting = this.primaryResting();
     const noPrimaryFallback = voicePrefersSecondary || resting;
-    const secondaryFirst = voicePrefersSecondary || typedSecondaryFirst || resting;
+    const secondaryFirst = voicePrefersSecondary || secondaryPreferredForClassify || resting;
     // A slot on the main model if one is free for a decision (background work is cut off for it). If an agent's turn holds it, the
     // small model classifies: a person's message must not wait out a pipeline turn. The old "a run is going" flag no longer decides
     // this: it stayed set between an agent's turns, when the main model was idle. A secondary-first turn takes no primary slot.
@@ -407,7 +408,10 @@ export class LocalSlmClassifier implements IntentClassifier {
         return undefined;
       }
       const data: any = await res.json();
-      const content = data?.choices?.[0]?.message?.content || data?.choices?.[0]?.message?.reasoning_content;
+      const content =
+        data?.choices?.[0]?.message?.content ||
+        data?.choices?.[0]?.message?.reasoning_content ||
+        data?.choices?.[0]?.message?.reasoning;
       this.primaryStrikes = 0;
       return parseClassification(content, input);
     } catch (err: any) {

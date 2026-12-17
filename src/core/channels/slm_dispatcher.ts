@@ -64,6 +64,14 @@ export interface DispatchOptions {
    * has not started by then is loading or reading a long prompt and will not start soon, and someone is listening to the silence.
    */
   firstTokenTimeoutMs?: number;
+  /** Reasoning effort for reasoning-capable local models (e.g. Gemma 4, Qwen 3). */
+  reasoningEffort?: 'none' | 'low' | 'medium';
+}
+
+/** Whether voice turns should route to the primary SLM instead of the secondary Ollama model. */
+export function voiceUsesPrimary(env: NodeJS.ProcessEnv = process.env): boolean {
+  const v = (env.VOICE_SLM_PROVIDER || '').trim().toLowerCase();
+  return v === 'primary' || v === 'lmstudio' || v === 'colibri';
 }
 
 export interface DispatchResult {
@@ -238,7 +246,7 @@ async function askSecondary(baseUrl: string, model: string, messages: Array<{ ro
     });
     if (!res.ok) return undefined;
     if (isStream && res.body && guard.onToken) {
-      const { content } = await readChatCompletionStream(res.body, guard.onToken, guard.signal);
+      const { content } = await readChatCompletionStream(res.body, guard.onToken, guard.signal, guard.onProgress);
       const cleanContent = content.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
       return cleanContent || undefined;
     }
@@ -316,7 +324,8 @@ export async function callOllama(
 export async function readChatCompletionStream(
   body: ReadableStream<Uint8Array>,
   onToken: (delta: string) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onProgress?: () => void
 ): Promise<{ content: string; reasoning: string }> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
@@ -344,7 +353,20 @@ export async function readChatCompletionStream(
           }
         }
       }
-      if (typeof delta.reasoning_content === 'string') reasoning += delta.reasoning_content;
+      const rDelta =
+        typeof delta.reasoning_content === 'string'
+          ? delta.reasoning_content
+          : typeof delta.reasoning === 'string'
+            ? delta.reasoning
+            : '';
+      if (rDelta) {
+        reasoning += rDelta;
+        try {
+          onProgress?.();
+        } catch {
+          // Ignore progress listener errors
+        }
+      }
     } catch {
       // A keep-alive or partial frame
     }
@@ -375,19 +397,42 @@ export async function readChatCompletionStream(
  * What a streamed request is run with: its time limit, the caller's signal, and (when asked for) a deadline for the first word.
  * `onToken` is the listener to give the stream (it also stops the deadline); `done` must be called when the request ends.
  */
-function guardedRequest(options: DispatchOptions, totalMs: number): { signal: AbortSignal; onToken: ((delta: string) => void) | undefined; done: () => void } {
+function guardedRequest(
+  options: DispatchOptions,
+  totalMs: number
+): {
+  signal: AbortSignal;
+  onToken: ((delta: string) => void) | undefined;
+  onProgress: (() => void) | undefined;
+  done: () => void;
+} {
   const total = within(totalMs, options.signal);
   const wait = options.onToken && options.firstTokenTimeoutMs && options.firstTokenTimeoutMs > 0 ? options.firstTokenTimeoutMs : 0;
-  if (!wait) return { signal: total, onToken: options.onToken, done: () => undefined };
+  if (!wait) return { signal: total, onToken: options.onToken, onProgress: undefined, done: () => undefined };
   const stalled = new AbortController();
-  const timer = setTimeout(() => stalled.abort(new DOMException(`No first word within ${wait} ms`, 'TimeoutError')), wait);
-  const done = () => clearTimeout(timer);
+  const arm = () => setTimeout(() => stalled.abort(new DOMException(`No first word within ${wait} ms`, 'TimeoutError')), wait);
+  let timer: ReturnType<typeof setTimeout> | undefined = arm();
+  const done = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+  };
+  const allowThinkingProgress = Boolean(options.reasoningEffort && options.reasoningEffort !== 'none');
+  const onProgress = allowThinkingProgress
+    ? () => {
+        if (!timer) return;
+        clearTimeout(timer);
+        timer = arm();
+      }
+    : undefined;
   return {
     signal: AbortSignal.any([total, stalled.signal]),
     onToken: (delta) => {
       done();
       options.onToken?.(delta);
     },
+    onProgress,
     done,
   };
 }
@@ -406,15 +451,18 @@ export async function callLmStudio(
   // silently downgraded to the weaker 1B. Callers that want a tighter bound (chat, voice) pass their own timeoutMs.
   const timeoutMs = options.timeoutMs ?? Number(process.env.PRIMARY_SLM_TIMEOUT_MS || 35000);
 
+  const effort = options.reasoningEffort ?? (options.directResponse !== false ? 'none' : undefined);
   const directive =
     options.directive === false
       ? ''
-      : (options.directive ?? 'Respond directly with no thinking process. Do not output reasoning or thinking tokens. Respond directly in 1-2 sentences.');
+      : (options.directive ?? (effort === 'none' || options.directResponse !== false
+          ? 'Respond directly with no thinking process. Do not output reasoning or thinking tokens. Respond directly in 1-2 sentences.'
+          : ''));
 
   let messages: Array<{ role: string; content: string }>;
   if (Array.isArray(prompt)) {
     messages = [...prompt];
-    if (options.directResponse && directive) {
+    if (directive && (options.directResponse !== false || typeof options.directive === 'string')) {
       const sysIdx = messages.findIndex((m) => m.role === 'system');
       if (sysIdx >= 0) {
         messages[sysIdx] = { ...messages[sysIdx], content: `${directive}\n${messages[sysIdx].content}` };
@@ -424,7 +472,7 @@ export async function callLmStudio(
     }
   } else {
     const sys = [
-      options.directResponse !== false ? directive : '',
+      options.directResponse !== false || typeof options.directive === 'string' ? directive : '',
       options.systemPrompt,
     ].filter(Boolean).join('\n');
 
@@ -444,13 +492,17 @@ export async function callLmStudio(
         messages,
         temperature: options.temperature ?? 0.7,
         max_tokens: options.maxTokens ?? 300,
-        // Gemma 4 and GLM / Colibri models: disable thinking process on direct/latency-sensitive calls
-        // The "no thinking" system directive is supplemented with reasoning_effort & enable_thinking switches.
-        ...(options.directResponse !== false && {
-          reasoning_effort: 'none',
-          enable_thinking: false,
-          chat_template_kwargs: { enable_thinking: false },
-        }),
+        // Gemma 4 and GLM / Colibri models: disable thinking process on direct/latency-sensitive calls,
+        // or pass requested reasoning_effort ('low' | 'medium') on deeper analytical turns.
+        ...(effort === 'none'
+          ? {
+              reasoning_effort: 'none',
+              enable_thinking: false,
+              chat_template_kwargs: { enable_thinking: false },
+            }
+          : effort
+            ? { reasoning_effort: effort }
+            : {}),
         ...(options.onToken && { stream: true }),
       }),
       signal: guard.signal,
@@ -462,11 +514,12 @@ export async function callLmStudio(
 
     let choice: { content?: string; reasoning_content?: string };
     if (guard.onToken && res.body) {
-      const streamed = await readChatCompletionStream(res.body, guard.onToken, guard.signal);
+      const streamed = await readChatCompletionStream(res.body, guard.onToken, guard.signal, guard.onProgress);
       choice = { content: streamed.content, reasoning_content: streamed.reasoning };
     } else {
       const data: any = await res.json();
-      choice = data.choices?.[0]?.message ?? {};
+      const msg = data.choices?.[0]?.message ?? {};
+      choice = { content: msg.content, reasoning_content: msg.reasoning_content ?? msg.reasoning };
     }
     // Handle both standard content and thinking content from reasoning models like Gemma and GLM
     let content = (choice.content || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
@@ -561,7 +614,7 @@ async function admitToPrimary(prompt: Prompt, options: DispatchOptions, skipSeco
  * (see `admitToPrimary`), with the small model as the fallback if the primary fails.
  */
 export async function dispatchPrompt(prompt: Prompt, options: DispatchOptions = {}): Promise<DispatchResult> {
-  const voicePrefersOllama = Boolean(options.voice && process.env.VOICE_SLM_PROVIDER !== 'lmstudio');
+  const voicePrefersOllama = Boolean(options.voice && !voiceUsesPrimary());
   let secondaryFailed = false;
 
   // 1. Tools are required, or the small model is preferred (e.g. fast voice full-duplex)

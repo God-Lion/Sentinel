@@ -604,8 +604,11 @@ function buildBuilders(options: SnapshotOptions, now: number): Record<SectionKey
 
     profiles: (detail) => {
       const names = guarded(() => sources.directory?.names()) ?? [];
+      const primaryUrl = process.env.PRIMARY_SLM_BASE_URL || '';
+      const primaryBackend = /:11434\b|ollama/i.test(primaryUrl) ? 'Ollama' : 'LM Studio';
       const lines = [
-        `Local models: ${process.env.PRIMARY_SLM_MODEL || PRIMARY_SLM_MODEL} (primary, LM Studio) and ${process.env.SECONDARY_SLM_MODEL || SECONDARY_SLM_MODEL} (secondary, Ollama).`,
+        `Local models: ${process.env.PRIMARY_SLM_MODEL || PRIMARY_SLM_MODEL} (primary, ${primaryBackend}) and ${process.env.SECONDARY_SLM_MODEL || SECONDARY_SLM_MODEL} (secondary, Ollama).`,
+        `Workspace: ${getWorkspaceRoot()}.`,
       ];
       if (names.length) lines.push(`Profiles: ${names.join(', ')}${guarded(() => sources.directory?.defaultName()) ? ` (default: ${sources.directory?.defaultName()})` : ''}.`);
       if (detail === 'full') {

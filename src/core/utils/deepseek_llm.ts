@@ -156,8 +156,9 @@ export function pruneMessagesForContext(messages: any[], targetMaxChars: number)
 /** One finished chat message (and its token usage) as the single response ADK expects. */
 function completion(msg: any, usage?: any): LlmResponse {
   let text = msg.content ?? '';
-  if (!text && msg.reasoning_content) {
-    text = String(msg.reasoning_content).trim();
+  const reasoningText = msg.reasoning_content || msg.reasoning;
+  if (!text && reasoningText) {
+    text = String(reasoningText).trim();
   }
   const parts: any[] = [];
   if (text) parts.push({ text });
@@ -239,7 +240,8 @@ export async function* readChatStream(body: ReadableStream<Uint8Array>, now: () 
       content += delta.content;
       pending += delta.content;
     }
-    if (delta.reasoning_content) reasoning += delta.reasoning_content;
+    const rDelta = delta.reasoning_content || delta.reasoning;
+    if (rDelta) reasoning += rDelta;
     for (const tc of delta.tool_calls ?? []) {
       const call = calls.get(tc.index ?? 0) ?? { name: '', arguments: '' };
       if (tc.id) call.id = tc.id;
