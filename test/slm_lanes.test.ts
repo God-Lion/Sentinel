@@ -300,5 +300,15 @@ describe('lanes of a call', () => {
     expect(engineForBaseUrl('http://127.0.0.1:11434/v1', env)).toBe('secondary');
     expect(engineForBaseUrl('http://localhost:1234/v1', env)).toBe('primary');
     expect(engineForBaseUrl('not a url', env)).toBe('primary');
+
+    const sharedOllamaEnv = {
+      PRIMARY_SLM_BASE_URL: 'http://127.0.0.1:11434/v1',
+      PRIMARY_SLM_MODEL: 'gemma4:12b',
+      SECONDARY_SLM_BASE_URL: 'http://127.0.0.1:11434/v1',
+      SECONDARY_SLM_MODEL: 'qwen3:8b',
+    } as NodeJS.ProcessEnv;
+    expect(engineForBaseUrl('http://127.0.0.1:11434/v1', sharedOllamaEnv, 'gemma4:12b')).toBe('primary');
+    expect(engineForBaseUrl('http://127.0.0.1:11434/v1', sharedOllamaEnv, 'qwen3:8b')).toBe('secondary');
+    expect(engineForBaseUrl('http://127.0.0.1:11434/v1', sharedOllamaEnv)).toBe('secondary');
   });
 });

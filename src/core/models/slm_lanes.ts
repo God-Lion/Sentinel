@@ -483,8 +483,8 @@ export function resetSlmScheduler(options?: SlmSchedulerOptions): SlmScheduler {
   return shared;
 }
 
-/** Which engine serves `baseUrl`: the secondary's address means the secondary, anything else the primary. */
-export function engineForBaseUrl(baseUrl: string, env: NodeJS.ProcessEnv = process.env): SlmEngine {
+/** Which engine serves `baseUrl` (and optional `model` when both share an Ollama host). */
+export function engineForBaseUrl(baseUrl: string, env: NodeJS.ProcessEnv = process.env, model?: string): SlmEngine {
   const origin = (url: string): string | undefined => {
     try {
       const u = new URL(url);
@@ -495,5 +495,21 @@ export function engineForBaseUrl(baseUrl: string, env: NodeJS.ProcessEnv = proce
     }
   };
   const secondary = origin(env.SECONDARY_SLM_BASE_URL || 'http://localhost:11434/v1');
-  return secondary !== undefined && origin(baseUrl) === secondary ? 'secondary' : 'primary';
+  const target = origin(baseUrl);
+  if (secondary === undefined || target !== secondary) return 'primary';
+  if (model) {
+    const primaryBase = env.PRIMARY_SLM_BASE_URL || env.LOCAL_LLM_BASE_URL;
+    const primaryModel = (env.PRIMARY_SLM_MODEL || env.LOCAL_LLM_MODEL || '').trim().toLowerCase();
+    const secondaryModel = (env.SECONDARY_SLM_MODEL || '').trim().toLowerCase();
+    if (
+      primaryBase &&
+      origin(primaryBase) === secondary &&
+      primaryModel &&
+      primaryModel !== secondaryModel &&
+      model.trim().toLowerCase() === primaryModel
+    ) {
+      return 'primary';
+    }
+  }
+  return 'secondary';
 }

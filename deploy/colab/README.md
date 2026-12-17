@@ -43,3 +43,29 @@ Wait for `🎉 LIVE BROWSER LINK: https://....trycloudflare.com` and open it in 
   ```
 - **Switch Ollama models:** pull the new models (`ollama pull <model>`), update `PRIMARY_SLM_MODEL` / `SECONDARY_SLM_MODEL` / `LOCAL_LLM_MODEL` in `/content/agent_pipline/.env`, and re-run Cell 2 (`start.py` automatically stops old `vite`, server, and `cloudflared` processes).
 - **Optional Colibri CUDA backend:** clone `https://github.com/JustVugg/colibri.git`, build with `make qwen36 CUDA=1 CUDA_ARCH=native`, start `openai_server.py` on `:8000`, and point `PRIMARY_SLM_BASE_URL=http://127.0.0.1:8000/v1` and `COLI_CUDA=1` in `.env`.
+
+## Cell 4 — Sync & Parse Colab Logs Locally (Windows)
+
+1. In Colab, run the Google Drive log-sync cell (copies `/content/pipeline.log`, `/content/ollama.log`, and `/content/agent_pipline/logs/*.log` into `MyDrive/agent_pipline_logs`).
+2. On Windows PowerShell, pull and summarize the logs locally into `./colab-logs/` (`summary.md`, `parsed_logs.json`, and `raw/`):
+   ```powershell
+   # One-time pull & parse
+   python .\scripts\pull_colab_logs.py --source-dir "G:\My Drive\agent_pipline_logs"
+
+   # Continuous polling every 15 seconds while iterating on Colab
+   python .\scripts\pull_colab_logs.py --source-dir "G:\My Drive\agent_pipline_logs" --watch 15
+   ```
+
+## Updating Code & Restarting Only the API Server on Colab
+
+After pushing commits to GitHub, pull and restart only the API server (`src/server/index.ts`) from `colab ssh` (or a notebook `%%bash` cell) without dropping the Vite UI, the live `trycloudflare.com` tunnel, or models loaded in Ollama VRAM:
+
+```bash
+bash /content/agent_pipline/deploy/colab/update.sh
+```
+
+Or from `/content/agent_pipline`:
+
+```bash
+pnpm colab:update
+```

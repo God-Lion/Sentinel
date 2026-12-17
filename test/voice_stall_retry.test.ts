@@ -53,6 +53,40 @@ describe('a spoken question the small model is slow to start on', () => {
     expect(posts).toBe(2);
     expect(tokens).toEqual(['Three tasks.']);
   });
+
+  it('does not call the secondary model a third time when primary fallback also fails', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    // Keep every secondary request stalled past both first-word deadlines; primary (127.0.0.1:1) fails too.
+    const hangingServer = http.createServer((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        if (req.method === 'GET') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          return void res.end(JSON.stringify({ data: [{ id: 'fake-llama' }] }));
+        }
+        posts++;
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      });
+    });
+    await new Promise<void>((resolve) => hangingServer.listen(0, '127.0.0.1', resolve));
+    vi.stubEnv('SECONDARY_SLM_BASE_URL', `http://127.0.0.1:${(hangingServer.address() as AddressInfo).port}`);
+    try {
+      await expect(
+        dispatchPrompt('how many tasks?', {
+          voice: true,
+          preferSecondary: true,
+          onToken: () => undefined,
+          timeoutMs: 1000,
+          secondaryTimeoutMs: 1000,
+          firstTokenTimeoutMs: 150,
+        })
+      ).rejects.toThrow();
+      expect(posts).toBe(2);
+    } finally {
+      hangingServer.closeAllConnections();
+      await new Promise((resolve) => hangingServer.close(resolve));
+    }
+  });
 });
 
 describe('the small model re-reading its prompt', () => {

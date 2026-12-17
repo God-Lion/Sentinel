@@ -66,7 +66,7 @@ export function lmStudioPrime(env: NodeJS.ProcessEnv = process.env): PrimeCall {
   return async (messages, signal) => {
     const baseUrl = (env.PRIMARY_SLM_BASE_URL || PRIMARY_SLM_BASE_URL).replace(/\/+$/, '');
     const model = env.PRIMARY_SLM_MODEL || PRIMARY_SLM_MODEL || 'gemma4:12b';
-    const engine = engineForBaseUrl(baseUrl, env);
+    const engine = engineForBaseUrl(baseUrl, env, model);
     const admission = await getSlmScheduler().acquire(engine, 'background', { signal, maxWaitMs: 500 });
     if (!admission.ok) {
       if (admission.reason === 'aborted') throw signal.reason ?? new Error('aborted');

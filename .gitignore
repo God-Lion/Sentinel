@@ -20,3 +20,6 @@ librnnoise.dll
 
 # Voice models fetched by hand (hundreds of MB; see .env.example PIPELINE_VOICE_{STT,TTS}_MODEL_DIR)
 /models/
+
+# Pulled Google Colab log snapshots (scripts/pull_colab_logs.py)
+/colab-logs/

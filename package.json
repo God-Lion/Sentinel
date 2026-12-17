@@ -7,6 +7,7 @@
   "types": "./dist/core/index.d.ts",
   "scripts": {
     "start": "node scripts/start.mjs",
+    "colab:update": "bash deploy/colab/update.sh",
     "dev": "vite",
     "server": "tsx src/server/index.ts",
     "daemon": "tsx src/core/daemon/run.ts",

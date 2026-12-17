@@ -246,10 +246,12 @@ export class LocalSlmClassifier implements IntentClassifier {
     if (!secModel || /^(off|false|0|none)$/i.test(secModel) || signal?.aborted) return undefined;
     const admission = await getSlmScheduler().acquire('secondary', 'decision', { queue: true, maxWaitMs: Math.min(this.timeoutMs, 5000), ...(signal && { signal }) });
     if (!admission.ok) return undefined;
+    const { lease } = admission;
     const secBase = (process.env.SECONDARY_SLM_BASE_URL || SECONDARY_SLM_BASE_URL).replace(/\/+$/, '');
+    const timeoutSignal = AbortSignal.timeout(Math.min(this.timeoutMs, 5000));
     const secSignal = signal
-      ? AbortSignal.any([signal, AbortSignal.timeout(Math.min(this.timeoutMs, 5000))])
-      : AbortSignal.timeout(Math.min(this.timeoutMs, 5000));
+      ? AbortSignal.any([signal, lease.signal, timeoutSignal])
+      : AbortSignal.any([lease.signal, timeoutSignal]);
     const ask = (withSchema: boolean) =>
       this.fetchImpl(`${secBase}/chat/completions`, {
         method: 'POST',
@@ -282,6 +284,8 @@ export class LocalSlmClassifier implements IntentClassifier {
       }
     } catch {
       // Fall back to regex
+    } finally {
+      lease.release();
     }
     return undefined;
   }

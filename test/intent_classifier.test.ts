@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import { getSlmScheduler, resetSlmScheduler } from '../src/core/models/slm_lanes.js';
 import {
   ChannelGateway,
   LocalSlmClassifier,
@@ -148,6 +149,35 @@ describe('Tier-1 intent classifier (local SLM)', () => {
         expect(calls.some((u) => u.startsWith('http://localhost:1234'))).toBe(true);
       } finally {
         vi.unstubAllEnvs();
+      }
+    });
+
+    it('releases the secondary scheduler lease after both successful and failing classifies', async () => {
+      vi.stubEnv('SECONDARY_SLM_MODEL', 'fake-llama');
+      vi.stubEnv('SECONDARY_SLM_BASE_URL', 'http://small.test/v1');
+      resetSlmScheduler({ slots: { secondary: 2 } });
+      try {
+        let secCalls = 0;
+        const fetch = vi.fn(async (url: string) => {
+          if (String(url).startsWith('http://small.test')) {
+            secCalls++;
+            if (secCalls === 1) return completion('{"intent":"chat","command":null}');
+            if (secCalls === 2) return new Response('err', { status: 500 });
+            if (secCalls === 3) throw new DOMException('timed out', 'TimeoutError');
+            return completion('{"intent":"chat","command":null}');
+          }
+          return new Response('primary-down', { status: 500 });
+        });
+        const c = new LocalSlmClassifier({ baseUrl: 'http://localhost:1234/v1', model: 'gemma-4-e2b-it-qat', fetch: fetch as any, log: () => {} });
+        await expect(c.classify('first question about the schedule')).resolves.toEqual({ intent: 'chat' });
+        await expect(c.classify('second question about the architecture')).resolves.toBeUndefined();
+        await expect(c.classify('third question about deployment')).resolves.toBeUndefined();
+        await expect(c.classify('fourth question about monitoring')).resolves.toEqual({ intent: 'chat' });
+        expect(secCalls).toBe(4);
+        expect(getSlmScheduler().snapshot().engines.secondary.inFlight).toHaveLength(0);
+      } finally {
+        vi.unstubAllEnvs();
+        resetSlmScheduler();
       }
     });
   });

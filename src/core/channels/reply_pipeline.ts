@@ -139,13 +139,14 @@ export function modelPrompts(
   const focus = buildFocus({
     text: ctx.text,
     base,
+    ...(ctx.voice && { budgetChars: voiceFocusBudget(ctx.text) }),
     targetTask: turn.targetTask,
     memoryText: recalledForQuestion(turn.memoryText),
   });
   return {
     primaryMessages: [
       { role: 'system', content: primarySystem({ persona, base }) },
-      ...historyMessages(ctx.history, 8, 500),
+      ...(ctx.voice ? historyMessages(ctx.history, 3, 240) : historyMessages(ctx.history, 8, 500)),
       {
         role: 'user',
         content: turnMessage({
@@ -329,7 +330,7 @@ export async function replyFromModel(
       temperature: 0.3,
       maxTokens: isVoice ? 110 : Math.max(100, Number(process.env.PIPELINE_CHAT_MAX_TOKENS) || 700),
       ...(ctx.signal && { signal: ctx.signal }),
-      timeoutMs: isVoice ? 8000 : chatTimeout,
+      timeoutMs: isVoice ? Math.min(chatTimeout, 15_000) : chatTimeout,
       // Spoken: the small model has seconds, not the half minute a typed question may wait, and silence past a first-word deadline is a failure
       secondaryTimeoutMs: isVoice ? Math.min(chatFallbackTimeout, 20_000) : chatFallbackTimeout,
       ...(firstTokenMs > 0 && { firstTokenTimeoutMs: firstTokenMs }),

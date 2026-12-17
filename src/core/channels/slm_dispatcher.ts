@@ -520,14 +520,14 @@ const isFirstWordStall = (err: unknown): boolean => (err as Error)?.name === 'Ti
  * A busy flag or routine was latched with no call actually in flight: check that LM Studio really is occupied. If it answers a
  * probe the flag is cleared; if not, the small model takes the request.
  */
-async function answerWhileFlaggedBusy(prompt: Prompt, options: DispatchOptions): Promise<DispatchResult | undefined> {
+async function answerWhileFlaggedBusy(prompt: Prompt, options: DispatchOptions, skipSecondary = false): Promise<DispatchResult | undefined> {
   if (activePrimaryCalls.size > 0 || !isPrimarySlmBusy()) return undefined;
   if (await probePrimarySlm(500)) {
     console.log('[SLM Dispatcher] Primary SLM answered probe in <500ms. Self-healing busy flag to false.');
     setPrimarySlmBusy(false);
     return undefined;
   }
-  if (!(await isSecondaryModelAvailable())) return undefined;
+  if (skipSecondary || !(await isSecondaryModelAvailable())) return undefined;
   console.log('[SLM Dispatcher] Primary SLM is genuinely busy/unresponsive (>500ms). Multiplexing to Secondary SLM (Ollama)...');
   return trySecondary(prompt, options, 'primary_busy', 'Secondary SLM also failed during busy bypass');
 }
@@ -536,17 +536,19 @@ async function answerWhileFlaggedBusy(prompt: Prompt, options: DispatchOptions):
  * Takes the primary's slot. Who gets it is decided by lane (see slm_lanes.ts): background work is cut off for a person, a person
  * who cannot have it soon is sent to the small model (returned as the answer), and agent turns queue.
  */
-async function admitToPrimary(prompt: Prompt, options: DispatchOptions): Promise<{ lease: SlmLease } | { answer: DispatchResult }> {
+async function admitToPrimary(prompt: Prompt, options: DispatchOptions, skipSecondary = false): Promise<{ lease: SlmLease } | { answer: DispatchResult }> {
   const lane = laneOf(options);
   const scheduler = getSlmScheduler();
   const acquireOptions = { ...(options.signal && { signal: options.signal }), maxWaitMs: options.timeoutMs ?? Number(process.env.PRIMARY_SLM_TIMEOUT_MS || 25000) };
   const stopped = () => options.signal?.reason ?? new Error('aborted');
 
   let admission = await scheduler.acquire('primary', lane, acquireOptions);
-  if (!admission.ok && admission.reason === 'spill') {
+  if (!admission.ok && admission.reason === 'spill' && !skipSecondary) {
     const answer = await trySecondary(prompt, options, 'primary_busy', 'Secondary SLM failed during parallel busy bypass');
     if (answer) return { answer };
     // Nowhere else to go: wait for the primary like everyone else
+    admission = await scheduler.acquire('primary', lane, { ...acquireOptions, queue: true });
+  } else if (!admission.ok && admission.reason === 'spill') {
     admission = await scheduler.acquire('primary', lane, { ...acquireOptions, queue: true });
   }
   if (admission.ok) return { lease: admission.lease };
@@ -560,6 +562,7 @@ async function admitToPrimary(prompt: Prompt, options: DispatchOptions): Promise
  */
 export async function dispatchPrompt(prompt: Prompt, options: DispatchOptions = {}): Promise<DispatchResult> {
   const voicePrefersOllama = Boolean(options.voice && process.env.VOICE_SLM_PROVIDER !== 'lmstudio');
+  let secondaryFailed = false;
 
   // 1. Tools are required, or the small model is preferred (e.g. fast voice full-duplex)
   if ((options.requiresTools || options.preferSecondary || voicePrefersOllama) && (await isSecondaryModelAvailable())) {
@@ -573,14 +576,15 @@ export async function dispatchPrompt(prompt: Prompt, options: DispatchOptions = 
       const again = await trySecondary(prompt, { ...options, firstTokenTimeoutMs: options.firstTokenTimeoutMs * 2 }, reason, 'Fast Secondary (Ollama) failed twice, falling back to Primary');
       if (again) return again;
     }
+    secondaryFailed = true;
   }
 
   // 2. A latched busy flag with nothing in flight
-  const flagged = await answerWhileFlaggedBusy(prompt, options);
+  const flagged = await answerWhileFlaggedBusy(prompt, options, secondaryFailed);
   if (flagged) return flagged;
 
   // 3. The primary's slot
-  const admitted = await admitToPrimary(prompt, options);
+  const admitted = await admitToPrimary(prompt, options, secondaryFailed);
   if ('answer' in admitted) return admitted.answer;
   const { lease } = admitted;
   const startedAt = Date.now();
@@ -603,7 +607,7 @@ export async function dispatchPrompt(prompt: Prompt, options: DispatchOptions = 
   }
 
   // Interrupted on purpose (by the caller, or cut off for a higher lane): not a failure of the primary model, and nothing to fall back for
-  if (options.signal?.aborted || lease.signal.aborted || !(await isSecondaryModelAvailable())) throw primaryError;
+  if (options.signal?.aborted || lease.signal.aborted || secondaryFailed || !(await isSecondaryModelAvailable())) throw primaryError;
   console.warn(`[SLM Dispatcher] Primary SLM failed (${(primaryError as Error)?.message || primaryError}). Falling back to Secondary SLM (Ollama)...`);
   return viaSecondary(prompt, options, 'primary_fallback');
 }

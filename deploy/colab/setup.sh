@@ -92,6 +92,7 @@ if ! curl -fsS --max-time 2 http://127.0.0.1:11434/api/tags >/dev/null 2>&1; the
   mkdir -p "$(dirname "${OLLAMA_LOG}")"
   CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}" \
   OLLAMA_NUM_PARALLEL="${OLLAMA_NUM_PARALLEL:-2}" \
+  OLLAMA_MAX_LOADED_MODELS="${OLLAMA_MAX_LOADED_MODELS:-2}" \
   OLLAMA_KEEP_ALIVE="${OLLAMA_KEEP_ALIVE:--1}" \
   OLLAMA_FLASH_ATTENTION="${OLLAMA_FLASH_ATTENTION:-1}" \
   nohup ollama serve > "${OLLAMA_LOG}" 2>&1 &
@@ -116,6 +117,12 @@ SECONDARY_SLM_MODEL="${SECONDARY_SLM_MODEL:-qwen3:8b}"
 echo "▶ GPU VRAM detected: ${VRAM_MB} MiB -> Primary SLM: ${PRIMARY_SLM_MODEL}, Secondary SLM: ${SECONDARY_SLM_MODEL}"
 ollama pull "${SECONDARY_SLM_MODEL}"
 ollama pull "${PRIMARY_SLM_MODEL}"
+
+echo "▶ Pre-loading ${SECONDARY_SLM_MODEL} and ${PRIMARY_SLM_MODEL} into GPU VRAM..."
+curl -fsS --max-time 180 http://127.0.0.1:11434/api/generate \
+  -d "{\"model\":\"${SECONDARY_SLM_MODEL}\",\"prompt\":\"\",\"keep_alive\":-1}" >/dev/null || true
+curl -fsS --max-time 180 http://127.0.0.1:11434/api/generate \
+  -d "{\"model\":\"${PRIMARY_SLM_MODEL}\",\"prompt\":\"\",\"keep_alive\":-1}" >/dev/null || true
 
 # 9. Write .env
 if [ -f "${REPO_ROOT}/.env" ] && [ "${OVERWRITE_ENV}" != "1" ]; then
@@ -149,6 +156,7 @@ SECONDARY_SLM_BASE_URL=http://127.0.0.1:11434/v1
 SECONDARY_SLM_TIMEOUT_MS=8000
 SLM_SECONDARY_SLOTS=2
 OLLAMA_NUM_PARALLEL=2
+OLLAMA_MAX_LOADED_MODELS=2
 
 # --- Voice STT (NeMo Parakeet) & TTS (Piper) ---
 PIPELINE_VOICE=${INSTALL_VOICE_MODELS}

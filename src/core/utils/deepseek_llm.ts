@@ -290,7 +290,7 @@ export class DeepSeekLlm extends BaseLlm {
     }
     // A local model serves one call (LM Studio) or a few (Ollama) at a time: take a slot for THIS call, not for the whole run,
     // so a person's message gets in between an agent's turns, and maintenance is cut off when one arrives (see slm_lanes.ts)
-    const engine = engineForBaseUrl(this.baseUrl);
+    const engine = engineForBaseUrl(this.baseUrl, process.env, this.model);
     const lane = currentLane() ?? 'agent';
     // While it waits, the run must not take the silence for a stalled model
     markQueuedForModel(abortSignal, true);
