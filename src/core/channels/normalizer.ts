@@ -14,6 +14,15 @@ import type {
 } from './types.js';
 import type { IntentClassifier, CerebralHemisphere } from './intent_classifier.js';
 import { classifyOperationalDomain } from './intent_classifier.js';
+import { IDENTITY_QUERY_REGEX, WAKE_WORD_REGEX } from './identity.js';
+import {
+  CASUAL_CHAT_REGEX,
+  PLEASANTRY_REGEX,
+  REQUEST_PHRASE_REGEX,
+  WORK_VERB_REGEX,
+  ACTION_VERB_REGEX,
+  hasActionableWorkSignal,
+} from './patterns.js';
 
 /** Slash commands the gateway recognises. They are case-insensitive and may have arguments after a space. */
 const COMMANDS: Record<string, string> = {
@@ -41,6 +50,34 @@ export const COMMAND_REGEX = /^\/([a-z0-9_-]+)(?:\s+(.*))?$/;
 /** Pattern matching conversational requests to transform ongoing chat into a board task */
 export const CONVERT_TO_TASK_REGEX =
   /\b(?:transform|turn|convert|make|create)\s+(?:this\s+)?(?:conversation|discussion|chat|requirement|spec|context|what we (?:just )?talked about|it)\s+(?:in)?to\s+(?:a\s+)?(?:board\s+)?task\b|\bcreate\s+(?:a\s+)?task\s+from\s+(?:this\s+)?(?:conversation|discussion|chat|requirement|spec|context|what we (?:just )?talked about|thread)\b/i;
+
+/** Pattern matching explicit requests to place the current discussion onto the board or to-do list. */
+export const ADD_TO_BOARD_REGEX =
+  /\b(?:add|put|move|push|queue|turn|save)\s+(?:this|that|it|the\s+(?:conversation|discussion|chat|thread|requirement|spec))\s+(?:on|in|(?:in)?to)\s+(?:the\s+)?(?:task\s+)?(?:board|to-?do(?:\s+list)?|backlog)\b/i;
+
+const HYPOTHETICAL_CONVERT_REGEX =
+  /^(?:should\s+we|do\s+you\s+think|why\s+(?:did|would|should)|would\s+it\s+make\s+sense|is\s+it\s+worth|what\s+if\s+we)\b/i;
+
+/** True only when the message explicitly asks to convert the conversation into a board/to-do task. */
+export function isExplicitConvertToTask(text: string): boolean {
+  const trimmed = (text || '').trim();
+  if (!trimmed || HYPOTHETICAL_CONVERT_REGEX.test(trimmed)) return false;
+  return CONVERT_TO_TASK_REGEX.test(trimmed) || ADD_TO_BOARD_REGEX.test(trimmed);
+}
+
+const CONVERSATIONAL_QUESTION_LEAD_REGEX =
+  /^(?:what|which|who|whom|whose|why|how|when|where|is|are|am|was|were|do\s+you|does|did|have\s+you|has|would\s+you\s+think)\b/i;
+
+function isConversationalFallback(text: string): boolean {
+  if (PLEASANTRY_REGEX.test(text) || CASUAL_CHAT_REGEX.test(text)) return true;
+  if (IDENTITY_QUERY_REGEX.test(text) || WAKE_WORD_REGEX.test(text)) return true;
+  const directWorkQuestion =
+    REQUEST_PHRASE_REGEX.test(text) && (WORK_VERB_REGEX.test(text) || ACTION_VERB_REGEX.test(text));
+  if ((/\?\s*$/.test(text) || CONVERSATIONAL_QUESTION_LEAD_REGEX.test(text)) && !directWorkQuestion) {
+    return true;
+  }
+  return !text.includes('\n') && !hasActionableWorkSignal(text);
+}
 
 /** Pattern matching conversational queries asking what the system is currently doing, processing, or running */
 export const STATUS_QUERY_REGEX =
@@ -105,7 +142,7 @@ export function parseIntent(msg: InboundMessage, defaultApp?: string): ParsedInt
   }
 
   // Conversational transformation trigger: transform chat into a board task
-  if (CONVERT_TO_TASK_REGEX.test(text)) {
+  if (isExplicitConvertToTask(text)) {
     return { action: { kind: 'convert_to_task', text }, replyTarget: target };
   }
 
@@ -122,8 +159,8 @@ export function parseIntent(msg: InboundMessage, defaultApp?: string): ParsedInt
     return { action: { kind: 'reply', text }, replyTarget: target };
   }
 
-  // Very short text without a command: treat as a conversational reply
-  if (text.length < 10 && text.length > 0) {
+  // Very short text or casual/non-work text without a command: default to conversational reply
+  if (text.length > 0 && (text.length < 10 || isConversationalFallback(text))) {
     return { action: { kind: 'reply', text }, replyTarget: target };
   }
 

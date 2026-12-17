@@ -272,7 +272,7 @@ describe('Tier-1 intent classifier (local SLM)', () => {
     it('queues the task through the regex path when the local model is down', async () => {
       const { board, adapter, gateway } = setup(fixed(undefined).classifier);
       await gateway.start();
-      await adapter.handlePayload({ text: 'Refactor authentication service', user: 'eve', threadId: 't' });
+      await adapter.handlePayload({ text: 'Refactor authentication service\nMigrate sessions to signed JWTs', user: 'eve', threadId: 't' });
       await flush();
       expect(board.create).toHaveBeenCalledWith('godlion', expect.objectContaining({ title: 'Refactor authentication service' }));
     });

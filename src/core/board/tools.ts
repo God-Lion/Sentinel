@@ -86,12 +86,17 @@ export const boardCreateTaskTool = new FunctionTool({
   description:
     'Asks for a follow-up task to be added to the board, for another agent or the team to do later. Use it for work you found that ' +
     'is outside your own task: a defect you saw but should not fix now, a check someone else should run, the next step of a plan. ' +
+    'Before calling this tool, make sure intent, scope, target files/directory, testable acceptance criteria, target profile (`app`), and `highImpact` are resolved. ' +
     'The task is added only when your run finishes well, so you can ask more than once but the board limits how many it accepts. ' +
     'Write the description so someone who has not seen this run can act on it: what to do, where, and why. ' +
     'It never lowers how careful the work is: the approval gate you ask for stays, and a task inherits your own task\'s.',
   parameters: z.object({
     title: z.string().describe('Short title of the task'),
     description: z.string().describe('What to do, where in the workspace, and why. Whoever picks it up has not seen this run.'),
+    acceptanceCriteria: z
+      .array(z.string())
+      .optional()
+      .describe('Clear, testable acceptance criteria that define when the task is done.'),
     assignee: z
       .string()
       .optional()
@@ -107,6 +112,7 @@ export const boardCreateTaskTool = new FunctionTool({
     draft: {
       title: string;
       description: string;
+      acceptanceCriteria?: string[];
       assignee?: string;
       priority?: 'low' | 'normal' | 'high';
       targetDirectory?: string;
@@ -120,7 +126,12 @@ export const boardCreateTaskTool = new FunctionTool({
     const board = getBoardService();
     const taskId = getRunScope()?.initiativeId;
     if (!board || !taskId) return { status: 'ERROR', error: 'This run is not a task on the board, so it cannot add tasks to it.' };
-    const result = board.propose(taskId, draft, callerOf(context));
+    const criteria = (draft.acceptanceCriteria ?? []).map((c) => c.trim()).filter(Boolean);
+    const description =
+      criteria.length > 0 && !/acceptance\s+criteria/i.test(draft.description)
+        ? `${draft.description.trim()}\n\nAcceptance Criteria:\n${criteria.map((c) => `- ${c}`).join('\n')}`
+        : draft.description;
+    const result = board.propose(taskId, { ...draft, description }, callerOf(context));
     return result.queued
       ? { status: 'QUEUED', assignedTo: result.assignedTo, message: 'The task will be added to the board when this run finishes.' }
       : { status: 'REFUSED', reason: result.reason };

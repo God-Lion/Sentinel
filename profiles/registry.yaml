@@ -37,6 +37,7 @@ entries:
       - Build a CSV export for the reports page
       - Review this pull request for security problems
       - Write a PRD for a notification centre
+      - Fix JWT refresh 401 in src/core/channels/auth.ts with unit tests and high-impact review
     agents:
       - { name: software-engineer, capabilities: [code-implementation] }
       - { name: code-reviewer, capabilities: [code-review] }
@@ -110,6 +111,7 @@ entries:
     examples:
       - Break the website relaunch into milestones and tasks
       - What are the risks to the Q4 delivery date?
+      - Scope acceptance criteria, constraints, and high-impact risks before queuing sprint tasks
     agents:
       - { name: scrum-master, capabilities: [project-planning, task-breakdown, sprint-planning] }
       - { name: risk-officer, capabilities: [risk-assessment] }

@@ -28,15 +28,14 @@ import { recordChatTier, timeChatStage } from './chat_metrics.js';
 import { TurnStatus } from './turn_status.js';
 import { formatTaskList } from './task_list.js';
 import { placeTask } from '../a2a/task_placement.js';
-import { getA2ARuntime } from '../a2a/state.js';
 import { routerProfile } from '../board/router_profile.js';
-import { synthesizeTaskFromHistory } from './slm_dispatcher.js';
 import { getEntity } from '../entity/index.js';
-import { evaluateCognitiveLoad, computeSynapticThreshold } from '../config/bascule.js';
 import { useSnapshotSources, type SnapshotSources } from './system_snapshot.js';
 import { decisionReply, guestOf, trustCommand, trustReply } from './trust_chat.js';
 import { approvalMessage, type ApprovalBrief } from './approval_card.js';
 import { formatAlertOutbound, revisionReply } from './approval_dispatch.js';
+import { clearDraftForMessage, intakeKeyOf, PersistentIntakeDraftStore, type IntakeDraftStore } from './intake_store.js';
+import { handlePendingDraftReply, processConvertToTaskIntake, processInitiativeIntake, type IntakeDeps } from './intake.js';
 
 /** Sends a reply to the chat a message came from, with a richer version for channels that render markdown. */
 type Reply = (text: string, markdown?: string) => Promise<void>;
@@ -54,6 +53,8 @@ export interface ChannelGatewayOptions {
   intentClassifier?: IntentClassifier;
   /** Shared with whatever needs to know when the channels are quiet. A gateway makes its own when none is given. */
   activity?: ActivityWatcher;
+  /** Optional persistent/in-memory store for pending chat intake drafts. */
+  intakeStore?: IntakeDraftStore;
   log?: (level: 'info' | 'warn' | 'error', message: string) => void;
   now?: () => number;
 }
@@ -70,6 +71,7 @@ export class ChannelGateway {
   private readonly log: (level: 'info' | 'warn' | 'error', message: string) => void;
   /** When a person last spoke on any channel; what background work uses to know it is quiet, and to be told it is not. */
   readonly activity: ActivityWatcher;
+  private readonly intakeStore: IntakeDraftStore;
 
   private messageCount = 0;
   private lastActivityAt: number | null = null;
@@ -118,6 +120,7 @@ export class ChannelGateway {
     this.intentClassifier = options.intentClassifier;
     this.clock = options.now ?? Date.now;
     this.activity = options.activity ?? new ActivityWatcher(this.clock);
+    this.intakeStore = options.intakeStore ?? new PersistentIntakeDraftStore({ clock: this.clock });
     this.log = options.log ?? ((level, msg) => {
       const fn = level === 'error' ? console.error : level === 'warn' ? console.warn : console.log;
       fn(`[ChannelGateway] ${msg}`);
@@ -255,6 +258,38 @@ export class ChannelGateway {
     }
   }
 
+  private buildReplySender(
+    msg: InboundMessage,
+    status: TurnStatus,
+    signal?: AbortSignal
+  ): (target: { channel: ChannelId; threadId: string; replyTo?: string }, text: string, markdown?: string) => Promise<void> {
+    return async (target, text, markdown) => {
+      if (signal?.aborted) return;
+      status.done();
+      this.recordTurn(target.threadId, 'assistant', text);
+      if (msg.userId && msg.userId !== target.threadId) {
+        this.recordTurn(msg.userId, 'assistant', text);
+      }
+      try {
+        await this.send(target.channel, target.threadId, { text, markdown, replyTo: target.replyTo });
+      } catch (err: any) {
+        this.log('warn', `Could not send reply to ${target.channel}/${target.threadId}: ${err?.message ?? err}`);
+      }
+    };
+  }
+
+  private async maybeHandlePendingIntake(
+    msg: InboundMessage,
+    reply: (text: string, markdown?: string) => Promise<void>
+  ): Promise<boolean> {
+    const draftResult = await handlePendingDraftReply(this.intakeDeps(), msg, msg.text!, reply);
+    if (!draftResult.handled) return false;
+    if (draftResult.created) {
+      recordChatTier('deliberation', this.clock() - (typeof msg.timestamp === 'number' ? msg.timestamp : this.clock()));
+    }
+    return true;
+  }
+
   /** Normalises and routes an incoming chat message */
   async handleInbound(msg: InboundMessage): Promise<void> {
     const turnOpts = msg.channel === 'web' ? this.webAdapter?.turnOf(msg.replyTo) : undefined;
@@ -263,13 +298,10 @@ export class ChannelGateway {
 
     this.messageCount++;
     this.lastActivityAt = this.clock();
-    // First, before any routing: background work using the local models steps aside the moment a person speaks
     this.activity.touch(msg.channel);
-    // What the owner sees while the answer is worked out; only announced if it takes more than a moment
     const status = new TurnStatus(msg.channel === 'web' ? this.webAdapter?.statusSink(msg.replyTo) : undefined);
     status.set('understanding');
 
-    // Record user turn in conversational buffer
     if (msg.text) {
       this.recordTurn(msg.threadId, 'user', msg.text);
       if (msg.userId && msg.userId !== msg.threadId) {
@@ -282,10 +314,8 @@ export class ChannelGateway {
       userName: msg.userName,
       threadId: msg.threadId,
     });
-
     if (signal?.aborted) return;
 
-    // The owner settling what waits ("approve", "extend 5") is understood by rules, before any model, and only while something does wait
     const pending = trustReply(msg, this.isVoice(msg));
     const settled = pending instanceof Promise ? await pending : pending;
     if (settled) {
@@ -296,10 +326,16 @@ export class ChannelGateway {
       return;
     }
 
+    const replyToTarget = this.buildReplySender(msg, status, signal);
+    const trimmedText = msg.text?.trim() ?? '';
+    if (trimmedText && !trimmedText.startsWith('/') && this.intakeStore.get(intakeKeyOf(msg))) {
+      const handled = await this.maybeHandlePendingIntake(msg, (text, markdown) =>
+        replyToTarget({ channel: msg.channel, threadId: msg.threadId, replyTo: msg.replyTo }, text, markdown)
+      );
+      if (handled) return;
+    }
     if (signal?.aborted) return;
 
-    // Speculative prefetch (L5): start hippocampus context assembly in parallel with SLM classification.
-    // Non-command messages overwhelmingly end up as 'reply'; if classification picks a different action the promise is discarded.
     const isVoice = Boolean(turnOpts?.voice);
     const prefetchPromise = msg.text && !msg.text.trimStart().startsWith('/')
       ? speculativePrefetch(msg.text.trim(), (msg as { deadlineAt?: number }).deadlineAt, isVoice)
@@ -307,43 +343,36 @@ export class ChannelGateway {
     const intent = this.intentClassifier
       ? await resolveIntent(msg, this.defaultApp, this.intentClassifier, signal, isVoice)
       : parseIntent(msg, this.defaultApp);
-    const { action, replyTarget } = intent;
-
     if (signal?.aborted) return;
 
-    const reply = async (text: string, markdown?: string) => {
-      if (signal?.aborted) return;
-      status.done();
-      // Record assistant turn in conversational buffer
-      this.recordTurn(replyTarget.threadId, 'assistant', text);
-      if (msg.userId && msg.userId !== replyTarget.threadId) {
-        this.recordTurn(msg.userId, 'assistant', text);
-      }
-      try {
-        await this.send(replyTarget.channel, replyTarget.threadId, {
-          text,
-          markdown,
-          replyTo: replyTarget.replyTo,
-        });
-      } catch (err: any) {
-        this.log('warn', `Could not send reply to ${replyTarget.channel}/${replyTarget.threadId}: ${err?.message ?? err}`);
-      }
-    };
+    await this.dispatchResolvedAction(msg, intent.action, intent.replyTarget, replyToTarget, status, turnOpts, signal, prefetchPromise);
+  }
 
+  private async dispatchResolvedAction(
+    msg: InboundMessage,
+    action: Awaited<ReturnType<typeof resolveIntent>>['action'],
+    replyTarget: { channel: ChannelId; threadId: string; replyTo?: string },
+    replyToTarget: (target: { channel: ChannelId; threadId: string; replyTo?: string }, text: string, markdown?: string) => Promise<void>,
+    status: TurnStatus,
+    turnOpts: { signal?: AbortSignal; voice?: boolean } | undefined,
+    signal: AbortSignal | undefined,
+    prefetchPromise: ReturnType<typeof speculativePrefetch> | undefined
+  ): Promise<void> {
+    const reply = (text: string, markdown?: string) => replyToTarget(replyTarget, text, markdown);
     switch (action.kind) {
       case 'command':
         await this.handleCommand(msg, action.command, action.args, reply);
         break;
-
       case 'convert_to_task':
         await this.handleConvertToTask(msg, reply);
         break;
-
-      case 'initiative':
-        await this.handleInitiative(action.initiative, action.app, reply);
-        recordChatTier('deliberation', this.clock() - (typeof msg.timestamp === 'number' ? msg.timestamp : this.clock()));
+      case 'initiative': {
+        const res = await this.handleInitiative(action.initiative, action.app, reply, msg);
+        if (res?.created) {
+          recordChatTier('deliberation', this.clock() - (typeof msg.timestamp === 'number' ? msg.timestamp : this.clock()));
+        }
         break;
-
+      }
       case 'reply': {
         const sensoryReply = await timeChatStage('reply:total', () => sensoryResponder.generateReply(sensoryReplyOptions({
           msg,
@@ -359,7 +388,6 @@ export class ChannelGateway {
         await reply(sensoryReply);
         break;
       }
-
       case 'ignore':
         status.done();
         this.log('info', `Ignored a message from ${msg.channel}/${msg.threadId} the intent classifier judged to be noise`);
@@ -484,6 +512,7 @@ export class ChannelGateway {
   private async cmdClear(msg: InboundMessage, command: string, args: Record<string, unknown>, reply: Reply): Promise<void> {
     this.clearSessionHistory(msg.threadId);
     if (msg.userId) this.clearSessionHistory(msg.userId);
+    clearDraftForMessage(this.intakeStore, msg);
     const text = await sensoryResponder.handleCommand(command, args);
     await reply(text, text);
   }
@@ -679,116 +708,27 @@ export class ChannelGateway {
     await this.send(channelId, threadId, approvalMessage(brief));
   }
 
+  private intakeDeps(): IntakeDeps {
+    return {
+      board: this.board,
+      launcher: this.launcher,
+      defaultApp: this.defaultApp,
+      intakeStore: this.intakeStore,
+      clock: this.clock,
+      log: this.log,
+      guestOf: (msg) => this.guest(msg),
+    };
+  }
+
   private async handleInitiative(
     initiative: Record<string, unknown>,
     app: string | undefined,
-    reply: (text: string, markdown?: string) => Promise<void>
-  ): Promise<void> {
-    const title = String(initiative.title ?? 'Chat initiative');
-    const description = String(initiative.description ?? '');
-
-    // Natural-language goal detection: "Goal: Reconcile Q3 Expenses"
-    const isGoal = /^goal:\s*/i.test(title) || /^goal:\s*/i.test(description);
-    if (isGoal && this.board && typeof (this.board as any).createGoal === 'function') {
-      const targetApp = app ?? this.defaultApp ?? 'assistant';
-      const goalTitle = title.replace(/^goal:\s*/i, '').trim() || title;
-      const goalDesc = description.replace(/^goal:\s*/i, '').trim() || goalTitle;
-      const goal = (this.board as any).createGoal(targetApp, {
-        title: goalTitle,
-        description: goalDesc,
-        successCriteria: [goalTitle],
-      });
-      const text = `🎯 Created business goal "${goal.title}" [${goal.id}] on the board.`;
-      const md = `🎯 *Business Goal Queued on Board*\n*Goal*: ${goal.title}\n*ID*: \`${goal.id}\`\n\nThe autonomous engine will decompose and drive milestones toward this goal.`;
-      await reply(text, md);
-      return;
-    }
-
-    // Synaptic Signal Gating & Bascule Check
-    let escalatedToFrontier = false;
-    try {
-      const metrics = await evaluateCognitiveLoad({
-        text: `${title} ${description}`,
-        files: Array.isArray(initiative.files) ? (initiative.files as string[]) : undefined,
-      });
-      const synapticGating = computeSynapticThreshold(metrics);
-      if (synapticGating.targetTier === 'frontier') {
-        escalatedToFrontier = true;
-        this.log('info', `Synaptic bascule triggered for "${title}": ${synapticGating.reason} (Escalating to Frontier tier)`);
-        initiative.targetTier = 'frontier';
-      }
-    } catch {
-      // Non-fatal evaluation
-    }
-
-    let targetApp = app ?? this.defaultApp ?? (this.launcher ? this.launcher.defaultApp() : 'assistant');
-    let taskTitle = title;
-    let taskDescription = description || title;
-    if (targetApp === routerProfile()) {
-      const runtime = getA2ARuntime();
-      if (runtime) {
-        const placed = await placeTask(`${title}. ${description}`, runtime);
-        if (placed.kind === 'placed') {
-          targetApp = placed.app;
-          if (placed.explicit) {
-            const lines = placed.text.split('\n').map((l) => l.trim()).filter(Boolean);
-            taskTitle = (lines[0] ?? placed.text).slice(0, 200);
-            taskDescription = lines.slice(1).join('\n') || placed.text;
-          }
-        } else {
-          const wantsCodeWork =
-            initiative.domain === 'engineering' ||
-            /\b(codebase|repo(?:sitory)?|source\s*code|src\/|refactor|bug|test|architecture|module)\b/i.test(`${title} ${description}`);
-          if (wantsCodeWork) {
-            const known = runtime.registry().list().map((e) => e.id);
-            const preferred = ['software-engineering', 'godlion', 'engineering'].find((id) => known.includes(id));
-            if (preferred) targetApp = preferred;
-          }
-        }
-      }
-    }
-
-    if (this.board) {
-      try {
-        const task = this.board.create(targetApp, {
-          title: taskTitle,
-          description: taskDescription,
-          origin: 'human',
-          requestedBy: String(initiative.requestedBy ?? 'chat'),
-          ...(escalatedToFrontier && { highImpact: true, priority: 2 }),
-        });
-
-        const confirmation = sensoryResponder.formatInitiativeConfirmation(task.id, task.title);
-        await reply(confirmation.text, confirmation.markdown);
-        return;
-      } catch (err: any) {
-        await reply(`Failed to queue task on board: ${err?.message ?? err}`);
-        return;
-      }
-    }
-
-    if (this.launcher) {
-      try {
-        const launchPromise = this.launcher.launch(targetApp, {
-          ...initiative,
-          title: taskTitle,
-          description: taskDescription,
-        });
-        void launchPromise.catch((err) => {
-          this.log('error', `Direct launch failed: ${err?.message ?? err}`);
-        });
-        await reply(`🚀 Initiative "${taskTitle}" submitted to ${targetApp}.`);
-        return;
-      } catch (err: any) {
-        await reply(`Failed to launch initiative: ${err?.message ?? err}`);
-        return;
-      }
-    }
-
-    await reply('No board or workflow launcher available to handle this request.');
+    reply: (text: string, markdown?: string) => Promise<void>,
+    msg?: InboundMessage
+  ): Promise<{ created: boolean }> {
+    return processInitiativeIntake(this.intakeDeps(), initiative, app, reply, msg);
   }
 
-  /** Synthesizes conversation history into a structured Task and injects it into BoardService */
   /**
    * Where a task made from chat belongs. When this gateway serves the personal assistant, Seraph's router picks the specialist profile
    * (or the owner names one with `@profile`); two equally good fits are put to the owner, and nothing is created until they choose.
@@ -813,12 +753,6 @@ export class ChannelGateway {
     msg: InboundMessage,
     reply: (text: string, markdown?: string) => Promise<void>
   ): Promise<void> {
-    if (!this.board) {
-      await reply('Task board is not enabled on this server.');
-      return;
-    }
-
-    // 1. Gather chat history from thread or user buffer
     let history = this.getSessionHistory(msg.threadId);
     if (history.length === 0 && msg.userId) {
       history = this.getSessionHistory(msg.userId);
@@ -826,51 +760,7 @@ export class ChannelGateway {
     if (history.length === 0 && msg.text) {
       history = [{ role: 'user', content: msg.text, timestamp: this.clock() }];
     }
-
-    // 2. Synthesize task attributes using local SLM (or deterministic fallback)
-    const taskDraft = await synthesizeTaskFromHistory(history, msg.text);
-
-    // 3. Determine target app (the specialist Seraph routes it to) and valid assignee
-    const placed = await this.placeFromChat(`${taskDraft.title}. ${taskDraft.description}`, reply);
-    if (!placed) return;
-    const targetApp = placed.app;
-    let assignee: { kind: 'team' } | { kind: 'agent'; agentId: string } = { kind: 'team' };
-    if (taskDraft.assignee && taskDraft.assignee !== 'team') {
-      const assignable = this.launcher ? this.launcher.assignableAgents(targetApp) : [];
-      if (assignable.includes(taskDraft.assignee)) {
-        assignee = { kind: 'agent', agentId: taskDraft.assignee };
-      } else {
-        assignee = { kind: 'team' };
-      }
-    }
-
-    // 4. Dispatch to Board Service
-    try {
-      const boardTask = this.board.create(targetApp, {
-        title: taskDraft.title,
-        description: taskDraft.description,
-        targetDirectory: taskDraft.targetDirectory || 'src',
-        assignee,
-        status: 'todo',
-        origin: 'human',
-        createdBy: `chat:${msg.userName ?? msg.userId ?? 'operator'}`,
-      }, ...this.guest(msg));
-
-      // 5. Send confirmation back to user
-      const assigneeLabel = boardTask.assignee?.kind === 'agent' ? boardTask.assignee.agentId : 'Team';
-      const replyText = `✅ Created Task \`${boardTask.id}\` on the Board (To Do: Assigned to ${assigneeLabel})${placed.routed ? ` · profile: ${targetApp}` : ''}`;
-      const md = [
-        '📋 **Task Created on Board**',
-        `- **ID:** \`${boardTask.id}\``,
-        `- **Title:** ${boardTask.title}`,
-        `- **Assignee:** ${assigneeLabel}`,
-        `- **Status:** To Do`,
-      ].join('\n');
-
-      await reply(replyText, md);
-    } catch (err: any) {
-      await reply(`Failed to create task on board: ${err?.message ?? err}`);
-    }
+    await processConvertToTaskIntake(this.intakeDeps(), msg, history, reply);
   }
 }
 

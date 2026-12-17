@@ -21,3 +21,25 @@ export const ACTION_VERB_REGEX =
 /** Phrases that turn a question into a request ("can you check the build?", "why don't you fix it?"), whatever the verb is. */
 export const REQUEST_PHRASE_REGEX =
   /\b(?:(?:can|could|would|will)\s+you|please|let'?s|i\s+(?:want|need|would\s+like)|you\s+(?:should|need\s+to|must|have\s+to)|why\s+don'?t\s+you|how\s+about|go\s+ahead|make\s+sure|don'?t\s+forget)\b/i;
+
+/** Casual check-ins and personal small-talk remarks that are never board work or tool commands. */
+export const CASUAL_CHAT_REGEX =
+  /^(?:(?:hey|hi|hello|yo|howdy)[,!.\s]+)*(?:what(?:'s|\s+is)\s+up|wassup|sup|how(?:'s|\s+is)\s+(?:it\s+going|everything|your\s+day|life|things)|how\s+(?:are\s+you|r\s+u|have\s+you\s+been)|just\s+(?:checking\s+in|saying\s+hi|hanging\s+out|chilling|thinking\s+out\s+loud)|i(?:'m|\s+am|\s+feel)\s+(?:tired|exhausted|sleepy|bored|good|great|fine|okay|ok|busy|stressed|happy|sad)(?:\s+(?:today|now|lately|right\s+now))?|(?:i\s+)?had\s+a\s+(?:long|rough|tough|great|good|busy)\s+day)[?!.\s]*$/i;
+
+/** Additional domain/specialist work verbs beyond WORK_VERB_REGEX and ACTION_VERB_REGEX. */
+export const EXTENDED_WORK_VERB_REGEX =
+  /\b(?:draft|research|prepare|summari[sz]e|compile|compare|find|plan|audit|inspect|review|scan|reconcile|estimate|storyboard|provision|grant|design|debug|optimi[sz]e|improve|clean|export|proofread|break|assess|verify|test|upgrade|heal|conduct|perform|evaluate|write|migrate)\b/i;
+
+/** True when a message carries an actionable work signal (verb, request phrase, Goal:, or @profile). */
+export function hasActionableWorkSignal(text: string): boolean {
+  const trimmed = (text || '').trim();
+  if (!trimmed) return false;
+  return (
+    WORK_VERB_REGEX.test(trimmed) ||
+    ACTION_VERB_REGEX.test(trimmed) ||
+    REQUEST_PHRASE_REGEX.test(trimmed) ||
+    EXTENDED_WORK_VERB_REGEX.test(trimmed) ||
+    /^goal:\s*/i.test(trimmed) ||
+    /^@[a-z0-9][a-z0-9_-]*[\s:,]+/i.test(trimmed)
+  );
+}

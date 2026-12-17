@@ -239,6 +239,12 @@ export class ChatStore {
           created_at INTEGER NOT NULL,
           updated_at INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS chat_intake_drafts (
+          draft_key TEXT PRIMARY KEY,
+          payload TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
       `);
       this.migrate(this.conn);
       this.conn.exec(`
@@ -528,6 +534,38 @@ export class ChatStore {
     return this.db
       .prepare("UPDATE chat_messages SET status = 'interrupted', updated_at = ?, content = CASE WHEN content = '' THEN 'The server restarted before this answer was finished. Ask again to retry.' ELSE content END WHERE status = 'pending'")
       .run(this.clock()).changes;
+  }
+
+  // ---- pending intake drafts ----
+
+  /** Returns a persisted intake draft by key, or undefined if absent. */
+  getIntakeDraft(draftKey: string): { payload: string; createdAt: number; updatedAt: number } | undefined {
+    const row = this.db
+      .prepare('SELECT payload, created_at, updated_at FROM chat_intake_drafts WHERE draft_key = ?')
+      .get(draftKey) as { payload: string; created_at: number; updated_at: number } | undefined;
+    return row ? { payload: row.payload, createdAt: row.created_at, updatedAt: row.updated_at } : undefined;
+  }
+
+  /** Inserts or updates a pending intake draft keyed by conversation/thread. */
+  upsertIntakeDraft(draftKey: string, payload: string, createdAt: number, updatedAt: number): void {
+    this.db
+      .prepare(
+        `INSERT INTO chat_intake_drafts (draft_key, payload, created_at, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(draft_key) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at`
+      )
+      .run(draftKey, payload, createdAt, updatedAt);
+  }
+
+  /** Removes a pending intake draft once promoted, cancelled, or cleared. */
+  deleteIntakeDraft(draftKey: string): void {
+    this.db.prepare('DELETE FROM chat_intake_drafts WHERE draft_key = ?').run(draftKey);
+  }
+
+  /** Deletes stale intake drafts older than `olderThanMs` relative to the store clock. */
+  pruneIntakeDrafts(olderThanMs: number): number {
+    const cutoff = this.clock() - Math.max(0, olderThanMs);
+    return this.db.prepare('DELETE FROM chat_intake_drafts WHERE updated_at < ?').run(cutoff).changes;
   }
 }
 
