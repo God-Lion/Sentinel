@@ -28,6 +28,7 @@ import { recordChatTier, timeChatStage } from './chat_metrics.js';
 import { TurnStatus } from './turn_status.js';
 import { formatTaskList } from './task_list.js';
 import { placeTask } from '../a2a/task_placement.js';
+import { getA2ARuntime } from '../a2a/state.js';
 import { routerProfile } from '../board/router_profile.js';
 import { synthesizeTaskFromHistory } from './slm_dispatcher.js';
 import { getEntity } from '../entity/index.js';
@@ -720,12 +721,38 @@ export class ChannelGateway {
       // Non-fatal evaluation
     }
 
+    let targetApp = app ?? this.defaultApp ?? (this.launcher ? this.launcher.defaultApp() : 'assistant');
+    let taskTitle = title;
+    let taskDescription = description || title;
+    if (targetApp === routerProfile()) {
+      const runtime = getA2ARuntime();
+      if (runtime) {
+        const placed = await placeTask(`${title}. ${description}`, runtime);
+        if (placed.kind === 'placed') {
+          targetApp = placed.app;
+          if (placed.explicit) {
+            const lines = placed.text.split('\n').map((l) => l.trim()).filter(Boolean);
+            taskTitle = (lines[0] ?? placed.text).slice(0, 200);
+            taskDescription = lines.slice(1).join('\n') || placed.text;
+          }
+        } else {
+          const wantsCodeWork =
+            initiative.domain === 'engineering' ||
+            /\b(codebase|repo(?:sitory)?|source\s*code|src\/|refactor|bug|test|architecture|module)\b/i.test(`${title} ${description}`);
+          if (wantsCodeWork) {
+            const known = runtime.registry().list().map((e) => e.id);
+            const preferred = ['software-engineering', 'godlion', 'engineering'].find((id) => known.includes(id));
+            if (preferred) targetApp = preferred;
+          }
+        }
+      }
+    }
+
     if (this.board) {
       try {
-        const targetApp = app ?? this.defaultApp ?? 'assistant';
         const task = this.board.create(targetApp, {
-          title,
-          description: description || title,
+          title: taskTitle,
+          description: taskDescription,
           origin: 'human',
           requestedBy: String(initiative.requestedBy ?? 'chat'),
           ...(escalatedToFrontier && { highImpact: true, priority: 2 }),
@@ -742,12 +769,15 @@ export class ChannelGateway {
 
     if (this.launcher) {
       try {
-        const targetApp = app ?? this.defaultApp ?? (this.launcher ? this.launcher.defaultApp() : 'assistant');
-        const launchPromise = this.launcher.launch(targetApp, initiative);
+        const launchPromise = this.launcher.launch(targetApp, {
+          ...initiative,
+          title: taskTitle,
+          description: taskDescription,
+        });
         void launchPromise.catch((err) => {
           this.log('error', `Direct launch failed: ${err?.message ?? err}`);
         });
-        await reply(`🚀 Initiative "${title}" submitted to ${targetApp}.`);
+        await reply(`🚀 Initiative "${taskTitle}" submitted to ${targetApp}.`);
         return;
       } catch (err: any) {
         await reply(`Failed to launch initiative: ${err?.message ?? err}`);

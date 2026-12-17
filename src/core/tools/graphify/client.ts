@@ -700,27 +700,10 @@ export class GraphifyClient {
     };
   }
 
-  /**
-   * Computes comprehensive topology statistics (nodes, edges, communities, God Nodes).
-   */
-  public async getStats(): Promise<GraphStats> {
-    const start = performance.now();
-    await this.loadGraph();
+  private computeStats(): Omit<GraphStats, 'latencyMs'> | null {
+    if (!this.graphData) return null;
+    if (this.cachedStats) return this.cachedStats;
 
-    if (!this.graphData) {
-      return {
-        totalNodes: 0,
-        totalEdges: 0,
-        totalCommunities: 0,
-        communities: {},
-        godNodes: [],
-        fileBreakdown: {},
-        loadedFrom: 'none',
-        latencyMs: Math.round(performance.now() - start),
-      };
-    }
-
-    if (this.cachedStats) return { ...this.cachedStats, latencyMs: Math.round(performance.now() - start) };
     const communities: Record<number, number> = {};
     const fileBreakdown: Record<string, number> = {};
     const degrees: { id: string; label: string; degree: number; source_file: string }[] = [];
@@ -742,9 +725,7 @@ export class GraphifyClient {
 
     degrees.sort((a, b) => b.degree - a.degree);
     const godNodes = degrees.slice(0, 10);
-    this.cachedStats = { totalNodes: this.graphData.nodes?.length || 0, totalEdges: this.graphData.links?.length || 0, totalCommunities: Object.keys(communities).length, communities, godNodes, fileBreakdown, loadedFrom: this.primaryPath };
-
-    return {
+    this.cachedStats = {
       totalNodes: this.graphData.nodes?.length || 0,
       totalEdges: this.graphData.links?.length || 0,
       totalCommunities: Object.keys(communities).length,
@@ -752,6 +733,42 @@ export class GraphifyClient {
       godNodes,
       fileBreakdown,
       loadedFrom: this.primaryPath,
+    };
+    return this.cachedStats;
+  }
+
+  /**
+   * Synchronous stats snapshot using whatever graph was already loaded from disk (for prompt snapshots).
+   */
+  public getStatsSync(): Omit<GraphStats, 'latencyMs'> | null {
+    this.ensureLoadedSync();
+    if (!this.hasRealGraph) return null;
+    return this.computeStats();
+  }
+
+  /**
+   * Computes comprehensive topology statistics (nodes, edges, communities, God Nodes).
+   */
+  public async getStats(): Promise<GraphStats> {
+    const start = performance.now();
+    await this.loadGraph();
+
+    const stats = this.computeStats();
+    if (!stats) {
+      return {
+        totalNodes: 0,
+        totalEdges: 0,
+        totalCommunities: 0,
+        communities: {},
+        godNodes: [],
+        fileBreakdown: {},
+        loadedFrom: 'none',
+        latencyMs: Math.round(performance.now() - start),
+      };
+    }
+
+    return {
+      ...stats,
       latencyMs: Math.round(performance.now() - start),
     };
   }

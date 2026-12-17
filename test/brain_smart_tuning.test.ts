@@ -1,5 +1,7 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CHAT_RULES_CORE,
@@ -8,6 +10,9 @@ import {
 } from '../src/core/channels/chat_prompt.js';
 import { getAssistantProfileContext } from '../src/core/channels/identity.js';
 import { LocalSlmClassifier } from '../src/core/channels/intent_classifier.js';
+import { classifyReflex } from '../src/core/channels/reflex.js';
+import { ChannelGateway } from '../src/core/channels/gateway.js';
+import { buildSystemSnapshot } from '../src/core/channels/system_snapshot.js';
 import { voicePrimingEnabled } from '../src/core/channels/voice_primer.js';
 import {
   callLmStudio,
@@ -16,6 +21,10 @@ import {
   resetSlmDispatcherForTesting,
   voiceUsesPrimary,
 } from '../src/core/channels/slm_dispatcher.js';
+import { useA2ARuntime } from '../src/core/a2a/state.js';
+import { getWorkspaceRoot, setWorkspaceRoot } from '../src/core/runtime/tools.js';
+import { buildMcpCatalog } from '../src/core/tools/mcp/catalog.js';
+import { normalizeSingleServer } from '../src/core/tools/mcp/normalizer.js';
 import { readChatStream } from '../src/core/utils/deepseek_llm.js';
 
 describe('synthetic brain persona and rules', () => {
@@ -227,5 +236,99 @@ describe('GPU primary voice routing and independent classifier routing', () => {
         new Promise((resolve) => secondaryServer.close(resolve)),
       ]);
     }
+  });
+});
+
+describe('codebase snapshot awareness, delegation, and cross-platform MCP config', () => {
+  afterEach(() => {
+    useA2ARuntime(undefined);
+    vi.restoreAllMocks();
+  });
+
+  it('includes connected repo structure and Graphify stats in buildSystemSnapshot as prose', () => {
+    const prevRoot = getWorkspaceRoot();
+    setWorkspaceRoot(process.cwd());
+    try {
+      const snap = buildSystemSnapshot({
+        text: 'How is this codebase structured and what does graphify show?',
+        budgetChars: 12_000,
+        toon: true,
+      });
+      expect(snap.topics).toContain('codebase');
+      expect(snap.text).toContain('Connected codebase & architecture');
+      expect(snap.text).toContain('agent_pipline');
+      expect(snap.text).toContain('src/:');
+      expect(snap.text).toContain('Code graph (graphify):');
+      // Prose only: no TOON legend forced by the codebase section
+      expect(snap.text).not.toContain('Tables:');
+    } finally {
+      setWorkspaceRoot(prevRoot);
+    }
+  });
+
+  it('does not trap codebase audit/review/inspect/scan questions in classifyReflex', () => {
+    for (const q of [
+      'Could you audit your codebase?',
+      'Can you review our src/ directory?',
+      'Could you inspect the repository for bugs?',
+      'Can you scan our codebase for issues?',
+    ]) {
+      expect(classifyReflex(q), q).toBeUndefined();
+    }
+    expect(classifyReflex('How does the approval gate work?')).toEqual({ intent: 'chat', via: 'rules' });
+  });
+
+  it('delegates codebase initiatives away from assistant to an engineering profile via A2A', async () => {
+    const created: Array<{ app: string; title: string }> = [];
+    const board = {
+      create: vi.fn((app: string, input: { title: string }) => {
+        created.push({ app, title: input.title });
+        return { id: 'TASK-CODE1', title: input.title };
+      }),
+    };
+    const fakeRuntime = {
+      registry: () => ({
+        list: () => [{ id: 'assistant' }, { id: 'software-engineering' }, { id: 'godlion' }],
+      }),
+      contextFor: () => ({ trace_id: 'trace-1' }),
+      router: {
+        route: vi.fn(async () => ({
+          outcome: 'route',
+          chosen: { profile: 'software-engineering' },
+          candidates: [{ profile: 'software-engineering' }],
+          reason: 'Codebase analysis belongs in software-engineering',
+        })),
+      },
+    };
+    useA2ARuntime(fakeRuntime as any);
+
+    const gateway = new ChannelGateway({ board: board as any, defaultApp: 'assistant' });
+    await (gateway as any).handleInitiative(
+      { title: 'Analyze codebase architecture', description: 'Inspect src/core modules', domain: 'engineering' },
+      'assistant',
+      async () => {}
+    );
+    expect(created).toEqual([{ app: 'software-engineering', title: 'Analyze codebase architecture' }]);
+  });
+
+  it('keeps repo .mcp.json cross-platform and clean of Windows paths or broken placeholders', async () => {
+    const rawText = readFileSync(resolve(process.cwd(), '.mcp.json'), 'utf8');
+    expect(rawText).not.toMatch(/C:\/Users\//i);
+    expect(rawText).not.toContain('[IP_ADDRESS]');
+    expect(rawText).not.toContain('VOTRE_CLE_API_ICI');
+    expect(rawText).not.toContain('votre_base');
+    expect(rawText).not.toContain('mysql_mcp_server.exe');
+
+    const catalog = await buildMcpCatalog(resolve(process.cwd(), '.mcp.json'));
+    expect(catalog.findings).toEqual([]);
+    expect(catalog.status).toBe('SUCCESS');
+
+    const winServerOnLinux = normalizeSingleServer(
+      'context7',
+      { command: 'node', args: ['C:/Users/bicoz/node_modules/@upstash/context7-mcp/dist/index.js'] },
+      'mcpServers_block',
+      'linux'
+    );
+    expect(winServerOnLinux.problem).toMatch(/Windows-only path/i);
   });
 });

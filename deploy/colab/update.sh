@@ -22,6 +22,7 @@ cd "${REPO_ROOT}"
 BRANCH=""
 FORCE_INSTALL=0
 RESTART_OLLAMA=0
+REFRESH_GRAPH=0
 API_PORT_ARG=""
 TIMEOUT_SEC=60
 
@@ -38,6 +39,10 @@ while [ $# -gt 0 ]; do
       ;;
     --restart-ollama)
       RESTART_OLLAMA=1
+      shift
+      ;;
+    --refresh-graph)
+      REFRESH_GRAPH=1
       shift
       ;;
     --api-port)
@@ -58,6 +63,7 @@ Options:
   --branch <name>    Git branch to pull from origin (default: current branch or main)
   --install          Force `pnpm install` even if package manifests did not change
   --restart-ollama   Restart Ollama with updated GPU context/KV settings and pre-warm models
+  --refresh-graph    Ensure graphify[mcp] is installed and refresh graphify-out/graph.json
   --api-port <port>  API health-check port (default: SERVER_PORT from .env or 8787)
   --timeout <sec>    Seconds to wait for API server health (default: 60)
   -h, --help         Show this help message
@@ -138,12 +144,35 @@ ensure_env_default OLLAMA_CONTEXT_LENGTH 16384
 ensure_env_default OLLAMA_KV_CACHE_TYPE q8_0
 ensure_env_default LOCAL_LLM_CONTEXT_LENGTH 16384
 ensure_env_default PIPELINE_WORKSPACE "${REPO_ROOT}"
+ensure_env_default PIPELINE_ALLOWED_ROOTS "${REPO_ROOT}"
+ensure_env_default GODLION_ALLOWED_ROOTS "${REPO_ROOT}"
+ensure_env_default SOFTWARE_ENGINEERING_ALLOWED_ROOTS "${REPO_ROOT}"
+ensure_env_default IMPROVER_ALLOWED_ROOTS "${REPO_ROOT}"
+ensure_env_default PIPELINE_GRAPH_LIVE_REFRESH 1
+ensure_env_default PIPELINE_SELF_IMPROVEMENT 1
 ensure_env_default VOICE_SLM_PROVIDER primary
 ensure_env_default CLASSIFY_SLM_PROVIDER secondary
 ensure_env_default PIPELINE_CHAT_THINKING auto
+ensure_env_default PIPELINE_CHAT_BASE_CHARS 8000
+ensure_env_default PIPELINE_CHAT_CONTEXT_CHARS 20000
+ensure_env_default PIPELINE_CHAT_FOCUS_CHARS 4000
+ensure_env_default PIPELINE_CHAT_CONTEXT_CHARS_VOICE 4000
 ensure_env_default PIPELINE_CHAT_MAX_TOKENS 1500
 ensure_env_default PIPELINE_VOICE_MAX_TOKENS 260
 ensure_env_default VOICE_SPOKEN_CHARS 450
+
+if [ "${REFRESH_GRAPH}" -eq 1 ]; then
+  if ! python3 -c "import graphify" >/dev/null 2>&1; then
+    echo "▶ Installing graphifyy[mcp]..."
+    (pip install -q "graphifyy[mcp]" 2>/dev/null || pip3 install -q "graphifyy[mcp]" 2>/dev/null || true)
+  fi
+  echo "▶ Refreshing Graphify code graph..."
+  if command -v graphify >/dev/null 2>&1; then
+    graphify update . || true
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -m graphify extract src --code-only || true
+  fi
+fi
 
 if [ "${RESTART_OLLAMA}" -eq 1 ]; then
   OLLAMA_LOG="/content/ollama.log"

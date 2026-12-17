@@ -51,11 +51,12 @@
     },
     "context7": {
       "args": [
-        "C:/Users/bicoz/node_modules/@upstash/context7-mcp/dist/index.js",
+        "-y",
+        "@upstash/context7-mcp",
         "--api-key",
         "${CONTEXT7_API_KEY}"
       ],
-      "command": "node",
+      "command": "npx",
       "disabled": false,
       "read": [
         "resolve-library-id",
@@ -78,9 +79,10 @@
     },
     "github": {
       "args": [
-        "C:/Users/bicoz/node_modules/@modelcontextprotocol/server-github/dist/index.js"
+        "-y",
+        "@modelcontextprotocol/server-github"
       ],
-      "command": "node",
+      "command": "npx",
       "env": {
         "GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_PERSONAL_ACCESS_TOKEN}"
       },
@@ -98,9 +100,10 @@
     },
     "mui-mcp": {
       "args": [
-        "C:/Users/bicoz/node_modules/@mui/mcp/dist/stdio.cjs.js"
+        "-y",
+        "@mui/mcp"
       ],
-      "command": "node",
+      "command": "npx",
       "read": [
         "fetchDocs",
         "useMuiDocs"
@@ -110,7 +113,7 @@
       "args": [
         "--from",
         "mysql-mcp-server",
-        "mysql_mcp_server.exe"
+        "mysql-mcp-server"
       ],
       "command": "uvx",
       "disabled": true,
@@ -124,9 +127,11 @@
     },
     "redis": {
       "args": [
-        "C:/Users/bicoz/node_modules/@liangshanli/mcp-server-redis/bin/cli.js"
+        "-y",
+        "@liangshanli/mcp-server-redis"
       ],
-      "command": "node",
+      "command": "npx",
+      "disabled": true,
       "env": {
         "HOST": "127.0.0.1",
         "PORT": "6379"
@@ -140,14 +145,6 @@
         "chrome-devtools-mcp@latest"
       ],
       "env": {}
-    },
-    "chrome-devtools": {
-      "args": [
-        "-y",
-        "chrome-devtools-mcp@latest",
-        "--browser-url=http://[IP_ADDRESS]"
-      ],
-      "command": "npx"
     },
     "parallel-search": {
       "$typeName": "exa.cascade_plugins_pb.CascadePluginCommandTemplate",
@@ -209,8 +206,9 @@
       "args": [
         "-y",
         "@modelcontextprotocol/server-postgres",
-        "postgresql://postgres:password@localhost:5432/votre_base"
-      ]
+        "${POSTGRES_URL}"
+      ],
+      "disabled": true
     },
     "sequential-thinking": {
       "command": "npx",
@@ -225,8 +223,9 @@
         "-y",
         "@modelcontextprotocol/server-brave-search"
       ],
+      "disabled": true,
       "env": {
-        "BRAVE_API_KEY": "VOTRE_CLE_API_ICI"
+        "BRAVE_API_KEY": "${BRAVE_SEARCH_API_KEY}"
       }
     },
     "composio": {

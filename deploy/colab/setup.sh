@@ -61,9 +61,23 @@ if ! command -v cloudflared >/dev/null 2>&1; then
   rm -f "${TMP_DEB}"
 fi
 
-# 5. Node dependencies
+# 5. Node dependencies & Graphify MCP
 echo "▶ Installing workspace dependencies with pnpm..."
 pnpm install
+
+if command -v pip >/dev/null 2>&1 || command -v pip3 >/dev/null 2>&1; then
+  echo "▶ Installing graphify[mcp] for AST code graph tools..."
+  (pip install -q "graphifyy[mcp]" 2>/dev/null || pip3 install -q "graphifyy[mcp]" 2>/dev/null || true)
+fi
+
+if [ ! -f "${REPO_ROOT}/graphify-out/graph.json" ]; then
+  echo "▶ Building initial Graphify code graph..."
+  if command -v graphify >/dev/null 2>&1; then
+    graphify update . || true
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -m graphify extract src --code-only || true
+  fi
+fi
 
 # 6. Optional voice models (NeMo Parakeet STT + Piper TTS)
 STT_DIR="${REPO_ROOT}/models/stt"
@@ -144,6 +158,12 @@ LOCAL_LLM_BASE_URL=http://127.0.0.1:11434/v1
 LOCAL_LLM_MODEL=${PRIMARY_SLM_MODEL}
 LOCAL_LLM_CONTEXT_LENGTH=16384
 PIPELINE_WORKSPACE=${REPO_ROOT}
+PIPELINE_ALLOWED_ROOTS=${REPO_ROOT}
+GODLION_ALLOWED_ROOTS=${REPO_ROOT}
+SOFTWARE_ENGINEERING_ALLOWED_ROOTS=${REPO_ROOT}
+IMPROVER_ALLOWED_ROOTS=${REPO_ROOT}
+PIPELINE_GRAPH_LIVE_REFRESH=1
+PIPELINE_SELF_IMPROVEMENT=1
 
 # --- GPU ---
 CUDA_VISIBLE_DEVICES=0
@@ -168,6 +188,10 @@ OLLAMA_KV_CACHE_TYPE=q8_0
 VOICE_SLM_PROVIDER=primary
 CLASSIFY_SLM_PROVIDER=secondary
 PIPELINE_CHAT_THINKING=auto
+PIPELINE_CHAT_BASE_CHARS=8000
+PIPELINE_CHAT_CONTEXT_CHARS=20000
+PIPELINE_CHAT_FOCUS_CHARS=4000
+PIPELINE_CHAT_CONTEXT_CHARS_VOICE=4000
 PIPELINE_CHAT_MAX_TOKENS=1500
 PIPELINE_VOICE_MAX_TOKENS=260
 VOICE_SPOKEN_CHARS=450

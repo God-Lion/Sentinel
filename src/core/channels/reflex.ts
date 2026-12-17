@@ -55,8 +55,11 @@ export function classifyReflex(text: string): IntentClassification | undefined {
 
   // Single questions: allow questions even if they mention work verbs in query context
   if (isSingleQuestion(input) && QUESTION_LEAD_REGEX.test(input)) {
-    const isDirectWorkRequest = /\b(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?(?:fix|build|deploy|implement|refactor|write|delete|update|change|run|start|stop|cancel|approve|reject|install|migrate|merge|push))\b/i.test(input);
-    if (!isDirectWorkRequest && !ACTION_VERB_REGEX.test(input)) {
+    const isDirectWorkRequest =
+      /\b(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?(?:fix|build|deploy|implement|refactor|write|delete|update|change|run|start|stop|cancel|approve|reject|install|migrate|merge|push))\b/i.test(input) ||
+      /\b(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?(?:analy[sz]e|audit|inspect|review|scan|check|explore|examine)\b.*\b(?:codebase|repo(?:sitory)?|source\s*code|src\/?|files?|project|workspace)\b)/i.test(input);
+    if (isDirectWorkRequest) return undefined;
+    if (!ACTION_VERB_REGEX.test(input)) {
       return { intent: 'chat', via: 'rules' };
     }
     // Action/work verbs describing questions (e.g. "why did the build fail?", "how do I run vitest with filter?")

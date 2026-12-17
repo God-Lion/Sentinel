@@ -13,6 +13,8 @@
  * The same sections feed `answerFromSnapshot`, a deterministic reply for when no model answers, so "what is running?" is never
  * met with a canned acknowledgement.
  */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { getEntity } from '../entity/index.js';
 import { getBoardService } from '../board/service.js';
 import type { BoardTask } from '../board/types.js';
@@ -24,6 +26,7 @@ import { getImprovementStore } from '../improvement/store.js';
 import { getLessonStore } from '../memory/lessons.js';
 import { getNoteStore } from '../assistant/notes.js';
 import { getWorkspaceRoot } from '../runtime/index.js';
+import { graphifyClientFor } from '../tools/graphify/client.js';
 import { PRIMARY_SLM_MODEL, SECONDARY_SLM_MODEL } from '../config/env.js';
 import { sanitizeLogValue } from '../telemetry/log_sanitizer.js';
 import { encodeTable, toonEnabled, type Primitive } from '../utils/toon.js';
@@ -73,6 +76,7 @@ export type SectionKey =
   | 'notes'
   | 'proposals'
   | 'memory'
+  | 'codebase'
   | 'profiles';
 
 export interface SnapshotSection {
@@ -133,6 +137,7 @@ const TOPIC_PATTERNS: Array<[SectionKey[], RegExp]> = [
   [['notes', 'memory'], /\b(remember|memor(?:y|ies)|notes?|prefer\w*|knows?|recall|told you)\b/i],
   [['proposals', 'runs'], /\b(improv\w*|proposals?|self-?|evolv\w*|upgrade[sd]?|optimi[sz]\w*)\b/i],
   [['overview', 'runs'], /\b(cost|budget|spend|spent|tokens?|energy|metabolism|usage|money|\$)\b/i],
+  [['codebase', 'profiles'], /\b(codebase|repo(?:sitory)?|source\s*code|src\/|architecture|modules?|files?|folder|directory|workspace|graphify|code\s*graph|how\s+(?:are\s+you|is\s+this)\s+(?:built|coded|structured|implemented))\b/i],
   [['profiles', 'overview'], /\b(models?|llm|slm|gemma|llama|ollama|lm studio|local)\b/i],
 ];
 
@@ -156,6 +161,7 @@ const ORDER: SectionKey[] = [
   'lessons',
   'notes',
   'memory',
+  'codebase',
   'profiles',
 ];
 
@@ -178,6 +184,7 @@ const TITLES: Record<SectionKey, string> = {
   notes: 'Your notes and preferences',
   proposals: 'Self-improvement proposals',
   memory: 'Recalled memory',
+  codebase: 'Connected codebase & architecture',
   profiles: 'Profiles and models',
 };
 
@@ -262,6 +269,112 @@ export const TOON_LEGEND = 'Tables: `name[n]{columns}:` then one comma-separated
 
 const tableOf = (name: string, rows: Table['rows'], extra: Pick<Table, 'heading' | 'hint'> = {}): Item[] => (rows.length ? [{ name, rows, ...extra }] : []);
 
+const CODEBASE_IGNORED = new Set(['node_modules', '.git', 'dist', 'build', 'coverage', '.next', '.turbo', '.cache', '.venv', '__pycache__']);
+const CODEBASE_NOTABLE_SCRIPTS = ['start', 'build', 'test', 'typecheck', 'colab:update'];
+const codebaseCache = new Map<string, { at: number; brief: string[]; full: string[] }>();
+
+function listDirNames(dir: string): Array<{ name: string; isDir: boolean }> {
+  try {
+    return fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((e) => !CODEBASE_IGNORED.has(e.name))
+      .map((e) => ({ name: e.name, isDir: e.isDirectory() }))
+      .sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name));
+  } catch {
+    return [];
+  }
+}
+
+function formatEntryList(entries: Array<{ name: string; isDir: boolean }>, max: number): string {
+  const shown = entries.slice(0, max).map((e) => (e.isDir ? `${e.name}/` : e.name));
+  return entries.length > max ? `${shown.join(', ')}, ... (+${entries.length - max} more)` : shown.join(', ');
+}
+
+function describeConnectedCodebase(root: string, detail: 'brief' | 'full', now: number): string[] | undefined {
+  try {
+    const abs = path.resolve(root);
+    const hit = codebaseCache.get(abs);
+    if (hit && now - hit.at < 30_000) {
+      return detail === 'full' ? hit.full : hit.brief;
+    }
+
+    if (!fs.existsSync(abs) || !fs.statSync(abs).isDirectory()) {
+      const empty = [`Workspace root (${abs}) does not exist yet.`];
+      codebaseCache.set(abs, { at: now, brief: empty, full: empty });
+      return empty;
+    }
+
+    const top = listDirNames(abs);
+    if (top.length === 0) {
+      const empty = [`Workspace root (${abs}) is currently empty (no source files yet).`];
+      codebaseCache.set(abs, { at: now, brief: empty, full: empty });
+      return empty;
+    }
+
+    const briefLines: string[] = [];
+    const fullLines: string[] = [];
+    let pkgSummary = '';
+    const pkgPath = path.join(abs, 'package.json');
+    if (fs.existsSync(pkgPath)) {
+      try {
+        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as {
+          name?: string;
+          description?: string;
+          scripts?: Record<string, string>;
+        };
+        const scripts = CODEBASE_NOTABLE_SCRIPTS.filter((s) => pkg.scripts && typeof pkg.scripts[s] === 'string');
+        const desc = pkg.description ? ` — ${clean(pkg.description, 120)}` : '';
+        pkgSummary = `Project: ${pkg.name || path.basename(abs)}${desc}${scripts.length ? ` (scripts: ${scripts.join(', ')})` : ''}.`;
+      } catch {
+        // Ignore malformed package.json
+      }
+    }
+
+    const topBrief = `Top-level (${top.length}): ${formatEntryList(top, 12)}.`;
+    const topFull = `Root: ${abs}. Top-level (${top.length}): ${formatEntryList(top, 25)}.`;
+    if (pkgSummary) {
+      briefLines.push(pkgSummary);
+      fullLines.push(pkgSummary);
+    }
+    briefLines.push(topBrief);
+    fullLines.push(topFull);
+
+    const srcEntries = listDirNames(path.join(abs, 'src'));
+    if (srcEntries.length > 0) {
+      fullLines.push(`src/: ${formatEntryList(srcEntries, 15)}.`);
+      const coreEntries = listDirNames(path.join(abs, 'src', 'core'));
+      if (coreEntries.length > 0) {
+        fullLines.push(`src/core/: ${formatEntryList(coreEntries, 25)}.`);
+      }
+    }
+
+    const graphExists =
+      fs.existsSync(path.join(abs, 'graphify-out', 'graph.json')) ||
+      fs.existsSync(path.join(abs, 'src', 'graphify-out', 'graph.json'));
+    if (graphExists) {
+      const stats = graphifyClientFor(abs).getStatsSync();
+      if (stats) {
+        const graphSummary = `Code graph (graphify): ${stats.totalNodes} nodes, ${stats.totalEdges} edges, ${stats.totalCommunities} communities.`;
+        briefLines.push(graphSummary);
+        fullLines.push(graphSummary);
+        if (stats.godNodes.length > 0) {
+          fullLines.push(
+            `Key hubs: ${stats.godNodes
+              .slice(0, 10)
+              .map((g) => `${g.label} (${g.source_file})`)
+              .join(', ')}.`
+          );
+        }
+      }
+    }
+
+    codebaseCache.set(abs, { at: now, brief: briefLines, full: fullLines });
+    return detail === 'full' ? fullLines : briefLines;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Runs one reader; a store that is down or not set up is left out of the picture, never an error. */
 const guarded = <T>(read: () => T): T | undefined => {
   try {
@@ -271,7 +384,7 @@ const guarded = <T>(read: () => T): T | undefined => {
   }
 };
 
-function buildBuilders(options: SnapshotOptions, now: number): Record<SectionKey, Builder> {
+function buildBuilders(options: SnapshotOptions, now: number, topics: readonly SectionKey[]): Record<SectionKey, Builder> {
   const board = getBoardService();
   const snap = guarded(() => board?.snapshot());
   const tasks: BoardTask[] = snap?.tasks ?? [];
@@ -602,6 +715,11 @@ function buildBuilders(options: SnapshotOptions, now: number): Record<SectionKey
       return [text.length > max ? `${text.slice(0, max)}…` : text];
     },
 
+    codebase: (detail) => {
+      if (options.budgetChars < 4000 && topics.length > 0 && !topics.includes('codebase')) return undefined;
+      return describeConnectedCodebase(getWorkspaceRoot(), detail, now);
+    },
+
     profiles: (detail) => {
       const names = guarded(() => sources.directory?.names()) ?? [];
       const primaryUrl = process.env.PRIMARY_SLM_BASE_URL || '';
@@ -646,7 +764,7 @@ export function buildSystemSnapshot(options: SnapshotOptions): SystemSnapshot {
 function buildSnapshot(options: SnapshotOptions): SystemSnapshot {
   const now = (options.now ?? Date.now)();
   const topics = detectTopics(options.text ?? '');
-  const builders = buildBuilders(options, now);
+  const builders = buildBuilders(options, now, topics);
   const toon = options.toon ?? toonEnabled();
   /** A section is written as tables only where that is shorter than its prose: a short list loses to its own header. */
   const render = (items: Item[], prose: string): string => {

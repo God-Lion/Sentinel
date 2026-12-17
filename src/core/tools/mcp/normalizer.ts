@@ -26,6 +26,7 @@ const CANONICAL_ALIAS_MAP: Record<string, string> = {
 
 /** An argument or URL still holding a template slot (`[IP_ADDRESS]`, `<token>`, `YOUR_KEY_HERE`): the entry cannot work until it is filled in. */
 const PLACEHOLDER = /\[[A-Z][A-Z0-9_ ]{2,}\]|<[A-Za-z][A-Za-z0-9_ -]*>|YOUR_[A-Z0-9_]+/;
+const WINDOWS_ONLY_PATH = /^[A-Za-z]:[/\\]|\.exe$/i;
 
 function findPlaceholder(values: string[]): string | undefined {
   return values.find((v) => PLACEHOLDER.test(v));
@@ -52,7 +53,8 @@ export function inferMcpTransport(raw: RawMcpServerDefinition): McpTransportType
 export function normalizeSingleServer(
   id: string,
   raw: RawMcpServerDefinition,
-  sourceFormat: 'mcpServers_block' | 'root_entry' | 'cascade_plugin'
+  sourceFormat: 'mcpServers_block' | 'root_entry' | 'cascade_plugin',
+  platform: string = process.platform
 ): NormalizedMcpServerConfig {
   const canonicalId = CANONICAL_ALIAS_MAP[id] ?? id;
   const transport = inferMcpTransport(raw);
@@ -81,7 +83,14 @@ export function normalizeSingleServer(
     sourceFormat,
   };
   const placeholder = findPlaceholder([...rawArgs, raw.url ? String(raw.url) : '', ...Object.values(rawHeaders), ...Object.values(rawEnv)]);
-  if (placeholder) config.problem = `an unfilled placeholder is left in the entry: ${sanitizeString(placeholder).slice(0, 80)}`;
+  if (placeholder) {
+    config.problem = `an unfilled placeholder is left in the entry: ${sanitizeString(placeholder).slice(0, 80)}`;
+  } else if (!config.disabled && config.transport === 'stdio' && platform !== 'win32') {
+    const winArg = [config.command ?? '', ...rawArgs].find((v) => WINDOWS_ONLY_PATH.test(v));
+    if (winArg) {
+      config.problem = `Windows-only path cannot run on this platform: ${sanitizeString(winArg).slice(0, 80)}`;
+    }
+  }
 
   return NormalizedMcpServerConfigSchema.parse(config);
 }
