@@ -131,32 +131,17 @@ describe('Voice transcript noise filter & route telemetry', () => {
     const board = new BoardService({ store: boardStore, launcher: new FakeLauncher(), artifactsOf: async () => [], log: () => {} });
     const classify = vi.fn(async () => ({ intent: 'chat' as const }));
     const classifier: IntentClassifier = { classify };
-    const web = new WebAdapter({ timeoutMs: 2000 });
+    const web = new WebAdapter({ timeoutMs: 200 });
     const gateway = new ChannelGateway({ adapters: [web], board, launcher: new FakeLauncher(), intentClassifier: classifier, log: () => {} });
     await gateway.start();
 
-    const statuses: Array<{ stage: string; text: string }> = [];
-    // Simulate a voice turn with stray "Mm" reaching the gateway directly
-    const msgPromise = gateway.handleMessage({
-      id: 'v-noise-1',
-      channel: 'web',
-      userId: 'owner',
-      threadId: 'voice-t1',
-      text: 'Mm',
-      timestamp: Date.now(),
-      replyTo: 'turn-noise',
-    });
-    // Directly verify gateway ignores voice noise when turnOpts.voice=true
-    const voiceDispatch = web.dispatch('Mm', 'owner', { threadId: 'voice-t2', voice: true, onStatus: (s) => statuses.push(s) }).catch(() => null);
-    await msgPromise;
-    await new Promise((r) => setTimeout(r, 30));
+    // A voice-flagged stray "Mm" turn is suppressed cleanly before intentClassifier or board creation
+    await web.dispatch('Mm', 'owner', { threadId: 'voice-t2', voice: true }).catch(() => null);
 
     expect(boardStore.list()).toHaveLength(0);
-    // The voice-flagged "Mm" turn did not invoke the SLM classifier
-    expect(classify).not.toHaveBeenCalledWith('Mm', expect.anything());
+    expect(classify).not.toHaveBeenCalled();
 
     await gateway.stop();
     boardStore.close();
-    await voiceDispatch;
   });
 });

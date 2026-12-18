@@ -33,6 +33,7 @@ import {
   isIntakeConfirm,
   parseIntakeConfirmation,
 } from './intake_assessment.js';
+import { tryHandleDraftAction } from './intake_actions.js';
 import {
   intakeKeyOf,
   type IntakeArtifactRef,
@@ -680,7 +681,19 @@ export async function handlePendingDraftReply(
     return { handled: true, created: false };
   }
 
-  const confirmation = parseIntakeConfirmation(text, collectKnownProfiles(draft, deps));
+  const knownProfiles = collectKnownProfiles(draft, deps);
+  const handledAction = await tryHandleDraftAction(
+    { board: deps.board, intakeStore: deps.intakeStore, knownProfiles, clock: deps.clock },
+    draft,
+    key,
+    text,
+    reply
+  );
+  if (handledAction) {
+    return { handled: true, created: false };
+  }
+
+  const confirmation = parseIntakeConfirmation(text, knownProfiles);
   if (confirmation.confirmed || isIntakeConfirm(text)) {
     return promoteConfirmedDraft(deps, draft, msg, reply, confirmation.targetProfile);
   }

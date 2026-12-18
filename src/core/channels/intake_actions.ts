@@ -4,7 +4,7 @@
  * Keeps draft refinement in chat/voice effortless without creating duplicate rows in `board.db`.
  */
 import type { BoardService } from '../board/service.js';
-import { buildStructuredDescription, detectHighImpact } from './intake_assessment.js';
+import { buildNormalizedDescription, detectHighImpact } from './intake_assessment.js';
 import type { IntakeDraft, IntakeDraftStore } from './intake_store.js';
 
 export type DraftAction =
@@ -23,7 +23,7 @@ const MERGE_REGEX =
   /^(?:please\s+)?(?:merge|fold|combine|append|attach|add)\s+(?:(?:that|this|it|the\s+draft)\s+)?(?:with|into|to)\s+(TASK-[A-Z0-9]{3,})\b/i;
 
 const RENAME_REGEX =
-  /^(?:please\s+)?(?:rename(?:\s+(?:the|this|that)\s+draft)?|set\s+(?:the\s+)?title)\s+to\s+["']?(.+?)["']?[.!\s]*$/i;
+  /^(?:please\s+)?(?:rename(?:\s+(?:(?:the|this|that)\s+)?draft)?|set\s+(?:the\s+)?title)\s+to\s+["']?(.+?)["']?[.!\s]*$/i;
 
 /** Parses natural-language draft UX commands (`preview`, `switch profile to X`, `merge with TASK-123`, `rename to ...`). */
 export function parseDraftAction(text: string, knownProfiles?: readonly string[]): DraftAction | undefined {
@@ -131,7 +131,7 @@ export async function tryHandleDraftAction(
   }
   try {
     const existing = deps.board.get(action.taskId);
-    const addition = buildStructuredDescription(draft);
+    const addition = buildNormalizedDescription(draft);
     const mergedDescription = `${existing.description.trim()}\n\n---\n### Merged Intake Update (${draft.title})\n${addition}`;
     const mergedRefs = [
       ...new Set([
