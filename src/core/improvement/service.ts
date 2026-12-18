@@ -23,7 +23,7 @@ import { serverRoutePaths, validateRouteProposal, registerInRouteIndex } from '.
 import { validateEngineUpgradeProposal } from './engine_upgrades.js';
 import { getRegisteredRoutes } from '../server/routes/index.js';
 import { WORKFLOW_TARGET, RoutingError, comparePlans, corpusFor, spliceRouting, splitRouting, validateRoutingProposal } from './routing.js';
-import { renderEvidence, renderRoutingEvidence, PRIOR_SHOWN } from './evidence_render.js';
+import { renderEvidence, renderRoutingEvidence, recentRunsForProfile, PRIOR_SHOWN } from './evidence_render.js';
 
 const isDirectory = (path: string): boolean => {
   try {
@@ -369,7 +369,7 @@ export class ImprovementService {
     this.assertEditable(profile);
 
     const file = this.readTarget(profile, target);
-    const runs = this.store().recentRuns({ profile, limit: RECENT_RUNS });
+    const runs = recentRunsForProfile(this.store(), this.profiles, profile, RECENT_RUNS);
     return { profile, agent: agentName, target, base: file.content, own: file.own, runs: runs.length, text: renderEvidence(this.store, profile, target, runs) };
   }
 
@@ -401,7 +401,7 @@ export class ImprovementService {
     const file = this.readTarget(profile, target);
     const split = splitRouting(file.content);
     if (!split) throw new ServiceError(409, `${target} of "${profile}" has no routing: block to improve`);
-    const runs = this.store().recentRuns({ profile, limit: ROUTING_RUNS });
+    const runs = recentRunsForProfile(this.store(), this.profiles, profile, ROUTING_RUNS);
     return { profile, workflow: workflowId, target, block: split.block, own: file.own, runs: runs.length, text: renderRoutingEvidence(this.store, profile, target, split.block, runs) };
   }
 
@@ -499,7 +499,7 @@ export class ImprovementService {
     this.assertTargetable(profile);
     const tools = this.requireTools();
     const existing = tools.operationNames().sort();
-    const runs = this.store().recentRuns({ profile, limit: RECENT_RUNS });
+    const runs = recentRunsForProfile(this.store(), this.profiles, profile, RECENT_RUNS);
     const parts = [renderEvidence(this.store, profile, '', runs), `Operations the engine already provides (a new tool must not reuse these names): ${existing.join(', ')}.`];
 
     const prior = this.store().listProposals({ profile, level: 3, limit: 100 }).filter((p) => p.status !== 'invalid').slice(0, PRIOR_SHOWN);
@@ -548,7 +548,7 @@ export class ImprovementService {
   /** What the route critic is shown: recent runs, existing custom & server routes, prior route proposals. */
   serverEvidenceFor(profile: string): { profile: string; text: string; runs: number; existingRoutes: string[] } {
     this.assertTargetable(profile);
-    const runs = this.store().recentRuns({ profile, limit: RECENT_RUNS });
+    const runs = recentRunsForProfile(this.store(), this.profiles, profile, RECENT_RUNS);
     const existingRoutes = getRegisteredRoutes().map((r) => `${r.method} ${r.path}`);
     const parts = [
       renderEvidence(this.store, profile, '', runs),
@@ -602,7 +602,7 @@ export class ImprovementService {
       const tail = lines.slice(-100).join('\n');
       currentContent = `${head}\n\n// [... ${lines.length - 350} lines omitted for context budget; full file is in ${targetPath} ...]\n\n${tail}`;
     }
-    const runs = this.store().recentRuns({ profile, limit: RECENT_RUNS });
+    const runs = recentRunsForProfile(this.store(), this.profiles, profile, RECENT_RUNS);
     const parts = [
       renderEvidence(this.store, profile, '', runs),
       `Target file: ${targetPath}`,

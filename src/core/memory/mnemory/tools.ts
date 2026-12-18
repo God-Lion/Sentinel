@@ -104,12 +104,24 @@ export const mnemoryListMemoriesTool = new FunctionTool({
   },
 });
 
+export function deriveArtifactTitle(title: string | undefined, content: string): string {
+  if (title?.trim()) return title.trim();
+  const heading = /^\s*#+\s+(.+?)\s*$/m.exec(content);
+  if (heading?.[1]?.trim()) return heading[1].trim().slice(0, 120);
+  const firstLine = content
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^\s*[#>*\-`]+\s*/, '').trim())
+    .find(Boolean);
+  if (firstLine) return firstLine.slice(0, 80);
+  return 'Untitled Artifact';
+}
+
 export const mnemoryStoreArtifactTool = new FunctionTool({
   name: 'mnemory_store_artifact',
   description: 'Stores or updates large deliverables (PRD, architecture specs, code diffs, UI tokens) in Mnemory tier-2 storage with agent creation and edit attribution.',
   parameters: z.object({
     artifactId: z.string().optional().describe('Artifact ID if updating/editing an existing artifact (omit to generate a new artifact)'),
-    title: z.string().describe('Title of the artifact'),
+    title: z.string().optional().describe('Title of the artifact (derived from the first heading or line of content if omitted)'),
     content: z.string().describe('Detailed content, specification, PRD, architecture, or code diff'),
     tags: z.array(z.string()).default([]).describe('Search tags'),
     agentId: z.string().default('corporate-matrix-studio').describe('Agent ID creating or modifying this artifact (e.g. "product-manager", "system-architect", "software-engineer", "ciso")'),
@@ -124,7 +136,7 @@ export const mnemoryStoreArtifactTool = new FunctionTool({
     changeSummary,
   }: {
     artifactId?: string;
-    title: string;
+    title?: string;
     content: string;
     tags?: string[];
     agentId?: string;
@@ -132,7 +144,7 @@ export const mnemoryStoreArtifactTool = new FunctionTool({
   }) => {
     try {
       const input: StoreArtifactInput = {
-        title,
+        title: deriveArtifactTitle(title, content),
         content,
         tags: tags || [],
         agentId: agentId || 'corporate-matrix-studio',

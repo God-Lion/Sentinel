@@ -311,6 +311,15 @@ describe('Mnemory Persistent Agent Memory Hub & ADK 2.0 Integration', () => {
       expect(listRes.artifacts.some((a: any) => a.artifactId === storeRes.artifactId)).toBe(true);
     });
 
+    it('derives artifact title from markdown heading when mnemory_store_artifact omits title', async () => {
+      const storeRes = await invokeTool(mnemoryStoreArtifactTool, {
+        content: '# PRD: Codebase Intelligence Integration\n\n## Goals\n- Map src/ cleanly.\n',
+        agentId: 'product-manager',
+      });
+      expect(storeRes.status).toBe('SUCCESS');
+      expect(storeRes.title).toBe('PRD: Codebase Intelligence Integration');
+    });
+
     it('executes mnemory_health_check tool cleanly', async () => {
       const res = await invokeTool(mnemoryHealthCheckTool, {});
       expect(res.status).toBe('SUCCESS');

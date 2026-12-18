@@ -523,7 +523,7 @@ function spawnApiServer() {
   apiExited = false;
   apiExitCode = null;
   apiProc = spawn(`pnpm exec tsx ${hasFlag('--watch') ? 'watch ' : ''}src/server/index.ts`, { shell: true, stdio: 'inherit', env: process.env });
-  apiProc.on('exit', (code) => {
+  apiProc.on('exit', (code, signal) => {
     apiExited = true;
     apiExitCode = code;
     if (shuttingDown) return;
@@ -538,7 +538,17 @@ function spawnApiServer() {
       return;
     }
 
-    // 2. Fatal crash (code !== 0): Auto-restart with crash-loop protection
+    // 1b. Deliberate stop via SIGTERM / SIGINT (e.g. colab:update restart): respawn cleanly without recording a crash
+    if (signal === 'SIGTERM' || signal === 'SIGINT') {
+      console.log(`\n↻ API server stopped by ${signal}. Respawning API server...`);
+      crashCount = 0;
+      setTimeout(() => {
+        if (!shuttingDown) spawnApiServer();
+      }, 1000);
+      return;
+    }
+
+    // 2. Fatal crash (non-zero exit or fatal signal): Auto-restart with crash-loop protection
     const now = Date.now();
     if (now - lastCrashTime > CRASH_WINDOW_MS) {
       crashCount = 0;
@@ -548,11 +558,11 @@ function spawnApiServer() {
 
     try {
       if (existsSync('db')) {
-        writeFileSync('db/last_crash.json', JSON.stringify({ exitCode: code, timestamp: now, crashCount }, null, 2));
+        writeFileSync('db/last_crash.json', JSON.stringify({ exitCode: code, signal: signal ?? null, timestamp: now, crashCount }, null, 2));
       }
     } catch { }
 
-    console.error(`\n⚠ API server crashed with exit code ${code} (crash ${crashCount}/${MAX_RAPID_CRASHES}).`);
+    console.error(`\n⚠ API server crashed with exit code ${code}${signal ? ` (signal ${signal})` : ''} (crash ${crashCount}/${MAX_RAPID_CRASHES}).`);
 
     if (crashCount >= MAX_RAPID_CRASHES) {
       console.error(`✖ API server crashed ${crashCount} times within ${CRASH_WINDOW_MS / 1000}s. Halting automatic restart to prevent an infinite crash loop.`);

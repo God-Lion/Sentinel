@@ -35,6 +35,99 @@ export interface CrashLogDiagnostics {
 
 const LOG_LINE_PATTERN = /^(\d{4}-\d{2}-\d{2}T[^\s]+)\s+([A-Z]+)\s*(?:\[run:([^\]]+)\])?\s*\[([^\]]+)\]\s*(.*)$/;
 const DAILY_LOG_PATTERN = /^agent-pipeline-\d{4}-\d{2}-\d{2}\.log$/;
+const IGNORED_LOG_COMPONENTS = new Set(['AutoHeal', 'CrashRecovery', 'Console']);
+const INFRA_COMPONENTS = new Set([
+  'Server',
+  'Backend',
+  'Board',
+  'LLM',
+  'SLM Dispatcher',
+  'Voice',
+  'WebAdapter',
+  'ChannelGateway',
+  'Scheduler',
+  'Autopilot',
+  'AutoHeal',
+  'CrashRecovery',
+  'Console',
+]);
+
+interface FailureAttribution {
+  failedComponent?: string;
+  failedRunId?: string;
+  failedNode?: string;
+  failedTool?: string;
+  errorMessages: string[];
+  stackTrace: string[];
+}
+
+function parseEntryLines(entry: ParsedLogEntry, out: { errorMessages: string[]; stackTrace: string[]; failedNode?: string; nodeFallback?: string; failedTool?: string }): void {
+  const comp = entry.component;
+  for (const line of entry.message.split('\n')) {
+    if (/^\s*at\s+/.test(line)) {
+      out.stackTrace.push(line.trim());
+    } else if (/error|exception|fail/i.test(line)) {
+      out.errorMessages.push(line.trim());
+    }
+
+    const nodeMatch = /node\s+([a-zA-Z0-9_-]+)\s+failed/i.exec(line);
+    if (nodeMatch) {
+      out.failedNode = nodeMatch[1];
+    } else if (comp && /Node$/i.test(comp) && /^node failed:/i.test(line.trim())) {
+      out.nodeFallback = comp;
+    }
+
+    const toolMatch = /tool\s+([a-zA-Z0-9_-]+)\s+FAILED/i.exec(line);
+    if (toolMatch) out.failedTool = toolMatch[1];
+  }
+}
+
+function collectFailureAttribution(errorEntries: ParsedLogEntry[], initialRunId?: string): FailureAttribution {
+  const state: {
+    errorMessages: string[];
+    stackTrace: string[];
+    failedNode?: string;
+    nodeFallback?: string;
+    failedTool?: string;
+  } = { errorMessages: [], stackTrace: [] };
+  let failedRunId = initialRunId;
+  let errorComponent: string | undefined;
+  let errorRunId: string | undefined;
+  let warnComponent: string | undefined;
+  let nodeFallbackRunId: string | undefined;
+
+  for (const entry of errorEntries) {
+    if (!failedRunId && entry.runId) failedRunId = entry.runId;
+    const comp = entry.component;
+    if (comp && !INFRA_COMPONENTS.has(comp)) {
+      const sameRunHasAgent = Boolean(errorComponent && /Agent$/i.test(errorComponent) && errorRunId === entry.runId);
+      if (entry.level === 'ERROR' && !(/Node$/i.test(comp) && sameRunHasAgent)) {
+        errorComponent = comp;
+        errorRunId = entry.runId;
+      } else if (entry.level !== 'ERROR') {
+        warnComponent = comp;
+      }
+    }
+    const prevFallback = state.nodeFallback;
+    parseEntryLines(entry, state);
+    if (state.nodeFallback && state.nodeFallback !== prevFallback) {
+      nodeFallbackRunId = entry.runId;
+    }
+  }
+
+  const failedComponent = errorComponent ?? warnComponent;
+  const keepNodeFallback = Boolean(state.nodeFallback && !(failedComponent && /Agent$/i.test(failedComponent) && nodeFallbackRunId === errorRunId));
+  const failedNode = state.failedNode ?? (keepNodeFallback ? state.nodeFallback : undefined);
+
+  return {
+    failedComponent,
+    failedRunId,
+    failedNode,
+    failedTool: state.failedTool,
+    errorMessages: state.errorMessages,
+    stackTrace: state.stackTrace,
+  };
+}
 
 /**
  * Parses raw text lines from a daily log file into structured entries.
@@ -146,44 +239,17 @@ export function extractRecentCrashLogs(options: ExtractLogsOptions = {}): CrashL
   // Keep most recent entries up to maxLines
   const recentEntries = relevant.slice(-maxLines);
 
-  // Extract errors and warnings
+  // Extract errors and warnings (skipping AutoHeal/CrashRecovery/Console meta-lines)
   const errorEntries = recentEntries.filter(
     (e) =>
-      e.level === 'ERROR' ||
-      /error|failed|exception|FAILED_EXECUTION/i.test(e.message) ||
-      /run failed/i.test(e.message)
+      !(e.component && IGNORED_LOG_COMPONENTS.has(e.component)) &&
+      (e.level === 'ERROR' || /error|failed|exception|FAILED_EXECUTION/i.test(e.message) || /run failed/i.test(e.message))
   );
 
-  const errorMessages: string[] = [];
-  const stackTrace: string[] = [];
-  let failedComponent: string | undefined;
-  let failedRunId: string | undefined = options.runId;
-  let failedNode: string | undefined;
-  let failedTool: string | undefined;
-
-  for (const entry of errorEntries) {
-    if (!failedRunId && entry.runId) failedRunId = entry.runId;
-    if (entry.component && entry.component !== 'Server' && !failedComponent) {
-      failedComponent = entry.component;
-    }
-
-    const lines = entry.message.split('\n');
-    for (const line of lines) {
-      if (/^\s*at\s+/.test(line)) {
-        stackTrace.push(line.trim());
-      } else if (/error|exception|fail/i.test(line)) {
-        errorMessages.push(line.trim());
-      }
-
-      // Check for node failure: e.g. "node triage failed: ..."
-      const nodeMatch = /node\s+([a-zA-Z0-9_-]+)\s+failed/i.exec(line);
-      if (nodeMatch && !failedNode) failedNode = nodeMatch[1];
-
-      // Check for tool failure: e.g. "tool run_command FAILED"
-      const toolMatch = /tool\s+([a-zA-Z0-9_-]+)\s+FAILED/i.exec(line);
-      if (toolMatch && !failedTool) failedTool = toolMatch[1];
-    }
-  }
+  const { failedComponent, failedRunId, failedNode, failedTool, errorMessages, stackTrace } = collectFailureAttribution(
+    errorEntries,
+    options.runId,
+  );
 
   // Compile summary
   const summary =

@@ -99,11 +99,25 @@ export function toOpenAiTools(req: LlmRequest): any[] | undefined {
   }));
 }
 
-export function pruneMessagesForContext(messages: any[], targetMaxChars: number): any[] {
-  let totalChars = 0;
+export function isContextLengthError(errText: string): boolean {
+  return /exceed_context_size_error|exceeds the available context size|longer than the context length|context length.*available|context_length_exceeded|maximum context length|prompt is too long|n_ctx|n_prompt_tokens/i.test(
+    errText,
+  );
+}
+
+function totalMessageChars(messages: any[]): number {
+  let total = 0;
   for (const m of messages) {
-    if (typeof m.content === 'string') totalChars += m.content.length;
+    if (typeof m.content === 'string') total += m.content.length;
+    if (m.tool_calls) total += JSON.stringify(m.tool_calls).length;
   }
+  return total;
+}
+
+const TRUNCATION_SUFFIX = '\n[...truncated...]';
+
+export function pruneMessagesForContext(messages: any[], targetMaxChars: number): any[] {
+  let totalChars = totalMessageChars(messages);
   if (totalChars <= targetMaxChars) return messages;
 
   const result = messages.map((m) => ({ ...m }));
@@ -129,23 +143,22 @@ export function pruneMessagesForContext(messages: any[], targetMaxChars: number)
   }
 
   // Recalculate
-  totalChars = result.reduce((s, m) => s + (typeof m.content === 'string' ? m.content.length : 0), 0);
+  totalChars = totalMessageChars(result);
   if (totalChars <= targetMaxChars) return result;
 
   // 2. Drop older intermediate turns (keep system at index 0 and last 2 messages)
   while (result.length > 3 && totalChars > targetMaxChars) {
-    const dropped = result.splice(1, 1)[0];
-    if (typeof dropped.content === 'string') {
-      totalChars -= dropped.content.length;
-    }
+    result.splice(1, 1);
+    totalChars = totalMessageChars(result);
   }
 
   // 3. Final emergency clamp on any remaining large message if still over budget
   if (totalChars > targetMaxChars) {
     const budgetPerMsg = Math.floor(targetMaxChars / Math.max(1, result.length));
+    const maxBodyChars = Math.max(40, budgetPerMsg - 20);
     for (const m of result) {
-      if (typeof m.content === 'string' && m.content.length > budgetPerMsg) {
-        m.content = m.content.slice(0, Math.max(100, budgetPerMsg)) + '\n[...truncated to fit context...]';
+      if (typeof m.content === 'string' && m.content.length > maxBodyChars) {
+        m.content = m.content.slice(0, maxBodyChars) + TRUNCATION_SUFFIX;
       }
     }
   }
@@ -268,6 +281,62 @@ export async function* readChatStream(body: ReadableStream<Uint8Array>, now: () 
   );
 }
 
+async function remediateLocalContextOverflow(opts: {
+  baseUrl: string;
+  key: string;
+  initialMessages: any[];
+  initialErrText: string;
+  toolsChars: number;
+  maxOutputTokens?: number;
+  makeBody: (msgs: any[]) => any;
+  abortSignal?: AbortSignal;
+}): Promise<Response> {
+  const candidateWindows = [8192, 4096, 2560];
+  let errText = opts.initialErrText;
+  let currentMessages = opts.initialMessages;
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const prevChars = totalMessageChars(currentMessages);
+    const ctxMatch = /"n_ctx":\s*(\d+)/.exec(errText) || /available context size \((\d+) tokens\)/.exec(errText);
+    let retryCharBudget: number;
+    let labelTokens: number;
+
+    if (attempt === 0 && ctxMatch) {
+      const detectedCtx = Number(ctxMatch[1]);
+      const safeRetryTokenBudget = Math.max(1024, detectedCtx - (opts.maxOutputTokens || 1024) - 256);
+      retryCharBudget = Math.max(1000, Math.floor(safeRetryTokenBudget * 3.2) - opts.toolsChars);
+      labelTokens = detectedCtx;
+    } else {
+      const candidateCtx = candidateWindows[Math.min(attempt, candidateWindows.length - 1)];
+      const outReserve = Math.min(opts.maxOutputTokens || 1024, Math.floor(candidateCtx / 3));
+      const windowBudget = Math.max(800, Math.floor((candidateCtx - outReserve - 256) * 3.0) - opts.toolsChars);
+      const shrunkBudget = prevChars > 800 ? Math.max(800, Math.floor(prevChars * 0.6)) : 800;
+      retryCharBudget = Math.min(windowBudget, shrunkBudget);
+      labelTokens = candidateCtx;
+    }
+
+    console.warn(
+      `[LocalLLM] Request exceeded local context size (${labelTokens} tokens). Auto-remediating prompt to <=${retryCharBudget} chars (attempt ${attempt + 1}/3) and retrying...`,
+    );
+
+    currentMessages = pruneMessagesForContext(currentMessages, retryCharBudget);
+    const retryRes = await fetch(`${opts.baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${opts.key}` },
+      body: JSON.stringify(opts.makeBody(currentMessages)),
+      signal: opts.abortSignal,
+    });
+
+    if (retryRes.ok) return retryRes;
+    errText = await retryRes.text();
+    if (retryRes.status !== 400 || !isContextLengthError(errText)) {
+      throw new Error(`Local LLM API ${retryRes.status} (after context remediation): ${errText.slice(0, 500)}`);
+    }
+  }
+
+  throw new Error(`Local LLM API 400 (after context remediation): ${errText.slice(0, 500)}`);
+}
+
 export class DeepSeekLlm extends BaseLlm {
   static override readonly supportedModels = [/^deepseek-.*/];
   private apiKey?: string;
@@ -328,13 +397,14 @@ export class DeepSeekLlm extends BaseLlm {
     const envCtx = Number(process.env.LOCAL_LLM_MAX_CONTEXT_TOKENS || process.env.LOCAL_LLM_CONTEXT_LENGTH || 32768);
     const maxOutputTokens = cfg.maxOutputTokens ?? 2048;
     const promptTokenBudget = Math.max(2048, envCtx - maxOutputTokens - 512);
-    const initialCharBudget = Math.floor(promptTokenBudget * 3.4);
+    const tools = toOpenAiTools(req);
+    const toolsChars = tools ? JSON.stringify(tools).length : 0;
+    const initialCharBudget = Math.max(1500, Math.floor(promptTokenBudget * 3.4) - toolsChars);
 
     let messages = toOpenAiMessages(req);
     if (local) {
       messages = pruneMessagesForContext(messages, initialCharBudget);
     }
-    const tools = toOpenAiTools(req);
 
     const makeBody = (msgs: any[]) => {
       const b: any = {
@@ -352,7 +422,7 @@ export class DeepSeekLlm extends BaseLlm {
       return b;
     };
 
-    let body = makeBody(messages);
+    const body = makeBody(messages);
 
     let res = await fetch(`${this.baseUrl}/chat/completions`, {
       method: 'POST',
@@ -361,41 +431,22 @@ export class DeepSeekLlm extends BaseLlm {
       signal: abortSignal,
     });
 
-    // Reactive remediation on context size exceed (e.g. LM Studio 400 exceed_context_size_error)
+    // Reactive remediation on context size exceed (e.g. LM Studio / Ollama 400 context overflow)
     if (!res.ok && local && res.status === 400) {
       const errText = await res.text();
-      const isContextOverflow =
-        errText.includes('exceed_context_size_error') ||
-        errText.includes('exceeds the available context size') ||
-        /n_ctx|n_prompt_tokens/.test(errText);
-
-      if (isContextOverflow) {
-        let detectedCtx = 8192;
-        const ctxMatch = /"n_ctx":\s*(\d+)/.exec(errText) || /available context size \((\d+) tokens\)/.exec(errText);
-        if (ctxMatch) {
-          detectedCtx = Number(ctxMatch[1]);
-        }
-        const safeRetryTokenBudget = Math.max(1024, detectedCtx - (cfg.maxOutputTokens || 1024) - 256);
-        const retryCharBudget = Math.floor(safeRetryTokenBudget * 3.2);
-
-        console.warn(`[LocalLLM] Request exceeded local context size (${detectedCtx} tokens). Auto-remediating prompt down to ~${safeRetryTokenBudget} tokens and retrying...`);
-
-        const pruned = pruneMessagesForContext(messages, retryCharBudget);
-        body = makeBody(pruned);
-
-        res = await fetch(`${this.baseUrl}/chat/completions`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
-          body: JSON.stringify(body),
-          signal: abortSignal,
-        });
-
-        if (!res.ok) {
-          throw new Error(`Local LLM API 400 (after context remediation): ${(await res.text()).slice(0, 500)}`);
-        }
-      } else {
+      if (!isContextLengthError(errText)) {
         throw new Error(`Local LLM API 400: ${errText.slice(0, 500)}`);
       }
+      res = await remediateLocalContextOverflow({
+        baseUrl: this.baseUrl,
+        key,
+        initialMessages: messages,
+        initialErrText: errText,
+        toolsChars,
+        maxOutputTokens: cfg.maxOutputTokens,
+        makeBody,
+        abortSignal,
+      });
     } else if (!res.ok) {
       throw new ProviderHttpError(
         `${local ? 'Local LLM' : label} API ${res.status}: ${(await res.text()).slice(0, 500)}`,

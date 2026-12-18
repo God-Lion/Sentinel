@@ -18,7 +18,19 @@ import {
 } from './log_analyzer.js';
 import { getEntity } from '../entity/index.js';
 import { isProviderTrouble } from '../board/failures.js';
+import { isContextLengthError } from '../utils/deepseek_llm.js';
 import { IMPROVER_PROFILE } from './service.js';
+
+export function isNonHealableModelError(error: unknown): boolean {
+  if (isProviderTrouble(error)) return true;
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof error === 'string'
+        ? error
+        : String((error as { message?: unknown })?.message ?? '');
+  return isContextLengthError(message);
+}
 
 export interface CrashTriggerContext {
   initiativeId?: string;
@@ -136,10 +148,10 @@ export async function triggerAutoHealAfterCrash(
     return { triggered: false, reason: 'Recursive auto-heal call prevented.' };
   }
 
-  // A provider outage (429, 503, no quota) is not a defect of the agent: improving its prompt cannot fix it, and the improver
-  // would be asking the same struggling provider for help
-  if (context.error !== undefined && isProviderTrouble(context.error)) {
-    return { triggered: false, reason: 'The failure is the model provider\'s (rate limit, quota or outage), not the agent\'s; nothing to heal.' };
+  // A provider outage (429, 503, no quota) or context-length limit is not a defect of the agent prompt:
+  // improving its prompt cannot fix it, and the improver would hit the same limit
+  if (context.error !== undefined && isNonHealableModelError(context.error)) {
+    return { triggered: false, reason: 'The failure is the model provider\'s (rate limit, quota, outage, or context-length limit), not the agent\'s; nothing to heal.' };
   }
 
   // Check cooldown and in-flight tasks
@@ -178,9 +190,9 @@ export async function triggerAutoHealAfterCrash(
       maxLines: 250,
     });
 
-    // A failed run reports no error text, only the log does: when every error the run logged is the provider's, there is nothing to heal
-    if (context.source !== 'server_crash' && context.error === undefined && diagnostics.errorMessages.length > 0 && diagnostics.errorMessages.every((m) => isProviderTrouble(m))) {
-      return { triggered: false, diagnostics, reason: 'Every error of the run is the model provider\'s (rate limit, quota or outage); nothing to heal.' };
+    // A failed run reports no error text, only the log does: when every error the run logged is the provider's or context-length limit, there is nothing to heal
+    if (context.source !== 'server_crash' && context.error === undefined && diagnostics.errorMessages.length > 0 && diagnostics.errorMessages.every((m) => isNonHealableModelError(m))) {
+      return { triggered: false, diagnostics, reason: 'Every error of the run is the model provider\'s (rate limit, quota, outage, or context-length limit); nothing to heal.' };
     }
 
     // 3. Infer target directory for improver

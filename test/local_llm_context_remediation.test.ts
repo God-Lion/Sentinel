@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { pruneMessagesForContext, DeepSeekLlm } from '../src/core/utils/deepseek_llm.js';
+import { pruneMessagesForContext, DeepSeekLlm, isContextLengthError } from '../src/core/utils/deepseek_llm.js';
 import { findLoadedLmsModel } from '../src/core/config/lms.js';
 
 describe('Local LLM Context Auto-Remediation', () => {
@@ -103,6 +103,85 @@ describe('Local LLM Context Auto-Remediation', () => {
       expect(responses.length).toBe(1);
       expect(responses[0].content.parts[0].text).toBe('{"remediated": true}');
       expect(finalBody.messages[0].content.length).toBeLessThan(30000);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('recognizes Ollama, LM Studio, and OpenAI context length error formats', () => {
+    expect(isContextLengthError('{"error":{"message":"the prompt is longer than the context length currently available to the model; shorten the prompt"}}')).toBe(true);
+    expect(isContextLengthError('exceed_context_size_error')).toBe(true);
+    expect(isContextLengthError('This model maximum context length is 4096 tokens')).toBe(true);
+    expect(isContextLengthError('Invalid JSON schema in tool call')).toBe(false);
+  });
+
+  it('progressively remediates Ollama 400 errors (without n_ctx) accounting for tool schema overhead', async () => {
+    const attemptLengths: number[] = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (_url: any, init: any) => {
+      const body = JSON.parse(init.body);
+      const totalChars =
+        body.messages.reduce((sum: number, m: any) => sum + (typeof m.content === 'string' ? m.content.length : 0), 0) +
+        (body.tools ? JSON.stringify(body.tools).length : 0);
+      attemptLengths.push(totalChars);
+
+      // Simulate Ollama 4096-token slot rejecting prompts above ~10000 chars
+      if (totalChars > 10000) {
+        return {
+          ok: false,
+          status: 400,
+          text: async () =>
+            JSON.stringify({
+              error: {
+                message: 'the prompt is longer than the context length currently available to the model; shorten the prompt, adjust the context length in settings, or use a model with a longer context length',
+                type: 'invalid_request_error',
+              },
+            }),
+        } as any;
+      }
+
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          choices: [{ message: { content: '{"ok": true}' } }],
+          usage: { prompt_tokens: 2400, completion_tokens: 20, total_tokens: 2420 },
+        }),
+      } as any;
+    });
+
+    try {
+      const llm = new DeepSeekLlm({ provider: 'local', model: 'gemma4:12b' });
+      const req: any = {
+        config: {
+          maxOutputTokens: 1024,
+          tools: [
+            {
+              functionDeclarations: [
+                {
+                  name: 'big_tool',
+                  description: 'D'.repeat(2500),
+                  parameters: { type: 'OBJECT', properties: { query: { type: 'STRING' } } },
+                },
+              ],
+            },
+          ],
+        },
+        contents: [{ role: 'user', parts: [{ text: 'Prompt body: ' + 'Z'.repeat(18000) }] }],
+      };
+
+      const responses: any[] = [];
+      for await (const res of llm.generateContentAsync(req)) {
+        responses.push(res);
+      }
+
+      expect(attemptLengths.length).toBeGreaterThanOrEqual(2);
+      expect(attemptLengths.length).toBeLessThanOrEqual(4);
+      for (let i = 1; i < attemptLengths.length; i++) {
+        expect(attemptLengths[i]).toBeLessThan(attemptLengths[i - 1]);
+      }
+      expect(attemptLengths[attemptLengths.length - 1]).toBeLessThanOrEqual(10000);
+      expect(responses[0].content.parts[0].text).toBe('{"ok": true}');
     } finally {
       globalThis.fetch = originalFetch;
     }

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { WorkspaceStore } from '../src/core/workspace/store.js';
@@ -49,6 +49,21 @@ describe('restoreWorkspaceRoot', () => {
     const s = store();
     connect(s, base);
     expect(restoreWorkspaceRoot(s, [[path.join(base, 'elsewhere')]])).toBeUndefined();
+    expect(getWorkspaceRoot()).toBe(before);
+  });
+
+  it('skips an empty legacy ./workspace when PIPELINE_WORKSPACE points to a non-empty folder', () => {
+    const s = store();
+    const projectDir = mkdtempSync(path.join(base, 'project-'));
+    const emptyLegacy = mkdtempSync(path.join(base, 'workspace-'));
+    writeFileSync(path.join(projectDir, 'package.json'), '{}');
+    connect(s, emptyLegacy);
+
+    const restored = restoreWorkspaceRoot(s, [[]], {
+      env: { PIPELINE_WORKSPACE: projectDir },
+      legacyDefaultDir: emptyLegacy,
+    });
+    expect(restored).toBeUndefined();
     expect(getWorkspaceRoot()).toBe(before);
   });
 });

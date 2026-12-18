@@ -65,6 +65,7 @@
  *
  * Bound to loopback, same-origin only (the Vite dev server proxies /api here).
  */
+import { existsSync, readFileSync, unlinkSync } from 'node:fs';
 import * as http from 'node:http';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -711,24 +712,35 @@ export function createServer(target: InitiativeService | HostedApps | AppDirecto
   server.on('listening', () => void loadCustomRoutes(customRoutesPath).catch(() => undefined));
 
   const crashFile = path.join(process.cwd(), 'db', 'last_crash.json');
-  server.on('listening', () => {
-    try {
-      import('node:fs').then(({ existsSync, readFileSync, unlinkSync }) => {
-        if (existsSync(crashFile)) {
-          const crashData = JSON.parse(readFileSync(crashFile, 'utf8'));
-          unlinkSync(crashFile);
-          logWriter?.write({
-            level: 'warn',
-            component: 'CrashRecovery',
-            message: `Recovered from prior process crash (exit code ${crashData.exitCode}). Telemetry ready for improver diagnosis.`,
-          });
-          console.log(`\n[CrashRecovery] Recovered from prior process crash (exit code ${crashData.exitCode}).`);
-          void triggerAutoHealAfterCrash(directory, { source: 'server_crash', exitCode: crashData.exitCode }, logWriter).catch(() => {});
-        }
-      });
-    } catch {}
-  });
+  server.on('listening', () => handlePriorCrashRecovery(crashFile, directory, logWriter));
   return server;
+}
+
+/**
+ * Checks `db/last_crash.json` after startup and triggers autonomous crash healing only for real crashes
+ * (skipping deliberate SIGTERM/SIGINT restarts and legacy signal-null entries).
+ */
+export function handlePriorCrashRecovery(crashFile: string, directory: AppDirectory, logWriter?: DailyLogWriter): void {
+  try {
+    if (!existsSync(crashFile)) return;
+    const crashData = JSON.parse(readFileSync(crashFile, 'utf8')) as { exitCode?: number | null; signal?: string | null };
+    unlinkSync(crashFile);
+    if (crashData.exitCode == null && (!crashData.signal || crashData.signal === 'SIGTERM' || crashData.signal === 'SIGINT')) {
+      logWriter?.write({
+        level: 'info',
+        component: 'CrashRecovery',
+        message: `Prior process stopped by signal (${crashData.signal ?? 'unspecified'}); skipping crash auto-heal.`,
+      });
+      return;
+    }
+    logWriter?.write({
+      level: 'warn',
+      component: 'CrashRecovery',
+      message: `Recovered from prior process crash (exit code ${crashData.exitCode}). Telemetry ready for improver diagnosis.`,
+    });
+    console.log(`\n[CrashRecovery] Recovered from prior process crash (exit code ${crashData.exitCode}).`);
+    void triggerAutoHealAfterCrash(directory, { source: 'server_crash', exitCode: crashData.exitCode ?? undefined }, logWriter).catch(() => {});
+  } catch {}
 }
 
 export { startServer, type StartServerOptions } from './start.js';

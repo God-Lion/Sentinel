@@ -2,6 +2,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { healingTargetFor, triggerAutoHealAfterCrash, resetAutoHealCooldownForTesting } from '../src/core/improvement/auto_heal.js';
+import { recentRunsForProfile } from '../src/core/improvement/evidence_render.js';
+import { ImprovementStore } from '../src/core/improvement/store.js';
 import type { AppDirectory, HostedApp, ProfileAdmin, ProfileListing } from '../src/core/server/app_directory.js';
 import { DailyLogWriter } from '../src/core/server/log_writer.js';
 
@@ -202,5 +204,32 @@ describe('AutoHeal and built-in profiles', () => {
     const result = await triggerAutoHealAfterCrash(directory(submit, admin), { initiativeId: 'task-5', profile: 'godlion', runId: 'run-5', report: { status: 'FAILED_EXECUTION' } }, writer);
     expect(result.triggered).toBe(true);
     expect(submit).toHaveBeenCalled();
+  });
+
+  it('inherits base profile runs when an extended fork has no runs of its own yet', () => {
+    const store = new ImprovementStore();
+    store.recordRun({
+      initiativeId: 'init-1',
+      profile: 'godlion',
+      workspace: '/w',
+      archetype: 'ENGINEERING_FEATURE',
+      activeAgents: ['SystemArchitectAgent'],
+      status: 'FAILED_EXECUTION',
+      gatePassed: false,
+      attempts: 1,
+      durationMs: 1200,
+      title: 'Analyze codebase',
+      error: 'TypeError: boom',
+    });
+
+    const { admin } = fakeProfiles([
+      listing('godlion', { builtin: true }),
+      listing('godlion-extended', { extends: 'godlion' }),
+    ]);
+
+    const inherited = recentRunsForProfile(store, admin, 'godlion-extended', 10);
+    expect(inherited).toHaveLength(1);
+    expect(inherited[0].profile).toBe('godlion');
+    expect(inherited[0].initiativeId).toBe('init-1');
   });
 });

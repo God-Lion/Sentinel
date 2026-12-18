@@ -160,6 +160,8 @@ ensure_env_default PIPELINE_CHAT_CONTEXT_CHARS_VOICE 4000
 ensure_env_default PIPELINE_CHAT_MAX_TOKENS 1500
 ensure_env_default PIPELINE_VOICE_MAX_TOKENS 260
 ensure_env_default VOICE_SPOKEN_CHARS 450
+ensure_env_default INTENT_CLASSIFIER_TIMEOUT_MS 10000
+ensure_env_default PIPELINE_MAX_READ_CHARS 24000
 
 if [ "${REFRESH_GRAPH}" -eq 1 ]; then
   if ! python3 -c "import graphify" >/dev/null 2>&1; then

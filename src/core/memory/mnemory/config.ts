@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import { z } from 'zod';
 import dotenv from 'dotenv';
 
-dotenv.config();
+dotenv.config({ quiet: true });
 
 function envStr(key: string, defaultValue = ''): string {
   return process.env[key] ?? defaultValue;

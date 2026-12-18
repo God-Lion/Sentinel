@@ -12,6 +12,7 @@ import {
   isAutoHealEnabled,
   resetAutoHealCooldownForTesting,
 } from '../src/core/improvement/auto_heal.js';
+import { handlePriorCrashRecovery } from '../src/core/server/index.js';
 import type { AppDirectory, HostedApp } from '../src/core/server/app_directory.js';
 import { DailyLogWriter } from '../src/core/server/log_writer.js';
 
@@ -126,6 +127,25 @@ describe('Crash and Error Log Analyzer', () => {
       rawSnippet: '',
     };
     expect(inferImprovementTarget(diagServer, { source: 'server_crash' })).toBe('src/core/server/index.ts');
+  });
+
+  it('ignores AutoHeal/Console/CrashRecovery noise and attributes ERROR agent over earlier WARN tool retry', () => {
+    const logFile = path.join(TEST_LOG_DIR, 'agent-pipeline-2026-12-17.log');
+    const content = `
+2026-12-17T23:08:00.000Z ERROR   [Console] ◇ injected env (0) from .env
+2026-12-17T23:09:24.042Z WARN    [run:31b795cd][ProductManagerAgent] tool mnemory_store_artifact FAILED in 3ms: Invalid input
+2026-12-17T23:10:10.758Z WARN    [LLM] FAILED SystemArchitectAgent -> local/gemma4:12b after 51ms
+2026-12-17T23:10:10.760Z ERROR   [run:31b795cd][SystemArchitectAgent] agent failed: SystemArchitectAgent failed: some defect
+2026-12-17T23:10:10.760Z ERROR   [run:31b795cd][LeadArchitectNode] node failed: SystemArchitectAgent failed: some defect
+2026-12-17T23:10:10.763Z ERROR   [run:31b795cd][Server] run failed: SystemArchitectAgent failed: some defect
+2026-12-17T23:10:10.861Z INFO    [AutoHeal] Triggering improver agents for target "godlion-extended/product-manager". Reason: run failed
+`;
+    fs.writeFileSync(logFile, content, 'utf8');
+
+    const diag = extractRecentCrashLogs({ dir: TEST_LOG_DIR, maxLines: 100 });
+    expect(diag.failedComponent).toBe('SystemArchitectAgent');
+    expect(diag.failedNode).toBeUndefined();
+    expect(inferImprovementTarget(diag, { profile: 'godlion' })).toBe('godlion/system-architect');
   });
 });
 
@@ -291,5 +311,46 @@ describe('Autonomous Auto-Healing Subsystem', () => {
     expect(submittedPayload.targetDirectory).toBe('src/core/server/index.ts');
     expect(submittedPayload.autoRestart).toBe(true);
     expect(result.status).toBe('EXECUTED_SUCCESSFULLY');
+  });
+
+  it('skips AutoHeal on Local LLM 400 context-length errors', async () => {
+    const mockImproverService = { submit: vi.fn() };
+    const mockDirectory: AppDirectory = {
+      names: () => ['improver', 'godlion'],
+      defaultName: () => 'godlion',
+      get: () => ({ service: mockImproverService as any }),
+      holding: () => undefined,
+      runningCount: () => 0,
+    };
+
+    const result = await triggerAutoHealAfterCrash(mockDirectory, {
+      initiativeId: 'task-ctx-400',
+      profile: 'godlion',
+      error: new Error('SystemArchitectAgent failed: UNKNOWN_ERROR Local LLM API 400: {"error":{"message":"the prompt is longer than the context length currently available to the model"}}'),
+    });
+
+    expect(result.triggered).toBe(false);
+    expect(result.reason).toContain('context-length');
+    expect(mockImproverService.submit).not.toHaveBeenCalled();
+  });
+
+  it('skips crash auto-heal in handlePriorCrashRecovery when process exited via SIGTERM / null exitCode', async () => {
+    const writer = new DailyLogWriter({ dir: TEST_LOG_DIR });
+    const mockImproverService = { submit: vi.fn() };
+    const mockDirectory: AppDirectory = {
+      names: () => ['improver', 'assistant'],
+      defaultName: () => 'assistant',
+      get: () => ({ service: mockImproverService as any }),
+      holding: () => undefined,
+      runningCount: () => 0,
+    };
+    const crashFile = path.join(TEST_LOG_DIR, 'last_crash.json');
+    fs.writeFileSync(crashFile, JSON.stringify({ exitCode: null, signal: 'SIGTERM', timestamp: Date.now() }));
+
+    handlePriorCrashRecovery(crashFile, mockDirectory, writer);
+    await writer.flush();
+
+    expect(fs.existsSync(crashFile)).toBe(false);
+    expect(mockImproverService.submit).not.toHaveBeenCalled();
   });
 });

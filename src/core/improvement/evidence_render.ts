@@ -1,8 +1,26 @@
 /** Rendering the evidence a prompt or routing critic is shown: recent runs, failures, lessons, and prior proposals. */
 import { getLessonStore } from '../memory/lessons.js';
+import type { ProfileAdmin } from '../server/app_directory.js';
 import { extractRecentCrashLogs } from './log_analyzer.js';
 import { declaredStages } from './routing.js';
 import type { ImprovementStore, RunStat } from './store.js';
+
+/**
+ * Recent runs for `profile`, falling back to its base profile (`extends`) when an auto-created
+ * `*-extended` fork has no runs of its own yet.
+ */
+export function recentRunsForProfile(
+  store: ImprovementStore,
+  profiles: Pick<ProfileAdmin, 'overview'>,
+  profile: string,
+  limit: number,
+): RunStat[] {
+  const own = store.recentRuns({ profile, limit });
+  if (own.length > 0) return own;
+  const base = profiles.overview().profiles.find((p) => p.id === profile)?.extends;
+  if (!base) return own;
+  return store.recentRuns({ profile: base, limit });
+}
 
 /** Most of the corpus's losses named in a finding; the rest are counted. */
 export const FAILED_SHOWN = 5;
