@@ -44,9 +44,35 @@ const GRAPHIFY_QUERY_REGEX =
 const COMMIT_COMPARE_EXPLAIN_REGEX =
   /\b(?:what\s+(?:changed|was\s+updated|got\s+updated)\s+since\b|git\s+(?:diff|show)\b|diff\s+(?:since|from|against|stat)\b|compare\s+(?:the\s+)?(?:commits?|changes?|updates?|branches?)\b|explain\s+(?:the\s+|that\s+)?(?:latest\s+|last\s+)?commit\b|just\s+(?:the\s+)?(?:commit|call\s+meet)\s+message\b|(?:commit|call\s+meet)\s+message\b.*\bexplain\b|go\s+deeper\b.*\b(?:code(?:base)?|commit|update|change)\b|show\s+(?:me\s+)?(?:the\s+)?(?:latest\s+|last\s+)?commit(?:\s+(?:diff|stat|message|details?))?\b)/i;
 
-/** Matches follow-up "go deeper / explain through" turns right after a codebase-update reply. */
+/** Matches follow-up "go deeper / explain through / What was?" turns right after a codebase-update reply. */
 const COMMIT_EXPLAIN_FOLLOWUP_REGEX =
-  /\b(?:go\s+deeper|explain\s+(?:through|that|this|it)|walk\s+me\s+through|tell\s+me\s+(?:more|what\s+was\s+about\s+that)|just\s+(?:the\s+)?(?:commit|call\s+meet)\s+message)\b/i;
+  /\b(?:go\s+deeper|explain\s+(?:through|that|this|it)|walk\s+me\s+through|tell\s+me\s+(?:more|what\s+was\s+about\s+that)|just\s+(?:the\s+)?(?:commit|call\s+meet)\s+message)\b|^(?:so\s+|and\s+|wait[,\s]+)?(?:what\s+(?:was|is)(?:\s+(?:it|that|in\s+it|changed))?|which\s+files?(?:\s+changed)?|what\s+did\s+(?:it|that)\s+change)\W*$/i;
+
+/** Matches concise backlog listing queries, including common voice ASR slips ("Watson's in the backlog?"). */
+const BACKLOG_READ_REGEX =
+  /\b(?:what(?:'s|s|\s+is|\s+are)|watson'?s|show(?:\s+me)?|list|read(?:\s+me)?)\b.*\b(?:in\s+)?(?:the\s+|my\s+)?backlog\b/i;
+
+export function isBacklogReadQuery(text: string): boolean {
+  const trimmed = (text || '').trim();
+  if (!trimmed || trimmed.startsWith('/')) return false;
+  return BACKLOG_READ_REGEX.test(trimmed) && !/\b(?:run|execute|start|move|delete|archive|add|put|create)\b/i.test(trimmed);
+}
+
+export function formatBacklogReadBrief(board?: Pick<BoardService, 'snapshot'>): { text: string; markdown: string } {
+  const backlog = (board?.snapshot().tasks ?? []).filter((t) => t.status === 'backlog');
+  if (backlog.length === 0) {
+    return { text: 'The backlog is currently empty (0 items).', markdown: 'The backlog is currently empty (`0` items).' };
+  }
+  const mdLines = [
+    `**Backlog (${backlog.length} ${backlog.length === 1 ? 'item' : 'items'})**`,
+    ...backlog.slice(0, 8).map((t) => {
+      const snippet = t.description.replace(/<!--[\s\S]*?-->/g, '').replace(/\s+/g, ' ').trim().slice(0, 140);
+      return `- \`${t.id}\`: **${t.title}**${snippet ? ` — ${snippet}${t.description.length > 140 ? '…' : ''}` : ''}`;
+    }),
+  ];
+  const markdown = mdLines.join('\n');
+  return { text: markdown.replace(/\*\*/g, '').replace(/`/g, ''), markdown };
+}
 
 export function isGraphifyQuery(text: string): boolean {
   const trimmed = (text || '').trim();
@@ -465,6 +491,12 @@ export async function handleGroundedReadQuery(options: {
   if (isCodebaseUpdateQuery(trimmedText) || isCodebaseContinuation(trimmedText, lastAssistant)) {
     onRouteChat();
     const brief = await readCodebaseUpdateBrief({ spoken: isVoice });
+    await reply(brief.text, brief.markdown);
+    return true;
+  }
+  if (isBacklogReadQuery(trimmedText)) {
+    onRouteChat();
+    const brief = formatBacklogReadBrief(board);
     await reply(brief.text, brief.markdown);
     return true;
   }

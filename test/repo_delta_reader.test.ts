@@ -17,6 +17,7 @@ import {
   isMemorySynthesisQuery,
   readCodebaseUpdateBrief,
 } from '../src/core/channels/index.js';
+import { isBacklogReadQuery, isCommitCompareOrExplainQuery } from '../src/core/channels/repo_delta_reader.js';
 import { FakeLauncher } from './support/fake_launcher.js';
 
 const run = promisify(execFile);
@@ -66,6 +67,10 @@ describe('Grounded Repo Delta Reader & Read-First Memory Synthesis', () => {
       expect(isStateLookup(q, ['overview', 'recent']), q).toBe(false);
     }
     expect(isCodebaseContinuation('On your codebase.', 'Which area did you want an update on?')).toBe(true);
+    expect(isCommitCompareOrExplainQuery('What was?', '**Recent Codebase Updates (`main`)**\n- `5e69b50` (2026-12-18): feat: repo delta')).toBe(true);
+    expect(isBacklogReadQuery("So Watson's in the backlog?")).toBe(true);
+    expect(isBacklogReadQuery("What's in the backlog?")).toBe(true);
+    expect(isBacklogReadQuery('run the backlog')).toBe(false);
     for (const mq of [
       'Analyze my history and memory and bring daily-help ideas',
       'What is in your memory?',
