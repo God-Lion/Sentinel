@@ -312,7 +312,7 @@ export const App: React.FC = () => {
             zIndex: 1100,
           }}
         >
-          <Container maxWidth='xl'>
+          <Container maxWidth={false} sx={{ px: { xs: 2, sm: 3, md: 4, xl: 6 } }}>
             <Toolbar disableGutters sx={{ minHeight: { xs: 64, md: 72 }, gap: 2 }}>
               {/* Brand Logo & Title */}
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, cursor: 'pointer', flexShrink: 0 }} role='link' tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter') navigate(AgentPipelinePath.board); }} onClick={() => navigate(AgentPipelinePath.board)}>
@@ -538,9 +538,9 @@ export const App: React.FC = () => {
 
         {/* Main Content Area */}
         <Container
-          maxWidth={isChatRoute ? false : 'xl'}
+          maxWidth={false}
           disableGutters={isChatRoute}
-          sx={isChatRoute ? { p: 0, flexGrow: 1, minWidth: 0 } : { py: 3, flexGrow: 1, minWidth: 0, px: { xs: 2, md: 3 } }}
+          sx={isChatRoute ? { p: 0, flexGrow: 1, minWidth: 0 } : { py: 3, flexGrow: 1, minWidth: 0, px: { xs: 2, sm: 3, md: 4, xl: 6 } }}
         >
           {/* WCAG 2.1 AA Accessible Live Status Announcer */}
           <Box

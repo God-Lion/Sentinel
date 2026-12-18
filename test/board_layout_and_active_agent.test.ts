@@ -172,4 +172,11 @@ describe('BoardScreen horizontal Kanban rail & active-agent layout contracts', (
     expect(board).toContain("data-testid='card-active-agent'");
     expect(board).toContain("data-testid='card-metadata-footer'");
   });
+
+  it('uses a full-width App shell container with balanced edge padding instead of maxWidth=xl', () => {
+    const app = readUi('App.tsx');
+    expect(app).not.toContain("maxWidth='xl'");
+    expect(app).not.toContain("maxWidth={isChatRoute ? false : 'xl'}");
+    expect(app).toContain('px: { xs: 2, sm: 3, md: 4, xl: 6 }');
+  });
 });
