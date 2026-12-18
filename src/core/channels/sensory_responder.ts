@@ -228,7 +228,7 @@ export class SensoryResponder {
     const turn = await this.readTurn(ctx, trimmed, startedAt);
 
     // Stage 2: Data-First
-    const fromData = replyFromData(turn, ctx.voice === true);
+    const fromData = replyFromData(turn, ctx.voice === true, ctx.history);
     if (fromData !== undefined) return reflex(fromData, 'data', 'data');
 
     // Stage 3: SLM / Model Dispatch

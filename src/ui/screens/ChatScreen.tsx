@@ -66,6 +66,11 @@ interface UiMessage {
   local?: boolean;
   /** Who wrote it, in a chat with several people (Telegram, Slack). */
   author?: string;
+  /** Verifiable local SLM / reflex attribution reported on turn completion. */
+  model?: string;
+  provider?: 'primary' | 'secondary' | 'reflex';
+  lane?: string;
+  latencyMs?: number;
 }
 
 const fromServer = (m: ChatMessage): UiMessage => ({
@@ -83,7 +88,14 @@ const fromServer = (m: ChatMessage): UiMessage => ({
 const mergeLatest = (shown: UiMessage[], latest: UiMessage[]): UiMessage[] => {
   const first = latest[0]?.seq;
   if (first === undefined) return shown;
-  return [...shown.filter((m) => m.seq !== undefined && m.seq < first), ...latest];
+  const byId = new Map(shown.map((m) => [m.id, m]));
+  const mergedLatest = latest.map((m) => {
+    const prev = byId.get(m.id);
+    return prev && (prev.model || prev.provider)
+      ? { ...m, model: prev.model, provider: prev.provider, lane: prev.lane, latencyMs: prev.latencyMs }
+      : m;
+  });
+  return [...shown.filter((m) => m.seq !== undefined && m.seq < first), ...mergedLatest];
 };
 
 /** Which chat was open last, so coming back to the tab (or reloading) continues it. */
@@ -320,15 +332,26 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({ serverHealth, logCount, 
     });
 
     let started = false;
-    const upsert = (reply: string) => {
+    const upsert = (
+      reply: string,
+      meta?: Pick<UiMessage, 'model' | 'provider' | 'lane' | 'latencyMs'>
+    ) => {
       const append = !started;
       started = true;
       if (!visible()) return;
       setStreaming(true);
+      const attr = meta
+        ? {
+            ...(meta.model ? { model: meta.model } : {}),
+            ...(meta.provider ? { provider: meta.provider } : {}),
+            ...(meta.lane ? { lane: meta.lane } : {}),
+            ...(typeof meta.latencyMs === 'number' ? { latencyMs: meta.latencyMs } : {}),
+          }
+        : undefined;
       setMessages((prev) =>
         append
-          ? [...prev, { id: ids.assistant, sender: 'assistant', text: reply, timestamp: Date.now(), status: 'complete', local: !saved }]
-          : prev.map((m) => (m.id === ids.assistant ? { ...m, text: reply } : m))
+          ? [...prev, { id: ids.assistant, sender: 'assistant', text: reply, timestamp: Date.now(), status: 'complete', local: !saved, ...attr }]
+          : prev.map((m) => (m.id === ids.assistant ? { ...m, text: reply, ...attr } : m))
       );
     };
     let streamed = '';
@@ -371,7 +394,12 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({ serverHealth, logCount, 
           },
         }
       );
-      upsert(data.reply || 'No response.');
+      upsert(data.reply || 'No response.', {
+        model: data.model,
+        provider: data.provider,
+        lane: data.lane,
+        latencyMs: data.latencyMs,
+      });
     } catch (err: any) {
       upsert(`Error: ${err?.message || 'Failed to connect'}`);
     } finally {
@@ -686,6 +714,10 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({ serverHealth, logCount, 
                           timestamp={msg.timestamp}
                           status={msg.status}
                           author={msg.author}
+                          model={msg.model}
+                          provider={msg.provider}
+                          lane={msg.lane}
+                          latencyMs={msg.latencyMs}
                           branch={msg.branch}
                           onVersion={msg.branch && !msg.local ? (id) => void switchVersion(id) : undefined}
                           versionsLocked={busy}
@@ -817,6 +849,10 @@ interface BubbleProps {
   timestamp?: number;
   status?: ChatMessage['status'];
   author?: string;
+  model?: string;
+  provider?: 'primary' | 'secondary' | 'reflex';
+  lane?: string;
+  latencyMs?: number;
   branch?: ChatMessage['branch'];
   onVersion?: (messageId: string) => void;
   versionsLocked?: boolean;
@@ -831,6 +867,10 @@ const Bubble: React.FC<BubbleProps> = ({
   timestamp,
   status,
   author,
+  model,
+  provider,
+  lane,
+  latencyMs,
   branch,
   onVersion,
   versionsLocked,
@@ -839,6 +879,13 @@ const Bubble: React.FC<BubbleProps> = ({
   onRegenerate,
 }) => {
   const isUser = sender === 'user';
+  const engineBadge = !isUser && (provider || model)
+    ? provider === 'reflex'
+      ? 'reflex'
+      : [model, provider, typeof latencyMs === 'number' ? `${Math.round(latencyMs)}ms` : undefined]
+          .filter(Boolean)
+          .join(' · ')
+    : undefined;
   return (
     <Box
       sx={{
@@ -875,19 +922,56 @@ const Bubble: React.FC<BubbleProps> = ({
             {text}
           </Typography>
         )}
-        <Typography
-          variant='caption'
+        <Box
           sx={{
-            display: 'block',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: isUser ? 'flex-end' : 'space-between',
+            gap: 1,
             mt: 1,
-            opacity: 0.65,
-            textAlign: isUser ? 'right' : 'left',
-            fontSize: '0.72rem',
+            flexWrap: 'wrap',
           }}
         >
-          {status === 'pending' ? 'Writing · ' : status === 'interrupted' ? 'Interrupted · ' : ''}
-          {timestamp !== undefined ? new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}
-        </Typography>
+          <Typography
+            variant='caption'
+            sx={{
+              opacity: 0.65,
+              fontSize: '0.72rem',
+            }}
+          >
+            {status === 'pending' ? 'Writing · ' : status === 'interrupted' ? 'Interrupted · ' : ''}
+            {timestamp !== undefined ? new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}
+          </Typography>
+          {engineBadge && (
+            <Typography
+              component='span'
+              variant='caption'
+              title={lane ? `Engine: ${engineBadge} (lane: ${lane})` : `Engine: ${engineBadge}`}
+              sx={{
+                fontFamily: 'monospace',
+                fontSize: '0.68rem',
+                px: 0.75,
+                py: 0.15,
+                borderRadius: 1,
+                backgroundColor: provider === 'secondary'
+                  ? 'rgba(56, 189, 248, 0.12)'
+                  : provider === 'primary'
+                    ? 'rgba(167, 139, 250, 0.12)'
+                    : 'rgba(148, 163, 184, 0.1)',
+                color: provider === 'secondary'
+                  ? 'info.light'
+                  : provider === 'primary'
+                    ? 'primary.light'
+                    : 'text.secondary',
+                border: '1px solid',
+                borderColor: 'rgba(255, 255, 255, 0.08)',
+                opacity: 0.85,
+              }}
+            >
+              {engineBadge}
+            </Typography>
+          )}
+        </Box>
       </Paper>
 
       <Box

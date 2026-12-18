@@ -91,6 +91,7 @@ export type ChatWsTurnEvent =
       card?: unknown;
       model: string;
       provider?: 'primary' | 'secondary' | 'reflex';
+      lane?: 'decision' | 'agent' | 'background';
       latencyMs?: number;
       fallback: boolean;
     }
@@ -282,7 +283,7 @@ export function attachChatSocket(server: http.Server, options: ChatSocketOptions
             ...(outbound.card !== undefined ? { card: outbound.card } : {}),
             model: String((outbound as any).model ?? recentAttr?.model ?? 'channel-gateway'),
             provider: recentAttr ? recentAttr.provider : 'reflex',
-            ...(recentAttr ? { latencyMs: Math.round(recentAttr.latencyMs) } : {}),
+            ...(recentAttr ? { lane: recentAttr.lane, latencyMs: Math.round(recentAttr.latencyMs) } : {}),
             fallback: Boolean((outbound as any).fallback ?? false),
           });
           return;

@@ -185,6 +185,8 @@ export interface GatewayConfig {
 export interface SensoryResponseContext {
   channel: string;
   senderName?: string;
+  /** Conversation or session thread ID for per-thread model attribution telemetry. */
+  threadId?: string;
   text: string;
   /** The conversation so far, oldest first, without the message being answered. */
   history?: Array<{ role: string; content: string }>;

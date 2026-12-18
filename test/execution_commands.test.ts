@@ -43,6 +43,9 @@ describe('Smart Execution, Backlog Runner & Task Deduplication', () => {
     expect(parseExecutionRequest("execute what's in the backlog")).toEqual({ kind: 'run_backlog', pickFirst: false });
     expect(parseExecutionRequest('run top backlog item')).toEqual({ kind: 'run_backlog', pickFirst: true });
     expect(parseExecutionRequest('run TASK-MXS12345')).toEqual({ kind: 'run_task', taskId: 'TASK-MXS12345' });
+    expect(parseExecutionRequest('auto-pick')).toEqual({ kind: 'auto_pick' });
+    expect(parseExecutionRequest('pick the best ideation proposal and execute it')).toEqual({ kind: 'auto_pick' });
+    expect(parseExecutionRequest('pick the best one and keep working autonomously')).toEqual({ kind: 'auto_pick' });
     expect(parseExecutionRequest('how is the board doing?')).toBeUndefined();
     expect(taskFingerprint('Could you analyse your own codebase?')).toBe(taskFingerprint('Analyze codebase'));
   });

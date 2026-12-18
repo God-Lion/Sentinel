@@ -12,6 +12,7 @@ import type { BoardTask } from '../board/types.js';
 export type ExecutionRequest =
   | { kind: 'run_task'; taskId: string }
   | { kind: 'run_backlog'; pickFirst: boolean }
+  | { kind: 'auto_pick' }
   | { kind: 'execute_latest' };
 
 const RUN_TASK_ID_REGEX =
@@ -20,18 +21,25 @@ const RUN_TASK_ID_REGEX =
 const RUN_BACKLOG_REGEX =
   /^(?:please\s+)?(?:execute|run|start|launch|kick\s*off|process|work\s+on)\s+(?:(?:what(?:'s|\s+is)\s+in|everything\s+in|all\s+in|the\s+item\s+in|the\s+task\s+in|the\s+top|the\s+first|the\s+next|top|first|next)?\s*(?:the\s+)?backlog(?:\s+(?:item|task|items|tasks))?)\W*$/i;
 
+const AUTO_PICK_REGEX =
+  /^(?:please\s+)?(?:auto[- ]?pick(?:\s+(?:one|a\s+task|from\s+(?:the\s+)?backlog))?|pick\s+(?:the\s+)?(?:best|top|highest[- ](?:impact|priority)|next)\s+(?:one|task|item|proposal|ideation(?:\s+proposal)?|backlog\s+(?:item|task))(?:\s+(?:and\s+(?:run|execute|start|launch|work\s+on|keep\s+working(?:\s+autonomously)?|do\s+it|move\s+it\s+to\s+to-?do).*)?)?|pick\s+one\s+and\s+(?:run|execute|start|launch|keep\s+working).*|keep\s+working\s+autonomously(?:\s+on\s+(?:the\s+)?(?:best|next)\s+(?:one|task|proposal))?)\W*$/i;
+
 const PICK_FIRST_BACKLOG_REGEX = /\b(?:top|first|next)\b/i;
 
 const EXECUTE_LATEST_REGEX =
   /^(?:(?:please|ok(?:ay)?|yes|yeah|yep|go\s+ahead(?:\s+and)?|started?,?\s+i\s+mean)\s+)*(?:executed?|run|started?|launch(?:ed)?|kick\s*off)(?:\s+(?:it|that|this|the\s+task|that\s+task|the\s+last\s+task))?(?:\s+(?:now|immediately|right\s+now|please))?\W*$/i;
 
-/** Parses explicit natural-language execution commands (`execute it`, `run what's in the backlog`, `run TASK-...`). */
+/** Parses explicit natural-language execution commands (`execute it`, `run what's in the backlog`, `run TASK-...`, `auto-pick`). */
 export function parseExecutionRequest(text: string): ExecutionRequest | undefined {
   const trimmed = (text || '').trim();
   if (!trimmed || trimmed.startsWith('/')) return undefined;
 
   const idMatch = RUN_TASK_ID_REGEX.exec(trimmed);
   if (idMatch) return { kind: 'run_task', taskId: idMatch[1].toUpperCase() };
+
+  if (AUTO_PICK_REGEX.test(trimmed)) {
+    return { kind: 'auto_pick' };
+  }
 
   if (RUN_BACKLOG_REGEX.test(trimmed)) {
     return { kind: 'run_backlog', pickFirst: PICK_FIRST_BACKLOG_REGEX.test(trimmed) };
@@ -191,6 +199,28 @@ export async function handleExecutionRequest(options: ExecuteRequestOptions): Pr
   const allTasks = board.snapshot().tasks;
   const backlog = allTasks.filter((t) => t.status === 'backlog');
   const todo = allTasks.filter((t) => t.status === 'todo');
+
+  if (req.kind === 'auto_pick') {
+    const candidates = [...todo, ...backlog];
+    if (candidates.length === 0) {
+      await reply('Nothing was queued — there are no To Do or backlog tasks ready to pick right now.');
+      return { launched: false };
+    }
+    // Prefer queued To Do tasks first, then concrete blockers/fixes over generic ideation proposals
+    const score = (t: BoardTask): number => {
+      const hay = `${t.title} ${t.description ?? ''}`.toLowerCase();
+      let s = t.status === 'todo' ? 100 : 0;
+      if (/\b(?:tsconfig|typescript|tsc\b|build\s+error|blocker|typecheck)\b/.test(hay)) s += 30;
+      else if (/\b(?:fix|bug|error|broken|crash|test|guard)\b/.test(hay)) s += 20;
+      else if (/\b(?:ideation|propos)\b/.test(hay)) s += 10;
+      return s;
+    };
+    const [target] = [...candidates].sort((a, b) => score(b) - score(a));
+    rememberThreadTask(threadKey, target.id, target.title, options.now);
+    const res = tryLaunchTask(board, target);
+    await reply(res.text, res.ok ? res.markdown : undefined);
+    return res.ok ? { launched: true, taskId: target.id, initiativeId: res.initiativeId } : { launched: false, taskId: target.id };
+  }
 
   if (req.kind === 'run_backlog') {
     if (backlog.length === 0) {

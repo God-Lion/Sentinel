@@ -20,7 +20,7 @@ import { getRecentThreadTask } from './execution_commands.js';
 import { ASSISTANT_NAME } from './identity.js';
 import { dispatchPrompt } from './slm_dispatcher.js';
 import { getSlmScheduler } from '../models/slm_lanes.js';
-import { getLastModelAttribution } from './model_attribution.js';
+import { getLastModelAttribution, recordModelAttribution } from './model_attribution.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -56,7 +56,31 @@ export function isBacklogBriefingQuery(text: string): boolean {
   return BACKLOG_BRIEFING_REGEX.test(trimmed);
 }
 
-/** Returns a factual, untruncated briefing of backlog (and queued To Do) tasks directly from `board.db`. */
+type BacklogBucket = 'TypeScript / Config Blockers' | 'Code / Type Fixes' | 'Ideation Proposals' | 'Other Backlog Items';
+
+function classifyBacklogBucket(task: BoardTask): BacklogBucket {
+  const haystack = `${task.title} ${task.description ?? ''}`.toLowerCase();
+  if (/\b(?:tsconfig|typescript|tsc\b|build\s+error|config(?:uration)?|compiler|typecheck|vite\.config|package\.json)\b/.test(haystack)) {
+    return 'TypeScript / Config Blockers';
+  }
+  if (/\b(?:ideation|propos(?:al|ed)|read-only ideation|roadmap|brainstorm|explore|suggest)\b/.test(haystack)) {
+    return 'Ideation Proposals';
+  }
+  if (/\b(?:fix|bug|error|type\s+error|refactor|test|guard|broken|crash|leak|race|lint|warning|strict)\b/.test(haystack)) {
+    return 'Code / Type Fixes';
+  }
+  return 'Other Backlog Items';
+}
+
+function cleanTaskDescription(task: BoardTask): string {
+  return (task.description || '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/^Proposed by the entity's read-only ideation(?:\s+routine)?[:.\s-]*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** Returns a factual, grouped, plain-English briefing of backlog (and queued To Do) tasks directly from `board.db`. */
 export function readBacklogBrief(options: {
   text: string;
   board?: Pick<BoardService, 'get' | 'snapshot'>;
@@ -77,10 +101,10 @@ export function readBacklogBrief(options: {
   }
 
   const formatEntry = (t: BoardTask, idx: number): string => {
-    const desc = (t.description || '').replace(/\s+/g, ' ').trim();
-    const hasDistinctDesc = desc.length > 0 && desc !== t.title.trim();
+    const desc = cleanTaskDescription(t);
+    const hasDistinctDesc = desc.length > 0 && desc.toLowerCase() !== t.title.trim().toLowerCase();
     const descPart = hasDistinctDesc
-      ? ` — ${fullRequested ? desc : desc.length > 220 ? `${desc.slice(0, 220)} (say "full backlog" for complete text)` : desc}`
+      ? ` — ${fullRequested ? desc : desc.length > 220 ? `${desc.slice(0, 220)}… (say "full backlog" for complete text)` : desc}`
       : '';
     return `${idx + 1}. \`${t.id}\` [${t.app}] **${t.title}**${descPart}`;
   };
@@ -92,10 +116,32 @@ export function readBacklogBrief(options: {
     mdLines.push('', `**To Do (${todo.length}):**`, ...todo.map(formatEntry));
   }
   if (backlog.length > 0) {
-    mdLines.push('', `**Backlog (${backlog.length}):**`, ...backlog.map(formatEntry));
+    const bucketOrder: BacklogBucket[] = [
+      'TypeScript / Config Blockers',
+      'Code / Type Fixes',
+      'Ideation Proposals',
+      'Other Backlog Items',
+    ];
+    const grouped = new Map<BacklogBucket, BoardTask[]>();
+    for (const item of backlog) {
+      const bucket = classifyBacklogBucket(item);
+      const list = grouped.get(bucket) ?? [];
+      list.push(item);
+      grouped.set(bucket, list);
+    }
+    mdLines.push('', `**Backlog (${backlog.length}):**`);
+    for (const bucket of bucketOrder) {
+      const items = grouped.get(bucket);
+      if (!items?.length) continue;
+      mdLines.push('', `*${bucket} (${items.length}):*`, ...items.map(formatEntry));
+    }
+  }
+  const recommended = todo[0] ?? backlog[0];
+  if (recommended) {
+    mdLines.push('', `**Recommended next action:** Nothing was queued. Say \`run ${recommended.id}\` or \`auto-pick\` to start one.`);
   }
   const markdown = mdLines.join('\n');
-  return { text: markdown.replace(/\*\*/g, '').replace(/`/g, ''), markdown };
+  return { text: markdown.replace(/\*\*/g, '').replace(/`/g, '').replace(/\*/g, ''), markdown };
 }
 
 const BACKLOG_SUMMARY_SYSTEM =
@@ -111,9 +157,10 @@ const BACKLOG_SUMMARY_SYSTEM =
 export async function summarizeBacklogBrief(options: {
   text: string;
   board?: Pick<BoardService, 'get' | 'snapshot'>;
+  threadKey?: string;
 }): Promise<{ text: string; markdown: string }> {
   const deterministic = readBacklogBrief(options);
-  const { text, board } = options;
+  const { text, board, threadKey } = options;
   const wantsSummary = /\b(?:summari[sz]e|briefing|plain|explain|group|overview)\b/i.test(text);
   const secModel = (process.env.SECONDARY_SLM_MODEL || '').trim();
   const hasSecondary = Boolean(secModel && !/^(off|false|0|none)$/i.test(secModel));
@@ -128,9 +175,10 @@ export async function summarizeBacklogBrief(options: {
 
   const rawItems = [...todo, ...backlog]
     .slice(0, 20)
-    .map((t) => `[${t.status.toUpperCase()}] ${t.id} (${t.app}) — ${t.title}\n${(t.description || '').replace(/\s+/g, ' ').trim().slice(0, 500)}`)
+    .map((t) => `[${t.status.toUpperCase()}] ${t.id} (${t.app}) — ${t.title}\n${cleanTaskDescription(t).slice(0, 500)}`)
     .join('\n\n');
 
+  const startedAt = Date.now();
   try {
     const res = await dispatchPrompt(
       `Owner request: ${text}\n\nBoard items (${todo.length} to do, ${backlog.length} backlog):\n\n${rawItems}`,
@@ -144,9 +192,20 @@ export async function summarizeBacklogBrief(options: {
         timeoutMs: 12_000,
       }
     );
+    const latencyMs = Date.now() - startedAt;
+    recordModelAttribution(
+      {
+        model: res.model,
+        provider: res.routedToSecondary ? 'secondary' : 'primary',
+        lane: 'decision',
+        latencyMs,
+        at: Date.now(),
+      },
+      threadKey
+    );
     const body = res.content.trim();
     if (body) {
-      const footer = `\n\n_Briefing generated via \`${res.model}\` (${res.routedToSecondary ? 'secondary' : 'primary'}). Say \`run TASK-...\` or \`/task <title>\` to queue one._`;
+      const footer = `\n\n_Briefing generated via \`${res.model}\` (${res.routedToSecondary ? 'secondary' : 'primary'}, ${latencyMs} ms). Say \`run TASK-...\` or \`auto-pick\` to start one._`;
       const markdown = `${body}${footer}`;
       return { text: markdown.replace(/\*\*/g, '').replace(/`/g, '').replace(/_/g, ''), markdown };
     }
@@ -159,7 +218,7 @@ export async function summarizeBacklogBrief(options: {
 // ---- 4. Direct verifiable model attribution queries ----
 
 const MODEL_ATTRIBUTION_QUERY_REGEX =
-  /\b(?:which\s+model\s+(?:answered|responded|are\s+you\s+using|is\s+answering)|what\s+model\s+(?:answered|responded|are\s+you\s+using)|are\s+you\s+using\s+(?:the\s+)?(?:secondary|primary|small|local)\s+(?:model|slm)|prove\s+(?:you(?:'re|\s+are)\s+using\s+)?(?:the\s+)?(?:secondary|primary)\s+(?:model|slm))\b/i;
+  /\b(?:which\s+model\s+(?:answered|responded|are\s+you\s+using|is\s+answering)|what\s+model\s+(?:answered|responded|are\s+you\s+using)|are\s+you\s+using\s+(?:the\s+)?(?:secondary|primary|small|local)(?:\s+(?:model|slm|one))?|prove\s+(?:you(?:'re|\s+are)\s+using\s+)?(?:the\s+)?(?:secondary|primary)(?:\s+(?:model|slm|one))?)\b/i;
 
 export function isModelAttributionQuery(text: string): boolean {
   const trimmed = (text || '').trim();
@@ -188,14 +247,24 @@ export function readModelAttributionBrief(threadKey?: string): { text: string; m
 function formatSingleTaskBrief(task: BoardTask): { text: string; markdown: string } {
   if (task.status === 'running' || task.status === 'awaiting_approval') {
     const state = task.status === 'running' ? 'still running (no final output yet)' : 'waiting for your approval';
-    const desc = (task.description || '').replace(/\s+/g, ' ').trim();
-    const hasDistinctDesc = desc.length > 0 && desc !== task.title.trim();
+    const desc = cleanTaskDescription(task);
+    const hasDistinctDesc = desc.length > 0 && desc.toLowerCase() !== task.title.trim().toLowerCase();
+    const note = (task.note || '').replace(/\s+/g, ' ').trim();
+    const latestSteps = (task.result?.steps ?? []).slice(-3);
+    const artifacts = task.artifactIds ?? [];
     const mdLines = [
       `⏳ **Task \`${task.id}\` is ${state}**`,
       `- **Title:** ${task.title}`,
       `- **Profile:** \`${task.app}\``,
       ...(task.targetDirectory ? [`- **Target:** \`${task.targetDirectory}\``] : []),
-      ...(hasDistinctDesc ? [`- **About:** ${desc.slice(0, 480)}`] : []),
+      ...(hasDistinctDesc ? [`- **About:** ${desc.slice(0, 600)}`] : []),
+      ...(note ? [`- **Latest note:** ${note.slice(0, 300)}`] : []),
+      ...(latestSteps.length
+        ? [
+            `- **Recent steps:** ${latestSteps.map((s) => `${s.name} [${s.status}]${s.outputSummary ? `: ${s.outputSummary.slice(0, 120)}` : ''}`).join(' → ')}`,
+          ]
+        : []),
+      ...(artifacts.length ? [`- **Artifacts:** ${artifacts.slice(0, 5).map((id) => `\`${id}\``).join(', ')}`] : []),
     ];
     const markdown = mdLines.join('\n');
     return { text: markdown.replace(/\*\*/g, '').replace(/`/g, ''), markdown };
@@ -474,7 +543,7 @@ export async function tryHandleGroundedAnswer(options: {
 
   if (isBacklogBriefingQuery(trimmedText)) {
     onRouteChat();
-    const res = await summarizeBacklogBrief({ text: trimmedText, board });
+    const res = await summarizeBacklogBrief({ text: trimmedText, board, threadKey });
     await reply(res.text, res.markdown);
     return true;
   }

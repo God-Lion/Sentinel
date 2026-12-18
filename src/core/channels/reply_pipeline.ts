@@ -115,7 +115,7 @@ import { recordModelAttribution, getLastModelAttribution, type ModelAttributionR
 export { recordModelAttribution, getLastModelAttribution, type ModelAttributionRecord };
 
 const UNBACKED_EXECUTION_CLAIM =
-  /\b(?:(?:i'?m|i\s+am|we'?re|we\s+are)\s+(?:currently\s+)?(?:initiating|starting|kicking\s+off|launching|executing|running|triggering|dispatching|moving|promoting|filtering|queuing|queueing|getting\s+to\s+work\s+on)\s+(?:these|those|the|this|a\s+|high[- ]impact\s+)?[\w\s-]{0,40}?\b(?:now|right\s+now|immediately|into\s+the\s+(?:active\s+)?queue|to\s+(?:to-?do|backlog|in\s+progress)|proposals?|tasks?|items?|backlog|queue)|(?:i\s+will|i'?ll|we\s+will|we'?ll)\s+(?:analy[sz]e|filter|triage|move|promote|prioritize|queue|enqueue|get\s+to\s+work\s+on)\s+(?:the\s+|these\s+|those\s+|high[- ]impact\s+|ideation\s+)?[\w\s-]{0,50}?\b(?:proposals?|tasks?|items?|backlog|queue|now|immediately)|(?:i\s+have|i'?ve|we\s+have|we'?ve)\s+(?:initiated|started|launched|executed|triggered|dispatched|queued|created|moved|promoted|filtered)\s+(?:these|those|the|this|a\s+)?(?:[\w-]+\s+){0,2}(?:steps|tasks?|proposals?|sweep|sync|protocol|workflow|pipeline|run|initiative)|(?:initiating|executing)\s+(?:these|those|the)\s+(?:steps|tasks?)\s+now)\b/i;
+  /\b(?:(?:i'?m|i\s+am|we'?re|we\s+are)\s+(?:currently\s+)?(?:going\s+to\s+|about\s+to\s+)?(?:initiating|starting|kicking\s+off|launching|executing|running|triggering|dispatching|moving|promoting|filtering|queuing|queueing|picking|getting\s+to\s+work\s+on|analy[sz]ing|triaging)\s+(?:these|those|the|this|a\s+|high[- ]impact\s+|best\s+)?[\w\s-]{0,40}?\b(?:now|right\s+now|immediately|into\s+the\s+(?:active\s+)?queue|to\s+(?:to-?do|backlog|in\s+progress)|proposals?|tasks?|items?|backlog|queue)|(?:i\s+will|i'?ll|we\s+will|we'?ll|let\s+me)\s+(?:analy[sz]e|filter|triage|move|promote|prioritize|queue|enqueue|pick|start|run|execute|get\s+to\s+work\s+on)\s+(?:the\s+|these\s+|those\s+|high[- ]impact\s+|ideation\s+|best\s+)?[\w\s-]{0,50}?\b(?:proposals?|tasks?|items?|backlog|queue|one|now|immediately)|(?:i\s+have|i'?ve|we\s+have|we'?ve)\s+(?:initiated|started|launched|executed|triggered|dispatched|queued|created|moved|promoted|filtered)\s+(?:these|those|the|this|a\s+)?(?:[\w-]+\s+){0,2}(?:steps|tasks?|proposals?|sweep|sync|protocol|workflow|pipeline|run|initiative)|(?:initiating|executing)\s+(?:these|those|the)\s+(?:steps|tasks?)\s+now)\b/i;
 
 const BACKED_ID_REGEX = /\b(?:TASK-[A-Z0-9]{6,}|run:[a-z0-9-]{4,})\b/gi;
 
@@ -139,7 +139,7 @@ export function guardUnbackedExecutionClaim(
     if (hasBackedTask) return content;
   }
 
-  return `${content}\n\n⚠️ Note: Nothing was queued or started by this chat reply (Active Runs: ${runningCount}). Say \`run TASK-...\` or \`/task <title>\` to move one to To Do.`;
+  return `${content}\n\n⚠️ Note: Nothing was queued or started by this chat reply (Active Runs: ${runningCount}). Say \`run TASK-...\` or \`auto-pick\` to move one to To Do.`;
 }
 
 /**
@@ -251,11 +251,27 @@ export async function replyWithoutContext(trimmed: string): Promise<string | und
   return undefined;
 }
 
+const DETAIL_FOLLOWUP_REGEX =
+  /\b(?:about\s+what|what(?:'s|\s+is|\s+was)\s+.*\s+about|summari[sz]e|explain|give\s+me\s+(?:the\s+)?details?|details?|briefing|describe|tell\s+me\s+more)\b/i;
+
+const PRIOR_STATUS_BLOCK_REGEX =
+  /Agent Pipeline Status|Status:\s*\d+\s+active\s+run|I am currently processing\s+"|There are no active tasks or routines processing right now/i;
+
 /** Stage 2: Data-first deterministic answers from snapshot / stores */
-export function replyFromData(turn: ChatTurn, spoken = false): string | undefined {
+export function replyFromData(
+  turn: ChatTurn,
+  spoken = false,
+  history?: SensoryResponseContext['history']
+): string | undefined {
   const { trimmed, taskMatch, isAskingTaskSummary, isAskingRecentTasks, recordedPref, isAskingStatus, primarySnapshot, fromSnapshot } = turn;
   if (taskMatch || isAskingTaskSummary || isAskingRecentTasks || recordedPref || !isStateLookup(trimmed, primarySnapshot.topics)) {
     return undefined;
+  }
+  if (isAskingStatus) {
+    // Detail/briefing follow-ups or consecutive turns after a status card must escalate to the model instead of repeating the static card
+    if (DETAIL_FOLLOWUP_REGEX.test(trimmed)) return undefined;
+    const prevAssistant = [...(history ?? [])].reverse().find((m) => m.role === 'assistant')?.content ?? '';
+    if (PRIOR_STATUS_BLOCK_REGEX.test(prevAssistant)) return undefined;
   }
   const direct = isAskingStatus
     ? statusReply(turn)

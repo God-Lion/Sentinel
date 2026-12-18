@@ -9,6 +9,10 @@ describe('the recognizer\'s mishearings of this system\'s own words', () => {
     expect(correctTranscript('So do you have access to the current card base?')).toBe('So do you have access to the current codebase?');
     expect(correctTranscript('Task f um from backlog to toodu')).toBe('Task f um from backlog to to do');
     expect(correctTranscript('Back log first')).toBe('Backlog first');
+    expect(correctTranscript('Are you using the Sega Room one as a lamb?')).toBe('Are you using the secondary one SLM?');
+    expect(correctTranscript('What is King currently running?')).toBe('What is currently running?');
+    expect(correctTranscript('tell me a drug')).toBe('Tell me a joke');
+    expect(correctTranscript('check the adiation proposals')).toBe('check the ideation proposals');
   });
 
   it('leaves words that are English alone', () => {

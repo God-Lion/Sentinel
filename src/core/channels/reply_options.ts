@@ -27,6 +27,7 @@ export function sensoryReplyOptions(input: {
   return {
     channel: msg.channel,
     senderName: msg.userName,
+    threadId: msg.threadId,
     text: input.text,
     onStatus: input.onStatus,
     ...turnOpts,

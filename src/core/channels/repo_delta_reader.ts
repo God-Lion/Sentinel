@@ -15,7 +15,7 @@ import { getLessonStore } from '../memory/lessons.js';
 import { mnemoryClient } from '../memory/mnemory/client.js';
 import { getLatestCodebaseDelta } from '../presence/codebase_watch.js';
 import { getWorkspaceRoot } from '../runtime/tools.js';
-import { tryHandleGroundedAnswer } from './grounded_answers.js';
+import { summarizeBacklogBrief, tryHandleGroundedAnswer } from './grounded_answers.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -496,7 +496,7 @@ export async function handleGroundedReadQuery(options: {
   }
   if (isBacklogReadQuery(trimmedText)) {
     onRouteChat();
-    const brief = formatBacklogReadBrief(board);
+    const brief = await summarizeBacklogBrief({ text: trimmedText, board, threadKey });
     await reply(brief.text, brief.markdown);
     return true;
   }

@@ -18,6 +18,7 @@ export interface ChatReply extends Partial<ChatMeta> {
   markdown?: string;
   model?: string;
   provider?: 'primary' | 'secondary' | 'reflex';
+  lane?: 'decision' | 'agent' | 'background';
   latencyMs?: number;
 }
 
