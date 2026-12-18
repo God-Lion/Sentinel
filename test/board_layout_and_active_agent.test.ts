@@ -1,7 +1,8 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { resolveActiveAgent } from '../src/ui/data/activeAgent.js';
+import { readPersistedActiveRun, writePersistedActiveRun } from '../src/ui/hooks/useActiveRunIndicator.js';
 import { dagFromCatalog } from '../src/ui/hooks/useAgentPipelineStore.js';
 import type { Catalog } from '../src/core/server/catalog.js';
 
@@ -166,17 +167,61 @@ describe('BoardScreen horizontal Kanban rail & active-agent layout contracts', (
     expect(board).toContain('jumpToColumn(col.status)');
   });
 
-  it('surfaces dedicated Active Agent badges in the banner and In Progress card with muted metadata footer', () => {
-    expect(board).toContain("data-testid='banner-active-agent'");
-    expect(board).toContain("data-testid='banner-elapsed-timer'");
-    expect(board).toContain("data-testid='card-active-agent'");
+  it('surfaces dedicated Active Agent badges via shared ActiveAgentBadge and keeps stepper on its own row', () => {
+    const badge = readUi('components/ActiveAgentBadge.tsx');
+    expect(badge).toContain("data-testid='topbar-active-agent'");
+    expect(badge).toContain("data-testid='banner-active-agent'");
+    expect(badge).toContain("data-testid='banner-elapsed-timer'");
+    expect(badge).toContain("data-testid='card-active-agent'");
+    expect(badge).toContain("textOverflow: 'ellipsis'");
+    expect(board).toContain('<ActiveAgentBadge');
+    expect(board).toContain("data-testid='banner-stepper-row'");
     expect(board).toContain("data-testid='card-metadata-footer'");
   });
 
-  it('uses a full-width App shell container with balanced edge padding instead of maxWidth=xl', () => {
+  it('persists active-run state in sessionStorage and re-syncs on focus/visibility/online', () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('sessionStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    });
+    try {
+      writePersistedActiveRun(
+        {
+          taskId: 'TASK-123',
+          taskTitle: 'Ideation proposals',
+          agentName: 'TriageAgent',
+          agentNames: ['TriageAgent'],
+          stageName: 'Triage',
+          step: 1,
+          totalSteps: 9,
+          startedAt: 1000,
+          updatedAt: 2000,
+        },
+        'godlion'
+      );
+      const restored = readPersistedActiveRun('godlion');
+      expect(restored).toMatchObject({ taskId: 'TASK-123', agentName: 'TriageAgent', step: 1, totalSteps: 9 });
+
+      writePersistedActiveRun(null, 'godlion');
+      expect(readPersistedActiveRun('godlion')).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    const boardStoreSrc = readUi('hooks/useTaskBoardStore.ts');
+    expect(boardStoreSrc).toContain("addEventListener('visibilitychange'");
+    expect(boardStoreSrc).toContain("addEventListener('focus'");
+    expect(boardStoreSrc).toContain("addEventListener('online'");
+  });
+
+  it('uses a full-width App shell container with unified topbar badge and overflow protection', () => {
     const app = readUi('App.tsx');
     expect(app).not.toContain("maxWidth='xl'");
     expect(app).not.toContain("maxWidth={isChatRoute ? false : 'xl'}");
     expect(app).toContain('px: { xs: 2, sm: 3, md: 4, xl: 6 }');
+    expect(app).toContain('<ActiveAgentBadge');
+    expect(app).toContain("data-testid='topbar-status-strip'");
   });
 });

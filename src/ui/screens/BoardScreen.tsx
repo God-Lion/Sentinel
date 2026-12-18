@@ -24,14 +24,14 @@ import VisibilityRoundedIcon from '@mui/icons-material/VisibilityRounded';
 import SubdirectoryArrowLeftRoundedIcon from '@mui/icons-material/SubdirectoryArrowLeftRounded';
 import PlaylistAddCheckRoundedIcon from '@mui/icons-material/PlaylistAddCheckRounded';
 import StopRoundedIcon from '@mui/icons-material/StopRounded';
-import SmartToyRoundedIcon from '@mui/icons-material/SmartToyRounded';
 import Alert from '@mui/material/Alert';
 import { useAgentPipelineStore } from '../hooks/useAgentPipelineStore.js';
 import { useTaskBoardStore, type BoardTask, type TaskStatus } from '../hooks/useTaskBoardStore.js';
-import { useNow } from '../hooks/useNow.js';
+import { useActiveRunIndicator } from '../hooks/useActiveRunIndicator.js';
+import { ActiveAgentBadge } from '../components/ActiveAgentBadge.js';
 import { TaskEditorDialog, type TaskDraft } from '../components/TaskEditorDialog.js';
 import { PipelineStepper } from '../components/PipelineStepper.js';
-import { StatusIcon, fmtMs } from '../components/StatusBits.js';
+import { StatusIcon } from '../components/StatusBits.js';
 import { StopRunButton } from '../components/StopRunButton.js';
 import { AutopilotBar } from '../components/AutopilotBar.js';
 import { GoalsPanel } from '../components/GoalsPanel.js';
@@ -39,7 +39,6 @@ import { GroomingPanel } from '../components/GroomingPanel.js';
 import { TrustPanel } from '../components/TrustPanel.js';
 import { QuickSuggestions } from '../components/QuickSuggestions.js';
 import { prettyName } from '../data/pipelineMap.js';
-import { resolveActiveAgent, type ActiveAgentInfo } from '../data/activeAgent.js';
 import { ProfileBridge } from '../services/profileApi.js';
 import { useBriefStore } from '../hooks/useBriefStore.js';
 import { BRIEF_DISCLAIMER, chipFor } from '../data/briefs.js';
@@ -69,47 +68,6 @@ const relTime = (iso: string) => {
   return `${Math.floor(s / 86400)}d ago`;
 };
 
-const LIVE_PULSE_SX = {
-  width: 8,
-  height: 8,
-  borderRadius: '50%',
-  backgroundColor: '#818cf8',
-  boxShadow: '0 0 0 0 rgba(129, 140, 248, 0.7)',
-  flexShrink: 0,
-  animation: 'agentPulse 1.6s ease-out infinite',
-  '@keyframes agentPulse': {
-    '0%': { boxShadow: '0 0 0 0 rgba(129, 140, 248, 0.7)' },
-    '70%': { boxShadow: '0 0 0 6px rgba(129, 140, 248, 0)' },
-    '100%': { boxShadow: '0 0 0 0 rgba(129, 140, 248, 0)' },
-  },
-} as const;
-
-const formatActiveAgentNames = (agent: ActiveAgentInfo | null): string =>
-  agent ? agent.names.join(', ') : '';
-
-/** Live stage/progress of the shared ADK pipeline, shown on the running card and the status strip. */
-const useLiveProgress = (task?: BoardTask | null) => {
-  const dagNodes = useAgentPipelineStore((s) => s.dagNodes);
-  const agentRuns = useAgentPipelineStore((s) => s.agentRuns);
-  const catalog = useAgentPipelineStore((s) => s.catalog);
-  const logs = useAgentPipelineStore((s) => s.logs);
-  const finished = dagNodes.filter((n) => n.status === 'completed').length;
-  const current = dagNodes.find((n) => n.status === 'running') ?? dagNodes.find((n) => n.status === 'idle');
-  const working = Object.values(agentRuns).filter((r) => r.status === 'running');
-  const lastTool = working.flatMap((r) => r.toolCalls).sort((a, b) => b.at - a.at)[0];
-  const activeAgent = resolveActiveAgent({ dagNodes, agentRuns, catalog, logs, task });
-  return {
-    finished,
-    total: dagNodes.length,
-    current,
-    currentName: current?.name ?? 'Finishing up',
-    step: Math.min(finished + 1, dagNodes.length),
-    workers: working.map((r) => prettyName(r.name)),
-    activeAgent,
-    lastTool,
-  };
-};
-
 /** Who a task is for, in the words the board uses. */
 const assigneeLabel = (task: BoardTask): string | null =>
   task.assignee === null ? null : task.assignee.kind === 'team' ? 'Studio team' : prettyName(task.assignee.agentId);
@@ -123,8 +81,9 @@ const ORIGIN_LABEL: Partial<Record<BoardTask['origin'], string>> = {
 const TaskCard: React.FC<{
   task: BoardTask;
   busy: boolean;
+  highlighted?: boolean;
   onEdit: (t: BoardTask) => void;
-}> = ({ task, busy, onEdit }) => {
+}> = ({ task, busy, highlighted = false, onEdit }) => {
   const runTask = useTaskBoardStore((s) => s.runTask);
   const removeTask = useTaskBoardStore((s) => s.removeTask);
   const requeueTask = useTaskBoardStore((s) => s.requeueTask);
@@ -135,12 +94,13 @@ const TaskCard: React.FC<{
   const showProfile = useTaskBoardStore((s) => s.scope === 'all');
   const openInspector = useAgentPipelineStore((s) => s.openInspector);
   const isRunning = task.status === 'running';
-  const progress = useLiveProgress(isRunning ? task : null);
-  const now = useNow(isRunning);
-  const elapsedMs = isRunning
-    ? Math.max(0, now - (progress.activeAgent?.startedAt ?? (task.startedAt ? new Date(task.startedAt).getTime() : now)))
-    : 0;
-  const activeAgentLabel = formatActiveAgentNames(progress.activeAgent) || progress.currentName;
+  const indicator = useActiveRunIndicator(isRunning ? task : null);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (highlighted && cardRef.current && typeof cardRef.current.scrollIntoView === 'function') {
+      cardRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+    }
+  }, [highlighted]);
   // Prepared while the system was quiet; only for ideas still waiting (the store keeps no others)
   const brief = useBriefStore((s) => s.byTask[task.id]);
   const briefChip = brief ? chipFor(brief) : null;
@@ -149,7 +109,9 @@ const TaskCard: React.FC<{
 
   return (
     <Paper
+      ref={cardRef}
       draggable
+      data-task-id={task.id}
       role='button'
       tabIndex={0}
       aria-label={`Open details for ${task.title}`}
@@ -169,54 +131,18 @@ const TaskCard: React.FC<{
         display: 'flex',
         flexDirection: 'column',
         gap: 1,
-        borderColor: isRunning ? 'rgba(129,140,248,0.45)' : undefined,
+        borderColor: highlighted ? 'primary.light' : isRunning ? 'rgba(129,140,248,0.45)' : undefined,
+        boxShadow: highlighted ? '0 0 0 2px #818cf8, 0 0 24px rgba(129,140,248,0.45)' : undefined,
+        transition: 'box-shadow 0.25s ease, border-color 0.25s ease',
         '&:hover': { borderColor: 'rgba(129,140,248,0.6)' },
       }}
     >
       {isRunning && (
-        <Box
-          data-testid='card-active-agent'
-          role='button'
-          tabIndex={0}
-          onClick={(e) => {
-            e.stopPropagation();
-            if (progress.current) openInspector({ kind: 'step', id: progress.current.id });
-          }}
-          onKeyDown={(e) => {
-            if ((e.key === 'Enter' || e.key === ' ') && progress.current) {
-              e.preventDefault();
-              e.stopPropagation();
-              openInspector({ kind: 'step', id: progress.current.id });
-            }
-          }}
-          sx={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 0.75,
-            px: 1,
-            py: 0.6,
-            borderRadius: '8px',
-            backgroundColor: 'rgba(129,140,248,0.16)',
-            border: '1px solid rgba(129,140,248,0.38)',
-            cursor: 'pointer',
-            '&:hover': { backgroundColor: 'rgba(129,140,248,0.24)' },
-          }}
-        >
-          <Box sx={LIVE_PULSE_SX} />
-          <Typography variant='caption' sx={{ fontWeight: 800, color: '#c7d2fe', letterSpacing: '0.03em', flexShrink: 0 }}>
-            RUNNING
-          </Typography>
-          <Typography variant='caption' sx={{ color: 'rgba(199,210,254,0.65)', flexShrink: 0 }}>
-            &middot;
-          </Typography>
-          <SmartToyRoundedIcon sx={{ fontSize: 14, color: '#a5b4fc', flexShrink: 0 }} />
-          <Typography variant='caption' sx={{ fontWeight: 700, color: '#f8fafc', minWidth: 0, flexGrow: 1 }} noWrap>
-            {activeAgentLabel}
-          </Typography>
-          <Typography variant='caption' sx={{ fontFamily: 'monospace', color: '#a5b4fc', fontSize: '0.68rem', flexShrink: 0 }}>
-            {fmtMs(elapsedMs)}
-          </Typography>
-        </Box>
+        <ActiveAgentBadge
+          indicator={indicator}
+          variant='card'
+          onClick={() => indicator.stepId && openInspector({ kind: 'step', id: indicator.stepId })}
+        />
       )}
 
       <Typography variant='subtitle2' sx={{ fontWeight: 700, lineHeight: 1.3 }}>
@@ -230,19 +156,19 @@ const TaskCard: React.FC<{
       )}
 
       {isRunning && (
-        <Box onClick={(e) => e.stopPropagation()}>
+        <Box onClick={(e) => e.stopPropagation()} sx={{ minWidth: 0, overflow: 'hidden' }}>
           <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, mb: 0.5 }}>
             <Typography variant='caption' color='text.secondary' sx={{ fontWeight: 600 }} noWrap>
-              {progress.currentName}
+              {indicator.stageName}
             </Typography>
             <Typography variant='caption' color='text.secondary' sx={{ fontFamily: 'monospace', flexShrink: 0 }}>
-              {progress.total > 0 ? `${progress.step}/${progress.total}` : 'Starting'}
+              {indicator.totalSteps > 0 ? `${indicator.step}/${indicator.totalSteps}` : 'Starting'}
             </Typography>
           </Box>
           <PipelineStepper />
-          {progress.lastTool && (
+          {indicator.lastTool && (
             <Typography variant='caption' color='text.disabled' sx={{ display: 'block', mt: 0.5, fontFamily: 'monospace' }} noWrap>
-              {progress.lastTool.tool}({progress.lastTool.args})
+              {indicator.lastTool.tool}({indicator.lastTool.args})
             </Typography>
           )}
         </Box>
@@ -442,16 +368,13 @@ export const BoardScreen: React.FC = () => {
   const logs = useAgentPipelineStore((s) => s.logs);
   const connectedProjectName = useAgentPipelineStore((s) => s.connectedProjectName);
   const openInspector = useAgentPipelineStore((s) => s.openInspector);
+  const focusedTaskId = useTaskBoardStore((s) => s.focusedTaskId);
+  const focusTask = useTaskBoardStore((s) => s.focusTask);
   const maxConcurrent = useTaskBoardStore((s) => s.settings?.maxConcurrentTasks ?? 1);
   const runningTasks = tasks.filter((t) => t.status === 'running');
   const running = runningTasks[0];
   const busy = runningTasks.length >= maxConcurrent;
-  const progress = useLiveProgress(running ?? null);
-  const now = useNow(Boolean(running));
-  const bannerElapsedMs = running
-    ? Math.max(0, now - (progress.activeAgent?.startedAt ?? (running.startedAt ? new Date(running.startedAt).getTime() : now)))
-    : 0;
-  const bannerAgentName = formatActiveAgentNames(progress.activeAgent) || progress.currentName;
+  const activeRun = useActiveRunIndicator(running ?? undefined);
 
   const railRef = useRef<HTMLDivElement | null>(null);
   const columnRefs = useRef<Partial<Record<TaskStatus, HTMLDivElement | null>>>({});
@@ -462,6 +385,17 @@ export const BoardScreen: React.FC = () => {
     if (!rail || !colEl) return;
     rail.scrollTo({ left: Math.max(0, colEl.offsetLeft - rail.offsetLeft), behavior: 'smooth' });
   };
+
+  useEffect(() => {
+    if (!focusedTaskId) return;
+    const target = tasks.find((t) => t.id === focusedTaskId);
+    if (target) {
+      setStatusFilter('all');
+      jumpToColumn(target.status);
+    }
+    const timer = setTimeout(() => focusTask(null), 2400);
+    return () => clearTimeout(timer);
+  }, [focusedTaskId, tasks, focusTask]);
 
   const [prompt, setPrompt] = useState('');
   const [showOptions, setShowOptions] = useState(false);
@@ -642,65 +576,44 @@ export const BoardScreen: React.FC = () => {
       </Paper>
 
       {/* What is happening right now */}
-      <Paper elevation={0} sx={{ p: 2, px: 2.5, borderRadius: '16px', borderColor: busy ? 'primary.main' : undefined }}>
-        {running ? (
-          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
-              <StatusIcon status='running' size={24} />
-              <Box sx={{ minWidth: 0, flex: '1 1 280px' }}>
-                <Typography variant='subtitle2' sx={{ fontWeight: 700 }} noWrap>
-                  Working on: {running.title}
-                </Typography>
-                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', mt: 0.5 }}>
-                  <Chip
-                    data-testid='banner-active-agent'
-                    size='small'
-                    icon={<Box sx={{ ...LIVE_PULSE_SX, ml: '6px !important' }} />}
-                    label={
-                      progress.activeAgent?.model
-                        ? `Active Agent: ${bannerAgentName} · ${progress.activeAgent.model}`
-                        : `Active Agent: ${bannerAgentName}`
-                    }
-                    onClick={() => progress.current && openInspector({ kind: 'step', id: progress.current.id })}
-                    sx={{
-                      height: 24,
-                      fontWeight: 700,
-                      fontSize: '0.74rem',
-                      color: '#eef2ff',
-                      backgroundColor: 'rgba(129,140,248,0.2)',
-                      border: '1px solid rgba(129,140,248,0.48)',
-                      cursor: progress.current ? 'pointer' : 'default',
-                      '&:hover': { backgroundColor: 'rgba(129,140,248,0.3)' },
-                    }}
-                  />
-                  <Typography variant='caption' color='text.secondary' sx={{ fontWeight: 600 }}>
-                    {progress.currentName} &middot; Step {progress.step} of {progress.total}
+      <Paper
+        data-testid='board-status-banner'
+        elevation={0}
+        sx={{ p: 2, px: 2.5, borderRadius: '16px', overflow: 'hidden', borderColor: busy || activeRun.active ? 'primary.main' : undefined }}
+      >
+        {running || activeRun.active ? (
+          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5, minWidth: 0 }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1.5, flexWrap: 'wrap', minWidth: 0 }}>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, minWidth: 0, flex: '1 1 300px', overflow: 'hidden' }}>
+                <StatusIcon status='running' size={24} />
+                <Box sx={{ minWidth: 0, flex: 1, display: 'flex', flexDirection: 'column', gap: 0.75 }}>
+                  <Typography variant='subtitle2' sx={{ fontWeight: 700 }} noWrap>
+                    Working on: {running?.title ?? activeRun.taskTitle ?? 'Active task'}
                   </Typography>
-                  <Chip
-                    data-testid='banner-elapsed-timer'
-                    size='small'
-                    variant='outlined'
-                    label={fmtMs(bannerElapsedMs)}
-                    sx={{
-                      height: 22,
-                      fontFamily: 'monospace',
-                      fontSize: '0.7rem',
-                      color: '#a5b4fc',
-                      borderColor: 'rgba(129,140,248,0.32)',
-                    }}
+                  <ActiveAgentBadge
+                    indicator={activeRun}
+                    variant='banner'
+                    onClick={() => activeRun.stepId && openInspector({ kind: 'step', id: activeRun.stepId })}
                   />
                 </Box>
               </Box>
-              <Button size='small' variant='outlined' startIcon={<VisibilityRoundedIcon />} onClick={() => openTask(running.id)}>
-                Watch live
-              </Button>
-              {progress.current && (
-                <Button size='small' color='inherit' onClick={() => openInspector({ kind: 'step', id: progress.current!.id })}>
-                  Current step
-                </Button>
-              )}
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexShrink: 0, flexWrap: 'wrap' }}>
+                {(running?.id ?? activeRun.taskId) && (
+                  <Button size='small' variant='outlined' startIcon={<VisibilityRoundedIcon />} onClick={() => openTask((running?.id ?? activeRun.taskId)!)} sx={{ flexShrink: 0 }}>
+                    Watch live
+                  </Button>
+                )}
+                {activeRun.stepId && (
+                  <Button size='small' color='inherit' onClick={() => openInspector({ kind: 'step', id: activeRun.stepId! })} sx={{ flexShrink: 0 }}>
+                    Current step
+                  </Button>
+                )}
+              </Box>
             </Box>
-            <PipelineStepper height={6} />
+            {/* Dedicated full-width row so the segmented progress bar never overlaps the title or Active Agent pill */}
+            <Box data-testid='banner-stepper-row' sx={{ width: '100%', pt: 0.25, overflow: 'hidden' }}>
+              <PipelineStepper height={6} />
+            </Box>
           </Box>
         ) : (
           <Typography variant='body2' color='text.secondary'>
@@ -932,7 +845,13 @@ export const BoardScreen: React.FC = () => {
                     {col.hint}
                   </Typography>
                 ) : (
-                  items.map((t) => (t.external ? <DelegationCard key={t.id} task={t} /> : <TaskCard key={t.id} task={t} busy={busy} onEdit={setEditing} />))
+                  items.map((t) =>
+                    t.external ? (
+                      <DelegationCard key={t.id} task={t} />
+                    ) : (
+                      <TaskCard key={t.id} task={t} busy={busy} highlighted={focusedTaskId === t.id} onEdit={setEditing} />
+                    )
+                  )
                 )}
               </Box>
             </Box>

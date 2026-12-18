@@ -96,6 +96,9 @@ interface TaskBoardStore {
   /** Task waiting on the approval decision dialog. */
   reviewTaskId: string | null;
   reviewTask: (id: string | null) => void;
+  /** Task briefly highlighted/scrolled to on the board (e.g. from clicking the top-bar Active Agent pill). */
+  focusedTaskId: string | null;
+  focusTask: (id: string | null) => void;
 
   /** Reads the board from the server (only what changed, unless `force`) and follows any run nobody here is following. */
   refresh: (force?: boolean) => Promise<void>;
@@ -314,6 +317,8 @@ export const useTaskBoardStore = create<TaskBoardStore>()((set, get) => {
     openTask: (openTaskId) => set({ openTaskId }),
     reviewTaskId: null,
     reviewTask: (reviewTaskId) => set({ reviewTaskId }),
+    focusedTaskId: null,
+    focusTask: (focusedTaskId) => set({ focusedTaskId }),
 
     refresh: async (force = false) => {
       const profile = getActiveProfile();
@@ -351,11 +356,27 @@ export const useTaskBoardStore = create<TaskBoardStore>()((set, get) => {
         if (stopped) return;
         timer = setTimeout(() => void tick(), get().tasks.some((t) => t.status === 'running') ? POLL_RUNNING_MS : POLL_IDLE_MS);
       };
+      // Re-hydrate immediately when returning to the tab, refocusing the window, or recovering from a network drop
+      const resync = () => {
+        if (stopped) return;
+        if (typeof document !== 'undefined' && document.hidden) return;
+        void get().refresh(true);
+      };
+      if (typeof document !== 'undefined') document.addEventListener('visibilitychange', resync);
+      if (typeof window !== 'undefined') {
+        window.addEventListener('focus', resync);
+        window.addEventListener('online', resync);
+      }
       // Once the old copy has been moved over its key is gone, so this is a single read from then on
       void importLegacyBoard().then(tick);
       return () => {
         stopped = true;
         if (timer) clearTimeout(timer);
+        if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', resync);
+        if (typeof window !== 'undefined') {
+          window.removeEventListener('focus', resync);
+          window.removeEventListener('online', resync);
+        }
       };
     },
 

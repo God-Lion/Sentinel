@@ -53,8 +53,10 @@ import { ImprovementsScreen } from './screens/ImprovementsScreen.js';
 import { CorporateGovernanceScreen } from './screens/CorporateGovernanceScreen.js';
 import { ChatScreen } from './screens/ChatScreen.js';
 import { AgentPipelinePath } from './routes/path.js';
-import { resolveActiveAgent } from './data/activeAgent.js';
 import { useAgentPipelineStore } from './hooks/useAgentPipelineStore.js';
+import { useTaskBoardStore } from './hooks/useTaskBoardStore.js';
+import { useActiveRunIndicator } from './hooks/useActiveRunIndicator.js';
+import { ActiveAgentBadge } from './components/ActiveAgentBadge.js';
 import { AgentPipelineBridge } from './services/agentPipelineBridge.js';
 import { InspectorDrawer } from './components/InspectorDrawer.js';
 import { TaskOverlays } from './components/TaskOverlays.js';
@@ -221,13 +223,19 @@ export const App: React.FC = () => {
   const logs = useAgentPipelineStore((state) => state.logs);
   const connectedProjectFolder = useAgentPipelineStore((state) => state.connectedProjectFolder);
   const connectedProjectName = useAgentPipelineStore((state) => state.connectedProjectName);
-  const dagNodes = useAgentPipelineStore((state) => state.dagNodes);
-  const agentRuns = useAgentPipelineStore((state) => state.agentRuns);
-  const catalog = useAgentPipelineStore((state) => state.catalog);
   const openInspector = useAgentPipelineStore((state) => state.openInspector);
-  const currentStep = dagNodes.find((n) => n.status === 'running');
-  const activeAgent = executionState === 'running' ? resolveActiveAgent({ dagNodes, agentRuns, catalog, logs }) : null;
+  const focusTask = useTaskBoardStore((state) => state.focusTask);
+  const activeRun = useActiveRunIndicator();
   const [logsOpen, setLogsOpen] = React.useState(false);
+
+  const handleFocusActiveRun = () => {
+    if (activeRun.taskId) {
+      if (!location.pathname.includes('/board')) navigate(AgentPipelinePath.board);
+      focusTask(activeRun.taskId);
+    } else if (activeRun.stepId) {
+      openInspector({ kind: 'step', id: activeRun.stepId });
+    }
+  };
 
   // Live Backend & LLM Health State
   const [serverHealth, setServerHealth] = React.useState<{
@@ -426,7 +434,10 @@ export const App: React.FC = () => {
               </Tabs>
 
               {/* Status Indicators & Metadata */}
-              <Box sx={{ display: { xs: 'none', md: 'flex' }, alignItems: 'center', gap: 1, flexShrink: 0 }}>
+              <Box
+                data-testid='topbar-status-strip'
+                sx={{ display: { xs: 'none', md: 'flex' }, alignItems: 'center', gap: 1, flexShrink: 0, minWidth: 0, maxWidth: { md: '44%', xl: '48%' }, overflow: 'hidden' }}
+              >
                 {/* Live Backend Connection Indicator */}
                 <Tooltip
                   title={
@@ -451,36 +462,21 @@ export const App: React.FC = () => {
                     label={serverHealth?.ok ? serverHealth.model : 'Backend Offline'}
                     size='small'
                     sx={{
-                      maxWidth: 190,
+                      minWidth: 0,
+                      maxWidth: { md: 130, lg: 170, xl: 190 },
                       backgroundColor: serverHealth?.ok ? 'rgba(16, 185, 129, 0.12)' : 'rgba(244, 63, 94, 0.12)',
                       border: `1px solid ${serverHealth?.ok ? 'rgba(16, 185, 129, 0.35)' : 'rgba(244, 63, 94, 0.35)'}`,
                       color: serverHealth?.ok ? '#34D399' : '#FB7185',
                       fontWeight: 700,
                       fontSize: '0.72rem',
+                      '& .MuiChip-label': { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
                     }}
                   />
                 </Tooltip>
 
-                {/* Live activity: opens the step that is running right now */}
-                {executionState === 'running' && (
-                  <Tooltip title='The team is working. Click to see what the current step is doing.'>
-                    <Chip
-                      icon={<SyncRoundedIcon sx={{ fontSize: 16, animation: 'spin 1.5s linear infinite', '@keyframes spin': { to: { transform: 'rotate(360deg)' } } }} />}
-                      label={
-                        activeAgent
-                          ? currentStep
-                            ? `Step ${currentStep.id}/${dagNodes.length} · ${activeAgent.name}`
-                            : `Agent: ${activeAgent.name}`
-                          : currentStep
-                            ? `Step ${currentStep.id}/${dagNodes.length} · ${currentStep.name}`
-                            : 'Working'
-                      }
-                      color='primary'
-                      size='small'
-                      onClick={() => currentStep && openInspector({ kind: 'step', id: currentStep.id })}
-                      sx={{ maxWidth: 280, cursor: 'pointer' }}
-                    />
-                  </Tooltip>
+                {/* Live activity: single source of truth shared with the Board banner and In Progress card */}
+                {activeRun.active && (
+                  <ActiveAgentBadge indicator={activeRun} variant='compact' onClick={handleFocusActiveRun} />
                 )}
                 {executionState === 'paused_approval' && (
                   <Tooltip title='A task is waiting for your decision'>
