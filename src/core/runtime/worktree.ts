@@ -1,3 +1,4 @@
+
 /**
  * The ephemeral git worktree a run works in: created before the run, gone after it.
  *
@@ -80,6 +81,20 @@ export async function createWorktree(repoRoot: string, worktreePath: string, bra
 export async function stageChanges(worktree: Worktree): Promise<void> {
   await git(worktree.path, 'add', '-A');
   if (worktree.dependenciesLinked) await git(worktree.path, 'rm', '--cached', '-r', '-q', '--ignore-unmatch', '--', 'node_modules');
+}
+
+/** Whether anything is staged. Untracked leftovers (such as the `node_modules` link) do not count, unlike `git status --porcelain`. */
+export async function hasStagedChanges(worktree: Pick<Worktree, 'path'>): Promise<boolean> {
+  return (await git(worktree.path, 'diff', '--cached', '--name-only')).stdout.trim().length > 0;
+}
+
+/** Commits what is staged. A machine with no git identity (a container, Colab) gets a fallback one for this commit only. */
+export async function commitStaged(worktree: Pick<Worktree, 'path'>, message: string): Promise<void> {
+  const configured = async (key: string) => (await git(worktree.path, 'config', key).catch(() => ({ stdout: '' }))).stdout.trim();
+  const identity: string[] = [];
+  if (!(await configured('user.name'))) identity.push('-c', `user.name=${process.env.GIT_AUTHOR_NAME || 'Agent Pipeline'}`);
+  if (!(await configured('user.email'))) identity.push('-c', `user.email=${process.env.GIT_AUTHOR_EMAIL || 'agent-pipeline@localhost'}`);
+  await git(worktree.path, ...identity, 'commit', '-m', message);
 }
 
 /**

@@ -4,7 +4,7 @@ import { promisify } from 'util';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
-import { createWorktree, removeWorktree, stageChanges } from '../src/core/runtime/worktree.js';
+import { commitStaged, createWorktree, hasStagedChanges, removeWorktree, stageChanges } from '../src/core/runtime/worktree.js';
 
 const run = promisify(execFile);
 const git = (cwd: string, ...args: string[]) => run('git', args, { cwd }).then((r) => r.stdout.trim());
@@ -76,6 +76,31 @@ describe('the ephemeral worktree', () => {
     await fs.writeFile(path.join(wt, 'a.txt'), 'two\n');
     await stageChanges(tree);
     expect((await git(wt, 'diff', '--cached', '--name-only')).split('\n')).toEqual(['a.txt']);
+    await removeWorktree(tree, { keepBranch: false });
+  });
+
+  it('sees no staged change when only the linked node_modules is untracked, and commits without a git identity', async () => {
+    await fs.writeFile(path.join(repo, '.gitignore'), '.pipeline/\n');
+    await git(repo, 'commit', '-q', '-am', 'stop ignoring node_modules');
+    const tree = await createWorktree(repo, wt, 'agent/task-1');
+    await stageChanges(tree);
+    expect(await hasStagedChanges(tree)).toBe(false);
+
+    await git(repo, 'config', '--unset', 'user.name');
+    await git(repo, 'config', '--unset', 'user.email');
+    const saved = { ...process.env };
+    const emptyConfig = path.join(repo, '.empty-gitconfig');
+    await fs.writeFile(emptyConfig, '');
+    Object.assign(process.env, { GIT_CONFIG_GLOBAL: emptyConfig, GIT_CONFIG_NOSYSTEM: '1' });
+    try {
+      await fs.writeFile(path.join(wt, 'a.txt'), 'two\n');
+      await stageChanges(tree);
+      expect(await hasStagedChanges(tree)).toBe(true);
+      await commitStaged(tree, 'work');
+      expect(await git(wt, 'log', '-1', '--format=%an')).toBe('Agent Pipeline');
+    } finally {
+      process.env = saved;
+    }
     await removeWorktree(tree, { keepBranch: false });
   });
 

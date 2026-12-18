@@ -28,6 +28,9 @@ TIMEOUT_SEC=60
 
 while [ $# -gt 0 ]; do
   case "$1" in
+    --)
+      shift
+      ;;
     --branch)
       [ $# -ge 2 ] || { echo "✖ --branch requires a value" >&2; exit 2; }
       BRANCH="$2"

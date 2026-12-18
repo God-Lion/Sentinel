@@ -38,6 +38,8 @@ describe('read-only question routing', () => {
     'Can you list all files under src/ui?',
     'How many agents does the pipeline have',
     'Summarize the telemetry module',
+    'Could you analyse your own codebase',
+    'Analyze the intake gate',
   ])('treats "%s" as read-only', (q) => {
     expect(resolveExecutionPlan(ask(q)).archetype).toBe('READ_ONLY_INQUIRY');
   });

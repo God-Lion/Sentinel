@@ -59,7 +59,7 @@ routing:
   patterns:
     pathSeparator: '[\\/]+'
     # How a question starts: "list all...", "what does...", "explain how...", "can you show..."
-    inquiryLead: '^\W*(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:list|show|display|what|whats|which|where|who|when|why|how (?:many|much|does|do|is|are)|(?:in|at|on|for|with|from|by|to) (?:what|which|where|who)|(?:is|are|was|were|do|does|did|has|have|had|will|should|can|could|would) (?:there|we|you|it|this|that|the|our|any|these|those|they)|explain|describe|summari[sz]e|tell me|give me (?:a |an |the )?(?:list|summary|overview|breakdown|inventory)|find out|look up|check (?:which|what|whether|if))\b'
+    inquiryLead: '^\W*(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:list|show|display|what|whats|which|where|who|when|why|how (?:many|much|does|do|is|are)|(?:in|at|on|for|with|from|by|to) (?:what|which|where|who)|(?:is|are|was|were|do|does|did|has|have|had|will|should|can|could|would) (?:there|we|you|it|this|that|the|our|any|these|those|they)|explain|describe|summari[sz]e|analy[sz]e|tell me|give me (?:a |an |the )?(?:list|summary|overview|breakdown|inventory)|find out|look up|check (?:which|what|whether|if))\b'
     trailingQuestionMark: '\?\s*$'
     # Any verb that asks for something to be built or changed disqualifies a prompt from being read-only
     changeVerb: '\b(add|implement|build|create|write|fix|change|update|modify|refactor|remove|delete|rename|migrate|install|configure|deploy|generate|make|replace|rewrite|patch|upgrade|integrate|introduce|enable|disable|set up|wire|extend|improve|optimi[sz]e|scaffold|develop|design)\b'

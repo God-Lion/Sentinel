@@ -37,8 +37,8 @@ import type { LlmAgent } from '@google/adk';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import * as fs from 'fs/promises';
-import { classifyStagedChange } from './staged_change.js';
-import { createWorktree, removeWorktree, stageChanges, type Worktree } from '../runtime/worktree.js';
+import { publishWorktree } from './pr_lifecycle.js';
+import { createWorktree, removeWorktree, type Worktree } from '../runtime/worktree.js';
 import { announceRunFinished } from '../presence/announce.js';
 import { getRunScope } from '../runtime/run_scope.js';
 import {
@@ -60,6 +60,7 @@ export {
 };
 
 const execFileAsync = promisify(execFile);
+
 const fileExists = (p: string) => fs.access(p).then(() => true).catch(() => false);
 
 export interface ServiceOptions {
@@ -542,42 +543,8 @@ export class InitiativeService {
         announceSpend({ initiativeId: id, profile: this.profile, status: report.status, usage: report.usage, startedAt, finishedAt: Date.now(), unattended });
 
         const isSuccessful = /^(EXECUTED_SUCCESSFULLY|COMPLETED|TASK_COMPLETED|completed)$/i.test(report.status);
-        if (!isSuspendedState(report.status) && isSuccessful && isWorktree) {
-          try {
-            emit({ type: 'log', level: 'info', component: 'PR_Lifecycle', message: `Committing changes and pushing feature branch ${worktreeBranch}...` });
-            await stageChanges(worktree!);
-            const statusCmd = await execFileAsync('git', ['status', '--porcelain'], { cwd: runRoot });
-            if (statusCmd.stdout.trim()) {
-              const blast = await classifyStagedChange(runRoot, originalRoot, report);
-              emit({ type: 'log', level: 'info', component: 'PR_Lifecycle', message: `Blast radius: ${blast.tier}${blast.reasons.length ? ` (${blast.reasons.join('; ')})` : ''}` });
-              await execFileAsync('git', ['commit', '-m', `Auto-generated changes for task ${id}`], { cwd: runRoot });
-              committed = true;
-              await execFileAsync('git', ['push', '-u', 'origin', worktreeBranch], { cwd: runRoot });
-              emit({ type: 'log', level: 'info', component: 'PR_Lifecycle', message: `Pushed changes to ${worktreeBranch}. Creating Pull Request...` });
-              report.pullRequest = { branch: worktreeBranch, tier: blast.tier, tierReasons: blast.reasons };
-              try {
-                const prBody = [
-                  `## Automated Design Summary for Task ${id}`,
-                  `**Title:** ${(initiative as any).title ?? 'Unknown'}`,
-                  `**Status:** ${report.status}`,
-                  `**Review tier:** ${blast.tier}${blast.reasons.length ? ` (${blast.reasons.join('; ')})` : ''}`,
-                  `**Tokens Used:** ${report.usage?.totalTokens ?? 0}`,
-                  `### Mutated Files:`,
-                  ...(report.mutatedFiles ?? []).map((f: string) => `- ${f}`)
-                ].join('\n');
-                const prCmd = await execFileAsync('gh', ['pr', 'create', '--title', `Auto-PR: ${(initiative as any).title || id}`, '--body', prBody], { cwd: runRoot });
-                emit({ type: 'log', level: 'info', component: 'PR_Lifecycle', message: `Pull Request created successfully: ${prCmd.stdout.trim()}` });
-                report.pullRequest = { branch: worktreeBranch, url: prCmd.stdout.trim().split(/\s+/).pop(), tier: blast.tier, tierReasons: blast.reasons };
-              } catch (ghErr: any) {
-                report.pullRequest = { branch: worktreeBranch, note: 'pushed, but no pull request could be opened', tier: blast.tier, tierReasons: blast.reasons };
-                emit({ type: 'log', level: 'warn', component: 'PR_Lifecycle', message: `Could not create PR via GitHub CLI (gh): ${ghErr.message}` });
-              }
-            } else {
-              emit({ type: 'log', level: 'info', component: 'PR_Lifecycle', message: `No filesystem changes to commit for task ${id}.` });
-            }
-          } catch (e: any) {
-            emit({ type: 'log', level: 'error', component: 'PR_Lifecycle', message: `Failed to execute PR-native lifecycle: ${e.message}` });
-          }
+        if (!isSuspendedState(report.status) && isSuccessful && isWorktree && plan?.archetype !== 'READ_ONLY_INQUIRY') {
+          committed = await publishWorktree({ id, title: String((initiative as any).title ?? ''), worktree: worktree!, runRoot, originalRoot, branch: worktreeBranch, report, emit });
         }
 
         if (!isSuspendedState(report.status)) {
@@ -625,7 +592,6 @@ export class InitiativeService {
     } finally {
       this.running.delete(id);
       this.controllers.delete(id);
-      
       if (worktree) {
         const keepBranch = committed || isSuspendedState(report?.status);
         const problems = await removeWorktree(worktree, { keepBranch });

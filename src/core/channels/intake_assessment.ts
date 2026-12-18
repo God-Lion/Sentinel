@@ -66,6 +66,18 @@ export function parseIntakeConfirmation(
   return { confirmed: true, targetProfile: rawProfile.toLowerCase() };
 }
 
+const READ_ONLY_ASK_LEAD_REGEX =
+  /^\W*(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:list|show|display|what|whats|which|where|who|when|why|how|explain|describe|summari[sz]e|analy[sz]e|tell\s+me|give\s+me|find\s+out|look\s+up)\b/i;
+const CHANGE_VERB_REGEX =
+  /\b(?:add|implement|build|create|write|fix|change|update|modify|refactor|remove|delete|rename|migrate|install|configure|deploy|generate|make|replace|rewrite|patch|upgrade|integrate|introduce|enable|disable|set\s+up|wire|extend|improve|optimi[sz]e|scaffold|develop|design)\b/i;
+
+/** A question about the codebase that asks for nothing to be changed: a sensitive target profile alone must not make it high impact. */
+export function isReadOnlyAsk(text: string): boolean {
+  const t = (text || '').trim();
+  if (!t || CHANGE_VERB_REGEX.test(t)) return false;
+  return READ_ONLY_ASK_LEAD_REGEX.test(t) || /\?\s*$/.test(t);
+}
+
 /** Detects whether a scoped request touches high-impact domains or a sensitive profile. */
 export function detectHighImpact(
   text: string,
@@ -79,7 +91,7 @@ export function detectHighImpact(
   if (escalatedToFrontier) {
     reasons.push('triggered frontier cognitive load / blast-radius gating');
   }
-  if (targetApp) {
+  if (targetApp && !isReadOnlyAsk(text)) {
     try {
       const entry = getA2ARuntime()?.registry?.()?.get?.(targetApp);
       if (entry?.access?.sensitive) {
