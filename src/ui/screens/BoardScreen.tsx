@@ -24,6 +24,9 @@ import VisibilityRoundedIcon from '@mui/icons-material/VisibilityRounded';
 import SubdirectoryArrowLeftRoundedIcon from '@mui/icons-material/SubdirectoryArrowLeftRounded';
 import PlaylistAddCheckRoundedIcon from '@mui/icons-material/PlaylistAddCheckRounded';
 import StopRoundedIcon from '@mui/icons-material/StopRounded';
+import ExpandMoreRoundedIcon from '@mui/icons-material/ExpandMoreRounded';
+import ExpandLessRoundedIcon from '@mui/icons-material/ExpandLessRounded';
+import CenterFocusStrongRoundedIcon from '@mui/icons-material/CenterFocusStrongRounded';
 import Alert from '@mui/material/Alert';
 import { useAgentPipelineStore } from '../hooks/useAgentPipelineStore.js';
 import { useTaskBoardStore, type BoardTask, type TaskStatus } from '../hooks/useTaskBoardStore.js';
@@ -31,7 +34,7 @@ import { useActiveRunIndicator } from '../hooks/useActiveRunIndicator.js';
 import { ActiveAgentBadge } from '../components/ActiveAgentBadge.js';
 import { TaskEditorDialog, type TaskDraft } from '../components/TaskEditorDialog.js';
 import { PipelineStepper } from '../components/PipelineStepper.js';
-import { StatusIcon } from '../components/StatusBits.js';
+import { StatusIcon, fmtMs } from '../components/StatusBits.js';
 import { StopRunButton } from '../components/StopRunButton.js';
 import { AutopilotBar } from '../components/AutopilotBar.js';
 import { GoalsPanel } from '../components/GoalsPanel.js';
@@ -351,6 +354,17 @@ const FALLBACK_PROMPTS = [
   { title: 'Write or refresh the README', description: 'Write a README: what this project is, how to install, run and test it, and how the code is laid out.', targetDirectory: '.', isHighImpact: false },
 ];
 
+export const COMPACT_MODE_STORAGE_KEY = 'studio-board-compact-mode';
+
+function readCompactModePreference(): boolean {
+  if (typeof localStorage === 'undefined') return false;
+  try {
+    return localStorage.getItem(COMPACT_MODE_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 export const BoardScreen: React.FC = () => {
   const tasks = useTaskBoardStore((s) => s.tasks);
   const delegated = useTaskBoardStore((s) => s.delegated);
@@ -408,6 +422,23 @@ export const BoardScreen: React.FC = () => {
   const [creating, setCreating] = useState<TaskDraft | null>(null);
   const [editing, setEditing] = useState<BoardTask | null>(null);
   const [quickTitle, setQuickTitle] = useState('');
+  const [bannerExpanded, setBannerExpanded] = useState(false);
+  const [compactMode, setCompactMode] = useState<boolean>(() => readCompactModePreference());
+
+  const toggleCompactMode = () => {
+    setCompactMode((prev) => {
+      const next = !prev;
+      try {
+        if (typeof localStorage !== 'undefined') {
+          if (next) localStorage.setItem(COMPACT_MODE_STORAGE_KEY, '1');
+          else localStorage.removeItem(COMPACT_MODE_STORAGE_KEY);
+        }
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  };
 
   // Briefs the local models wrote while the system was quiet appear on their own, so look now and then (reading does not count as activity)
   const refreshBriefs = useBriefStore((s) => s.refresh);
@@ -470,18 +501,32 @@ export const BoardScreen: React.FC = () => {
             Tell the studio team what to build, then watch each task move across the board. Working on <b>{connectedProjectName}</b>.
           </Typography>
         </Box>
-        <Button variant='contained' startIcon={<AddRoundedIcon />} onClick={() => setCreating({})}>
-          New task
-        </Button>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexShrink: 0 }}>
+          <Tooltip title={compactMode ? 'Show Goals, Backlog grooming, Quick Prompts, and status banner' : 'Hide secondary panels and status banner for a calmer board'}>
+            <Button
+              data-testid='board-compact-toggle'
+              size='small'
+              variant={compactMode ? 'contained' : 'outlined'}
+              color={compactMode ? 'secondary' : 'inherit'}
+              startIcon={<CenterFocusStrongRoundedIcon fontSize='small' />}
+              onClick={toggleCompactMode}
+            >
+              {compactMode ? 'Compact: On' : 'Compact'}
+            </Button>
+          </Tooltip>
+          <Button variant='contained' startIcon={<AddRoundedIcon />} onClick={() => setCreating({})}>
+            New task
+          </Button>
+        </Box>
       </Box>
 
       <AutopilotBar />
 
-      <TrustPanel />
+      {!compactMode && <TrustPanel />}
 
-      <GoalsPanel />
+      {!compactMode && <GoalsPanel />}
 
-      <GroomingPanel />
+      {!compactMode && <GroomingPanel />}
 
       {boardError && (
         <Alert severity='error' onClose={clearBoardError}>
@@ -562,59 +607,80 @@ export const BoardScreen: React.FC = () => {
           </Box>
         </Collapse>
 
-        <Box sx={{ mt: 2, pt: 1.5, borderTop: '1px solid rgba(255, 255, 255, 0.06)' }}>
-          <QuickSuggestions
-            kind='prompts'
-            label='Quick Prompts:'
-            fallback={FALLBACK_PROMPTS}
-            onPick={(qp) => {
-              setPrompt(qp.description);
-              setHighImpact(qp.isHighImpact);
-              setTargetDirectory(qp.targetDirectory || 'src');
-            }}
-          />
-        </Box>
+        {!compactMode && (
+          <Box sx={{ mt: 2, pt: 1.5, borderTop: '1px solid rgba(255, 255, 255, 0.06)' }}>
+            <QuickSuggestions
+              kind='prompts'
+              label='Quick Prompts:'
+              fallback={FALLBACK_PROMPTS}
+              onPick={(qp) => {
+                setPrompt(qp.description);
+                setHighImpact(qp.isHighImpact);
+                setTargetDirectory(qp.targetDirectory || 'src');
+              }}
+            />
+          </Box>
+        )}
       </Paper>
 
-      {/* What is happening right now */}
+      {/* What is happening right now: calm 1-line summary by default, expandable via Details (hidden in Compact mode) */}
+      {!compactMode && (
       <Paper
         data-testid='board-status-banner'
         elevation={0}
-        sx={{ p: 2, px: 2.5, borderRadius: '16px', overflow: 'hidden', borderColor: busy || activeRun.active ? 'primary.main' : undefined }}
+        sx={{ py: 1.25, px: 2, borderRadius: '14px', overflow: 'hidden', borderColor: busy || activeRun.active ? 'primary.main' : undefined }}
       >
         {running || activeRun.active ? (
-          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5, minWidth: 0 }}>
+          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 }}>
             <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1.5, flexWrap: 'wrap', minWidth: 0 }}>
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, minWidth: 0, flex: '1 1 300px', overflow: 'hidden' }}>
-                <StatusIcon status='running' size={24} />
-                <Box sx={{ minWidth: 0, flex: 1, display: 'flex', flexDirection: 'column', gap: 0.75 }}>
-                  <Typography variant='subtitle2' sx={{ fontWeight: 700 }} noWrap>
-                    Working on: {running?.title ?? activeRun.taskTitle ?? 'Active task'}
-                  </Typography>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, minWidth: 0, flex: '1 1 280px', overflow: 'hidden' }}>
+                <StatusIcon status='running' size={18} />
+                <Typography variant='body2' sx={{ fontWeight: 700, minWidth: 0 }} noWrap>
+                  Working on: {running?.title ?? activeRun.taskTitle ?? 'Active task'}
+                </Typography>
+                <Typography variant='caption' color='text.secondary' sx={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
+                  &middot; {activeRun.stageName}
+                  {activeRun.totalSteps > 0 ? ` (${activeRun.step}/${activeRun.totalSteps})` : ''}
+                </Typography>
+                <Typography data-testid='banner-elapsed-timer' variant='caption' sx={{ fontFamily: 'monospace', color: '#a5b4fc', whiteSpace: 'nowrap', flexShrink: 0 }}>
+                  &middot; {fmtMs(activeRun.elapsedMs)}
+                </Typography>
+              </Box>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexShrink: 0 }}>
+                {(running?.id ?? activeRun.taskId) && (
+                  <Button size='small' variant='outlined' startIcon={<VisibilityRoundedIcon />} onClick={() => openTask((running?.id ?? activeRun.taskId)!)} sx={{ flexShrink: 0, py: 0.25 }}>
+                    Watch live
+                  </Button>
+                )}
+                <Button
+                  data-testid='banner-details-toggle'
+                  size='small'
+                  color='inherit'
+                  endIcon={bannerExpanded ? <ExpandLessRoundedIcon fontSize='small' /> : <ExpandMoreRoundedIcon fontSize='small' />}
+                  onClick={() => setBannerExpanded((v) => !v)}
+                  sx={{ flexShrink: 0, py: 0.25 }}
+                >
+                  {bannerExpanded ? 'Hide' : 'Details'}
+                </Button>
+              </Box>
+            </Box>
+            <Collapse in={bannerExpanded} unmountOnExit={false}>
+              <Box data-testid='banner-stepper-row' sx={{ display: 'flex', flexDirection: 'column', gap: 1, pt: 1, borderTop: '1px solid rgba(255,255,255,0.06)', overflow: 'hidden' }}>
+                <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, flexWrap: 'wrap' }}>
                   <ActiveAgentBadge
                     indicator={activeRun}
                     variant='banner'
                     onClick={() => activeRun.stepId && openInspector({ kind: 'step', id: activeRun.stepId })}
                   />
+                  {activeRun.stepId && (
+                    <Button size='small' color='inherit' onClick={() => openInspector({ kind: 'step', id: activeRun.stepId! })} sx={{ flexShrink: 0, py: 0.25 }}>
+                      Current step
+                    </Button>
+                  )}
                 </Box>
+                <PipelineStepper height={6} isRunning={Boolean(running || activeRun.active)} activeStep={activeRun.step} />
               </Box>
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexShrink: 0, flexWrap: 'wrap' }}>
-                {(running?.id ?? activeRun.taskId) && (
-                  <Button size='small' variant='outlined' startIcon={<VisibilityRoundedIcon />} onClick={() => openTask((running?.id ?? activeRun.taskId)!)} sx={{ flexShrink: 0 }}>
-                    Watch live
-                  </Button>
-                )}
-                {activeRun.stepId && (
-                  <Button size='small' color='inherit' onClick={() => openInspector({ kind: 'step', id: activeRun.stepId! })} sx={{ flexShrink: 0 }}>
-                    Current step
-                  </Button>
-                )}
-              </Box>
-            </Box>
-            {/* Dedicated full-width row so the segmented progress bar never overlaps the title or Active Agent pill */}
-            <Box data-testid='banner-stepper-row' sx={{ width: '100%', pt: 0.25, overflow: 'hidden' }}>
-              <PipelineStepper height={6} isRunning={Boolean(running || activeRun.active)} activeStep={activeRun.step} />
-            </Box>
+            </Collapse>
           </Box>
         ) : (
           <Typography variant='body2' color='text.secondary'>
@@ -624,6 +690,7 @@ export const BoardScreen: React.FC = () => {
           </Typography>
         )}
       </Paper>
+      )}
 
       {/* Profile filter: only on the personal assistant's board, which holds every profile's tasks */}
       {profiles.length > 1 && (

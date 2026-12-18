@@ -115,15 +115,15 @@ export const PipelineStepper: React.FC<PipelineStepperProps> = ({ height = 8, is
                 transition: 'transform 0.15s ease, background-color 0.2s ease, box-shadow 0.2s ease',
                 '&:hover': { transform: 'scaleY(1.6)' },
                 ...(isActive && {
-                  animation: 'stepBlink 1.1s ease-in-out infinite',
-                  '@keyframes stepBlink': {
+                  animation: 'stepBreathe 1.8s ease-in-out infinite',
+                  '@keyframes stepBreathe': {
                     '0%, 100%': {
                       opacity: 1,
-                      boxShadow: '0 0 0 0 rgba(139, 92, 246, 0.75)',
+                      borderColor: 'rgba(196, 181, 253, 0.85)',
                     },
                     '50%': {
-                      opacity: 0.35,
-                      boxShadow: '0 0 10px 2px rgba(139, 92, 246, 0.45)',
+                      opacity: 0.55,
+                      borderColor: 'rgba(139, 92, 246, 0.45)',
                     },
                   },
                   '@media (prefers-reduced-motion: reduce)': {

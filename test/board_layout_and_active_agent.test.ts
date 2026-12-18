@@ -217,16 +217,24 @@ describe('BoardScreen horizontal Kanban rail & active-agent layout contracts', (
     expect(boardStoreSrc).toContain("addEventListener('online'");
   });
 
-  it('uses a full-width App shell container with unified topbar badge and overflow protection', () => {
+  it('uses a full-width App shell container without duplicate topbar run pill (active dot on Board tab instead)', () => {
     const app = readUi('App.tsx');
     expect(app).not.toContain("maxWidth='xl'");
     expect(app).not.toContain("maxWidth={isChatRoute ? false : 'xl'}");
     expect(app).toContain('px: { xs: 2, sm: 3, md: 4, xl: 6 }');
-    expect(app).toContain('<ActiveAgentBadge');
+    expect(app).toContain("data-testid='board-tab-active-dot'");
+    expect(app).not.toContain('<ActiveAgentBadge');
     expect(app).toContain("data-testid='topbar-status-strip'");
   });
 
-  it('lights up and blinks the active step even before an explicit node started event arrives', () => {
+  it('defaults Working on banner to a 1-line collapsible strip and provides a persisted Compact mode toggle', () => {
+    expect(board).toContain("data-testid='banner-details-toggle'");
+    expect(board).toContain('useState(false)');
+    expect(board).toContain("data-testid='board-compact-toggle'");
+    expect(board).toContain("COMPACT_MODE_STORAGE_KEY = 'studio-board-compact-mode'");
+  });
+
+  it('lights up and softly breathes the active step even before an explicit node started event arrives', () => {
     // When all DAG nodes are still idle on a running task at step 1/9, step 1 must show as running
     expect(resolveStepVisualStatus({ status: 'idle' }, 1, { isRunning: true, activeStep: 1, hasExplicitRunning: false })).toBe('running');
     expect(resolveStepVisualStatus({ status: 'idle' }, 2, { isRunning: true, activeStep: 1, hasExplicitRunning: false })).toBe('idle');
@@ -244,7 +252,7 @@ describe('BoardScreen horizontal Kanban rail & active-agent layout contracts', (
     expect(stepper).toContain("running: '#8b5cf6'");
     expect(stepper).toContain("completed: '#10b981'");
     expect(stepper).toContain("failed: '#ef4444'");
-    expect(stepper).toContain('stepBlink 1.1s ease-in-out infinite');
+    expect(stepper).toContain('stepBreathe 1.8s ease-in-out infinite');
     expect(stepper).toContain("aria-current={isActive ? 'step' : undefined}");
     expect(stepper).toContain('@media (prefers-reduced-motion: reduce)');
   });

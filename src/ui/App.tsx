@@ -54,9 +54,8 @@ import { CorporateGovernanceScreen } from './screens/CorporateGovernanceScreen.j
 import { ChatScreen } from './screens/ChatScreen.js';
 import { AgentPipelinePath } from './routes/path.js';
 import { useAgentPipelineStore } from './hooks/useAgentPipelineStore.js';
-import { useTaskBoardStore } from './hooks/useTaskBoardStore.js';
 import { useActiveRunIndicator } from './hooks/useActiveRunIndicator.js';
-import { ActiveAgentBadge } from './components/ActiveAgentBadge.js';
+import { fmtMs } from './components/StatusBits.js';
 import { AgentPipelineBridge } from './services/agentPipelineBridge.js';
 import { InspectorDrawer } from './components/InspectorDrawer.js';
 import { TaskOverlays } from './components/TaskOverlays.js';
@@ -223,19 +222,12 @@ export const App: React.FC = () => {
   const logs = useAgentPipelineStore((state) => state.logs);
   const connectedProjectFolder = useAgentPipelineStore((state) => state.connectedProjectFolder);
   const connectedProjectName = useAgentPipelineStore((state) => state.connectedProjectName);
-  const openInspector = useAgentPipelineStore((state) => state.openInspector);
-  const focusTask = useTaskBoardStore((state) => state.focusTask);
   const activeRun = useActiveRunIndicator();
   const [logsOpen, setLogsOpen] = React.useState(false);
 
-  const handleFocusActiveRun = () => {
-    if (activeRun.taskId) {
-      if (!location.pathname.includes('/board')) navigate(AgentPipelinePath.board);
-      focusTask(activeRun.taskId);
-    } else if (activeRun.stepId) {
-      openInspector({ kind: 'step', id: activeRun.stepId });
-    }
-  };
+  const boardTabTooltip = activeRun.active
+    ? `Active: ${activeRun.taskTitle || 'Task'} · ${activeRun.agentName}${activeRun.totalSteps > 0 ? ` (${activeRun.step}/${activeRun.totalSteps})` : ''} · ${fmtMs(activeRun.elapsedMs)}`
+    : '';
 
   // Live Backend & LLM Health State
   const [serverHealth, setServerHealth] = React.useState<{
@@ -389,7 +381,27 @@ export const App: React.FC = () => {
                 <Tab
                   icon={<ViewKanbanRoundedIcon sx={{ fontSize: 18 }} />}
                   iconPosition='start'
-                  label='Board'
+                  label={
+                    activeRun.active ? (
+                      <Tooltip title={boardTabTooltip}>
+                        <Box component='span' data-testid='board-tab-active-dot' sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.75 }}>
+                          Board
+                          <Box
+                            component='span'
+                            sx={{
+                              width: 7,
+                              height: 7,
+                              borderRadius: '50%',
+                              backgroundColor: '#8b5cf6',
+                              flexShrink: 0,
+                            }}
+                          />
+                        </Box>
+                      </Tooltip>
+                    ) : (
+                      'Board'
+                    )
+                  }
                 />
                 <Tab
                   icon={<RocketLaunchRoundedIcon sx={{ fontSize: 18 }} />}
@@ -474,10 +486,7 @@ export const App: React.FC = () => {
                   />
                 </Tooltip>
 
-                {/* Live activity: single source of truth shared with the Board banner and In Progress card */}
-                {activeRun.active && (
-                  <ActiveAgentBadge indicator={activeRun} variant='compact' onClick={handleFocusActiveRun} />
-                )}
+                {/* Duplicate top-bar run pill removed to prevent nav tab clipping; live status is shown via the Board tab dot + tooltip */}
                 {executionState === 'paused_approval' && (
                   <Tooltip title='A task is waiting for your decision'>
                     <Chip icon={<GavelRoundedIcon sx={{ fontSize: 16 }} />} label='Needs your approval' color='warning' size='small' onClick={() => navigate(AgentPipelinePath.board)} sx={{ cursor: 'pointer' }} />
