@@ -208,6 +208,10 @@ PIPELINE_VOICE_TTS_MODEL_DIR=${TTS_DIR}
 PIPELINE_VOICE_ONNX_PROVIDER=cpu
 PIPELINE_VOICE_ONNX_THREADS=4
 
+# --- Git / PR Identity (kept separate from repo owner) ---
+PIPELINE_GIT_AUTHOR_NAME=synthetic-brain
+PIPELINE_GIT_AUTHOR_EMAIL=synthetic-brain@users.noreply.github.com
+
 # --- Colab / Remote Web Access ---
 PIPELINE_UI_HOST=0.0.0.0
 PIPELINE_UI_PORT=5173

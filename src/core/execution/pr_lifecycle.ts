@@ -5,7 +5,7 @@
  */
 import { execFile } from 'child_process';
 import { promisify } from 'util';
-import { commitStaged, hasStagedChanges, stageChanges, type Worktree } from '../runtime/worktree.js';
+import { commitStaged, hasStagedChanges, resolveAgentGitIdentity, stageChanges, type Worktree } from '../runtime/worktree.js';
 import { classifyStagedChange } from './staged_change.js';
 import type { RunReport, ServerEvent } from './types.js';
 
@@ -49,8 +49,10 @@ export async function publishWorktree(input: PublishInput): Promise<boolean> {
     log('info', `Pushed changes to ${branch}. Creating Pull Request...`);
     report.pullRequest = { branch, tier: blast.tier, tierReasons: blast.reasons };
     try {
+      const { name: agentName } = resolveAgentGitIdentity();
       const prBody = [
         `## Automated Design Summary for Task ${id}`,
+        `**Author System:** \`${agentName}\``,
         `**Title:** ${title || 'Unknown'}`,
         `**Status:** ${report.status}`,
         `**Review tier:** ${blast.tier}${reasons}`,
@@ -58,7 +60,14 @@ export async function publishWorktree(input: PublishInput): Promise<boolean> {
         `### Mutated Files:`,
         ...(report.mutatedFiles ?? []).map((f: string) => `- ${f}`),
       ].join('\n');
-      const prCmd = await execFileAsync('gh', ['pr', 'create', '--title', `Auto-PR: ${title || id}`, '--body', prBody], { cwd: runRoot });
+      const ghEnv = process.env.PIPELINE_GH_TOKEN
+        ? { ...process.env, GH_TOKEN: process.env.PIPELINE_GH_TOKEN }
+        : process.env;
+      const prCmd = await execFileAsync(
+        'gh',
+        ['pr', 'create', '--title', `[${agentName}] ${title || id}`, '--body', prBody],
+        { cwd: runRoot, env: ghEnv }
+      );
       log('info', `Pull Request created successfully: ${prCmd.stdout.trim()}`);
       report.pullRequest = { branch, url: prCmd.stdout.trim().split(/\s+/).pop(), tier: blast.tier, tierReasons: blast.reasons };
     } catch (ghErr: any) {

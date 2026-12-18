@@ -79,7 +79,7 @@ describe('the ephemeral worktree', () => {
     await removeWorktree(tree, { keepBranch: false });
   });
 
-  it('sees no staged change when only the linked node_modules is untracked, and commits without a git identity', async () => {
+  it('sees no staged change when only the linked node_modules is untracked, and commits as synthetic-brain even without git config', async () => {
     await fs.writeFile(path.join(repo, '.gitignore'), '.pipeline/\n');
     await git(repo, 'commit', '-q', '-am', 'stop ignoring node_modules');
     const tree = await createWorktree(repo, wt, 'agent/task-1');
@@ -92,12 +92,38 @@ describe('the ephemeral worktree', () => {
     const emptyConfig = path.join(repo, '.empty-gitconfig');
     await fs.writeFile(emptyConfig, '');
     Object.assign(process.env, { GIT_CONFIG_GLOBAL: emptyConfig, GIT_CONFIG_NOSYSTEM: '1' });
+    delete process.env.PIPELINE_GIT_AUTHOR_NAME;
+    delete process.env.PIPELINE_GIT_AUTHOR_EMAIL;
+    delete process.env.GIT_AUTHOR_NAME;
+    delete process.env.GIT_AUTHOR_EMAIL;
     try {
       await fs.writeFile(path.join(wt, 'a.txt'), 'two\n');
       await stageChanges(tree);
       expect(await hasStagedChanges(tree)).toBe(true);
       await commitStaged(tree, 'work');
-      expect(await git(wt, 'log', '-1', '--format=%an')).toBe('Agent Pipeline');
+      expect(await git(wt, 'log', '-1', '--format=%an')).toBe('synthetic-brain');
+      expect(await git(wt, 'log', '-1', '--format=%ae')).toBe('synthetic-brain@users.noreply.github.com');
+    } finally {
+      process.env = saved;
+    }
+    await removeWorktree(tree, { keepBranch: false });
+  });
+
+  it('uses synthetic-brain commit identity instead of the repo owner git config', async () => {
+    await git(repo, 'config', 'user.name', 'God-Lion');
+    await git(repo, 'config', 'user.email', 'owner@example.com');
+    const saved = { ...process.env };
+    delete process.env.PIPELINE_GIT_AUTHOR_NAME;
+    delete process.env.PIPELINE_GIT_AUTHOR_EMAIL;
+    delete process.env.GIT_AUTHOR_NAME;
+    delete process.env.GIT_AUTHOR_EMAIL;
+    const tree = await createWorktree(repo, wt, 'agent/task-2');
+    try {
+      await fs.writeFile(path.join(wt, 'a.txt'), 'bot change\n');
+      await stageChanges(tree);
+      await commitStaged(tree, 'bot work');
+      expect(await git(wt, 'log', '-1', '--format=%an')).toBe('synthetic-brain');
+      expect(await git(wt, 'log', '-1', '--format=%cn')).toBe('synthetic-brain');
     } finally {
       process.env = saved;
     }

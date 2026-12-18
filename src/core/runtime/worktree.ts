@@ -88,13 +88,25 @@ export async function hasStagedChanges(worktree: Pick<Worktree, 'path'>): Promis
   return (await git(worktree.path, 'diff', '--cached', '--name-only')).stdout.trim().length > 0;
 }
 
-/** Commits what is staged. A machine with no git identity (a container, Colab) gets a fallback one for this commit only. */
+/** Resolves the git identity used for automated agent commits so they stay distinct from the repo owner. */
+export function resolveAgentGitIdentity(env: NodeJS.ProcessEnv = process.env): { name: string; email: string } {
+  const name = (env.PIPELINE_GIT_AUTHOR_NAME || env.GIT_AUTHOR_NAME || 'synthetic-brain').trim() || 'synthetic-brain';
+  const email =
+    (env.PIPELINE_GIT_AUTHOR_EMAIL || env.GIT_AUTHOR_EMAIL || 'synthetic-brain@users.noreply.github.com').trim() ||
+    'synthetic-brain@users.noreply.github.com';
+  return { name, email };
+}
+
+/** Commits what is staged under the agent's own git identity (never the human owner's local git config). */
 export async function commitStaged(worktree: Pick<Worktree, 'path'>, message: string): Promise<void> {
-  const configured = async (key: string) => (await git(worktree.path, 'config', key).catch(() => ({ stdout: '' }))).stdout.trim();
-  const identity: string[] = [];
-  if (!(await configured('user.name'))) identity.push('-c', `user.name=${process.env.GIT_AUTHOR_NAME || 'Agent Pipeline'}`);
-  if (!(await configured('user.email'))) identity.push('-c', `user.email=${process.env.GIT_AUTHOR_EMAIL || 'agent-pipeline@localhost'}`);
-  await git(worktree.path, ...identity, 'commit', '-m', message);
+  const { name, email } = resolveAgentGitIdentity();
+  await git(
+    worktree.path,
+    '-c', `user.name=${name}`,
+    '-c', `user.email=${email}`,
+    'commit',
+    '-m', message
+  );
 }
 
 /**
