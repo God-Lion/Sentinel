@@ -22,7 +22,7 @@ import {
 } from '../config/env_defaults.js';
 import { assertWritable, withProtectedTrees } from './protected_paths.js';
 import { assertNotDenied, PolicyViolation } from './change_policy.js';
-import { checkConfigRewrite, gateFileRead, gateVerification, invalidateFileRead, recordDeniedWrite, validateConfigWrite, type VerificationGate } from './run_guards.js';
+import { checkConfigRewrite, gateDirList, gateFileRead, gateVerification, invalidateFileRead, recordDeniedWrite, validateConfigWrite, type VerificationGate } from './run_guards.js';
 import { assertNoSymlinkEscape, resolveWorkspacePath } from '../tools/pathSecurity.js';
 
 const execFileAsync = promisify(execFile);
@@ -425,6 +425,10 @@ export const listWorkspaceDirTool = makeCallableTool(
     execute: async (params: { path?: string; dirPath?: string }) => {
       // Models often send `path: ""` for "the root"; `??` would let that blank through to the strict validator
       const targetDir = [params.path, params.dirPath].find((p) => p?.trim())?.trim() ?? '.';
+      const dirRefusal = gateDirList(targetDir);
+      if (dirRefusal) {
+        return { status: 'REFUSED', entries: [], message: dirRefusal };
+      }
       const entries = await listWorkspaceDir(targetDir);
       // `listWorkspaceDir` answers [] for a missing folder; an agent must be able to tell that from an empty one
       if (entries.length === 0) {

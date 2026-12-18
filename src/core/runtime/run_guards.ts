@@ -24,6 +24,8 @@ interface GuardState {
   commandCounts: Map<string, number>;
   /** `${normalizedPath}::${offset}` -> read count since last write. */
   readCounts: Map<string, number>;
+  /** Normalized directory path -> list count since last write in that directory. */
+  dirListCounts: Map<string, number>;
   /** Broad recursive/discovery shell calls (`ls -R`, `find .`, `grep -r`) in this run. */
   explorationCalls: number;
   /** Policy-denied write attempts per normalized path. */
@@ -38,6 +40,7 @@ const newState = (): GuardState => ({
   fullSuiteRuns: 0,
   commandCounts: new Map(),
   readCounts: new Map(),
+  dirListCounts: new Map(),
   explorationCalls: 0,
   deniedWrites: new Map(),
   consecutiveRefusals: 0,
@@ -336,15 +339,41 @@ export function gateFileRead(filePath: string, offset = 0, env: NodeJS.ProcessEn
   return null;
 }
 
-/** Clears cached read counts for a file after it is written so re-reading reflects the new contents. */
+/**
+ * Refuses identical directory listings repeated more than `PIPELINE_DIR_LIST_REPEAT_LIMIT`
+ * (default 2) times without an intervening write in that directory.
+ */
+export function gateDirList(dirPath: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  const max = limit('PIPELINE_DIR_LIST_REPEAT_LIMIT', 2, env);
+  if (max === 0) return null;
+  const s = state();
+  const key = normalizeGuardPath(dirPath || '.');
+  const count = s.dirListCounts.get(key) ?? 0;
+  if (count >= max) {
+    return recordRefusal(
+      `Directory list refused: '${dirPath}' was already listed ${count} times in this run with no intervening file changes. ` +
+        `Use the directory listing already in context or read a specific file directly.`,
+      env
+    );
+  }
+  s.dirListCounts.set(key, count + 1);
+  s.consecutiveRefusals = 0;
+  return null;
+}
+
+/** Clears cached read counts for a file (and its parent directory listing count) after it is written. */
 export function invalidateFileRead(filePath: string): void {
-  const prefix = `${normalizeGuardPath(filePath)}::`;
+  const normalized = normalizeGuardPath(filePath);
+  const prefix = `${normalized}::`;
   const s = state();
   s.consecutiveRefusals = 0;
   const reads = s.readCounts;
   for (const key of reads.keys()) {
     if (key.startsWith(prefix)) reads.delete(key);
   }
+  const parentDir = path.posix.dirname(normalized);
+  s.dirListCounts.delete(parentDir);
+  s.dirListCounts.delete('.');
 }
 
 /** Records a policy-denied write attempt and returns an escalated stop/redirect hint on repeats. */

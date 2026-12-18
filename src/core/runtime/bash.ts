@@ -403,6 +403,12 @@ function spawnBash(executable: string, command: string, cwd: string, timeoutMs: 
   });
 }
 
+/** Returns true when a search command (`grep`/`rg`/`git grep`) exited 1 simply because no lines matched (not an error). */
+export function isBenignSearchNoMatch(command: string, exitCode: number | null, stdout: string, stderr: string): boolean {
+  if (exitCode !== 1 || stdout.trim() !== '' || stderr.trim() !== '') return false;
+  return /^(?:grep|egrep|fgrep|rg|git\s+grep)\b/i.test(command.trim());
+}
+
 export async function runBash(params: BashParams): Promise<BashResult> {
   const { command, workingDir = '.' } = params;
   const root = getWorkspaceRoot();
@@ -465,13 +471,20 @@ export async function runBash(params: BashParams): Promise<BashResult> {
   changed = (await watch?.finish()) ?? [];
 
   const durationMs = Date.now() - started;
-  const status: BashStatus = raw.aborted ? 'ABORTED' : raw.timedOut ? 'TIMED_OUT' : raw.exitCode === 0 ? 'SUCCESS' : 'FAILED';
+  const noMatch = !raw.aborted && !raw.timedOut && isBenignSearchNoMatch(command, raw.exitCode, raw.stdout, raw.stderr);
+  const status: BashStatus = raw.aborted
+    ? 'ABORTED'
+    : raw.timedOut
+      ? 'TIMED_OUT'
+      : raw.exitCode === 0 || noMatch
+        ? 'SUCCESS'
+        : 'FAILED';
   const result: BashResult = {
     status,
     command,
     cwd: relCwd,
     exitCode: raw.exitCode,
-    stdout: raw.stdout,
+    stdout: noMatch ? '(no matches)' : raw.stdout,
     stderr: raw.stderr,
     durationMs,
     ...(watch && { changedFiles: changed.map((f) => path.relative(cwd, f).split(path.sep).join('/')) }),

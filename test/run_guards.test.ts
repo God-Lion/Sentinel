@@ -4,6 +4,7 @@ import {
   bashRunsFullSuite,
   checkConfigRewrite,
   gateBashCommand,
+  gateDirList,
   gateFileRead,
   gateVerification,
   invalidateFileRead,
@@ -12,6 +13,7 @@ import {
   resetRunGuards,
   validateConfigWrite,
 } from '../src/core/runtime/run_guards.js';
+import { isBenignSearchNoMatch } from '../src/core/runtime/bash.js';
 import { resolveAllowedRoots } from '../src/core/server/allowed_roots.js';
 import { runInScope } from '../src/core/runtime/run_scope.js';
 import { parseEngineTarget } from '../src/core/improvement/operations.js';
@@ -170,5 +172,21 @@ describe('refusal circuit breaker', () => {
     invalidateFileRead('src/a.ts');
     expect(gateFileRead('src/a.ts', 0)).toBeNull();
     expect(gateBashCommand('git status')).toBeNull();
+  });
+
+  it('caps redundant directory listings and invalidates on writes in that directory', () => {
+    expect(gateDirList('src/core/gateways')).toBeNull();
+    expect(gateDirList('src/core/gateways')).toBeNull();
+    expect(gateDirList('src/core/gateways')).toMatch(/Directory list refused:/);
+
+    invalidateFileRead('src/core/gateways/new.ts');
+    expect(gateDirList('src/core/gateways')).toBeNull();
+  });
+
+  it('treats grep/rg exit 1 with empty stdout/stderr as benign no-match, not failure', () => {
+    expect(isBenignSearchNoMatch('grep -rn "ServerEvent" src/core/server/types.ts', 1, '', '')).toBe(true);
+    expect(isBenignSearchNoMatch('rg "MissingSymbol" src/', 1, '', '')).toBe(true);
+    expect(isBenignSearchNoMatch('grep -rn "x" missing.ts', 2, '', 'No such file')).toBe(false);
+    expect(isBenignSearchNoMatch('pnpm run typecheck', 1, '', '')).toBe(false);
   });
 });
