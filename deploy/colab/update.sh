@@ -166,6 +166,21 @@ ensure_env_default PIPELINE_VOICE_MAX_TOKENS 260
 ensure_env_default VOICE_SPOKEN_CHARS 450
 ensure_env_default INTENT_CLASSIFIER_TIMEOUT_MS 10000
 ensure_env_default PIPELINE_MAX_READ_CHARS 24000
+ensure_env_default PIPELINE_GIT_AUTHOR_NAME synthetic-brain
+ensure_env_default PIPELINE_GIT_AUTHOR_EMAIL synthetic-brain@users.noreply.github.com
+
+GIT_BOT_NAME="${PIPELINE_GIT_AUTHOR_NAME:-$(read_env_var PIPELINE_GIT_AUTHOR_NAME)}"
+GIT_BOT_EMAIL="${PIPELINE_GIT_AUTHOR_EMAIL:-$(read_env_var PIPELINE_GIT_AUTHOR_EMAIL)}"
+GIT_BOT_NAME="${GIT_BOT_NAME:-synthetic-brain}"
+GIT_BOT_EMAIL="${GIT_BOT_EMAIL:-synthetic-brain@users.noreply.github.com}"
+if [ -z "$(git config user.name 2>/dev/null || true)" ]; then
+  git config user.name "${GIT_BOT_NAME}"
+  echo "✔ Set repo git user.name=${GIT_BOT_NAME}"
+fi
+if [ -z "$(git config user.email 2>/dev/null || true)" ]; then
+  git config user.email "${GIT_BOT_EMAIL}"
+  echo "✔ Set repo git user.email=${GIT_BOT_EMAIL}"
+fi
 
 if [ "${REFRESH_GRAPH}" -eq 1 ]; then
   if ! python3 -c "import graphify" >/dev/null 2>&1; then

@@ -221,4 +221,11 @@ EOF
   echo "✔ Wrote ${REPO_ROOT}/.env (LLM_PROVIDER=${LLM_PROVIDER_VAL})"
 fi
 
+if [ -z "$(git config user.name 2>/dev/null || true)" ]; then
+  git config user.name "synthetic-brain"
+fi
+if [ -z "$(git config user.email 2>/dev/null || true)" ]; then
+  git config user.email "synthetic-brain@users.noreply.github.com"
+fi
+
 echo "✔ Colab setup complete. Run: python3 deploy/colab/start.py --tunnel"
