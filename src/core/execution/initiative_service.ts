@@ -47,6 +47,8 @@ const resolveAssignedAgentRole = (initiative: unknown): string => {
 import { createWorktree, removeWorktree, type Worktree } from '../runtime/worktree.js';
 import { announceRunFinished } from '../presence/announce.js';
 import { getRunScope } from '../runtime/run_scope.js';
+import { getRequestTenant } from '../tenancy/tenant_context.js';
+import { PIPELINE_DEFAULT_TENANT_ID } from '../config/env_defaults.js';
 import {
   CostCapExceededError,
   DEFAULT_RUN_MAX_TOKENS,
@@ -296,6 +298,7 @@ export class InitiativeService {
 
     const usage = new UsageMeter();
     const scope = {
+      tenantId: getRequestTenant()?.tenantId ?? PIPELINE_DEFAULT_TENANT_ID,
       signal: AbortSignal.timeout(PLANNER_TIMEOUT_MS),
       workspaceRoot: runRoot,
       repoPath: runRoot,
@@ -478,6 +481,7 @@ export class InitiativeService {
     let report: RunReport | undefined;
 
     const scope = {
+      tenantId: getRequestTenant()?.tenantId ?? PIPELINE_DEFAULT_TENANT_ID,
       initiativeId: id,
       signal: controller.signal,
       unattended,

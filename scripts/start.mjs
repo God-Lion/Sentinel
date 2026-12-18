@@ -518,6 +518,19 @@ let crashCount = 0;
 let lastCrashTime = 0;
 const MAX_RAPID_CRASHES = 5;
 const CRASH_WINDOW_MS = 30000;
+const INSTALL_LOCK_PATH = path.join('.pipeline', 'pnpm-install.lock');
+
+function spawnApiServerWhenReady(waitAttempt = 0) {
+  if (shuttingDown) return;
+  if (existsSync(INSTALL_LOCK_PATH) && waitAttempt < 120) {
+    if (waitAttempt === 0) {
+      console.log('⏳ Waiting for pnpm install to finish before respawning API server...');
+    }
+    setTimeout(() => spawnApiServerWhenReady(waitAttempt + 1), 1000);
+    return;
+  }
+  spawnApiServer();
+}
 
 function spawnApiServer() {
   apiExited = false;
@@ -533,7 +546,7 @@ function spawnApiServer() {
       console.log('\n↻ API server exited cleanly (self-upgrade reload). Rebooting API server with updated engine code...');
       crashCount = 0;
       setTimeout(() => {
-        if (!shuttingDown) spawnApiServer();
+        if (!shuttingDown) spawnApiServerWhenReady();
       }, 1000);
       return;
     }
@@ -544,7 +557,7 @@ function spawnApiServer() {
       console.log(`\n↻ API server stopped by ${signal ?? (code === 143 ? 'SIGTERM (143)' : 'SIGINT (130)')}. Respawning API server...`);
       crashCount = 0;
       setTimeout(() => {
-        if (!shuttingDown) spawnApiServer();
+        if (!shuttingDown) spawnApiServerWhenReady();
       }, 1000);
       return;
     }
@@ -576,7 +589,7 @@ function spawnApiServer() {
     setTimeout(() => {
       if (!shuttingDown) {
         console.log('▶ Respawning API server...');
-        spawnApiServer();
+        spawnApiServerWhenReady();
       }
     }, backoffDelayMs);
   });

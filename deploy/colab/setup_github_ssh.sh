@@ -164,9 +164,11 @@ git config user.name "${PIPELINE_GIT_AUTHOR_NAME:-synthetic-brain}"
 git config user.email "${PIPELINE_GIT_AUTHOR_EMAIL:-synthetic-brain@users.noreply.github.com}"
 git config push.autoSetupRemote true
 
-# Persist PIPELINE_GIT_SSH_REMOTE=1 in .env
+# Persist PIPELINE_GIT_SSH_REMOTE=1 in .env (skip rewrite when already set to avoid triggering Vite/server reloads)
 if [ -f "${REPO_ROOT}/.env" ]; then
-  if grep -Eq '^[[:space:]]*PIPELINE_GIT_SSH_REMOTE=' "${REPO_ROOT}/.env"; then
+  if grep -Eq '^[[:space:]]*PIPELINE_GIT_SSH_REMOTE=1([[:space:]]*$|[[:space:]]+#)' "${REPO_ROOT}/.env"; then
+    :
+  elif grep -Eq '^[[:space:]]*PIPELINE_GIT_SSH_REMOTE=' "${REPO_ROOT}/.env"; then
     sed -i.bak -E 's/^[[:space:]]*PIPELINE_GIT_SSH_REMOTE=.*/PIPELINE_GIT_SSH_REMOTE=1/' "${REPO_ROOT}/.env" && rm -f "${REPO_ROOT}/.env.bak"
   else
     echo "PIPELINE_GIT_SSH_REMOTE=1" >> "${REPO_ROOT}/.env"

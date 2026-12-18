@@ -152,17 +152,28 @@ DEPS_MISSING=0
 if [ ! -d "${REPO_ROOT}/node_modules" ] || \
    [ ! -d "${REPO_ROOT}/node_modules/jose" ] || \
    [ ! -d "${REPO_ROOT}/node_modules/tsx" ] || \
-   [ ! -d "${REPO_ROOT}/node_modules/better-sqlite3" ]; then
+   [ ! -d "${REPO_ROOT}/node_modules/better-sqlite3" ] || \
+   [ ! -d "${REPO_ROOT}/node_modules/vite" ] || \
+   [ ! -d "${REPO_ROOT}/node_modules/@vitejs/plugin-react" ]; then
   DEPS_MISSING=1
 fi
 
+INSTALL_LOCK="${REPO_ROOT}/.pipeline/pnpm-install.lock"
+cleanup_install_lock() {
+  rm -f "${INSTALL_LOCK}" 2>/dev/null || true
+}
+trap cleanup_install_lock EXIT
+
 if [ "${FORCE_INSTALL}" -eq 1 ] || [ "${MANIFEST_CHANGED}" -eq 1 ] || [ "${DEPS_MISSING}" -eq 1 ]; then
+  mkdir -p "${REPO_ROOT}/.pipeline"
+  printf '%s\n' "$$" > "${INSTALL_LOCK}"
   if [ "${DEPS_MISSING}" -eq 1 ] && [ "${FORCE_INSTALL}" -eq 0 ] && [ "${MANIFEST_CHANGED}" -eq 0 ]; then
-    echo "⚠ Missing required packages in node_modules (e.g. jose/tsx); restoring with pnpm install..."
+    echo "⚠ Missing required packages in node_modules (e.g. jose/tsx/vite); restoring with pnpm install..."
   else
     echo "▶ Installing dependencies with pnpm..."
   fi
   CI=true pnpm install --frozen-lockfile || CI=true pnpm install
+  rm -f "${INSTALL_LOCK}"
 fi
 
 ensure_env_default() {
