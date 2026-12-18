@@ -63,15 +63,16 @@ const Orb = ({
         />
       )}
 
-      {/* Smooth, smudge-free gradient sphere with soft rim depth */}
+      {/* Pure flat/solid sphere with zero interior gradients, highlights, or blobs */}
       <div
         aria-hidden
         style={{
-          background: `radial-gradient(circle at 32% 26%, color-mix(in srgb, ${edge} 34%, ${body}) 0%, ${body} 58%, color-mix(in srgb, ${body} 68%, #0f172a) 100%)`,
-          border: `1px solid color-mix(in srgb, ${edge} 48%, transparent)`,
-          borderRadius: '50%',
-          boxShadow: `inset 0 2px 10px color-mix(in srgb, ${edge} 22%, transparent), inset 0 -10px 22px rgba(9, 13, 28, 0.35)`,
+          backgroundColor: body,
+          border: `1px solid ${edge}`,
+          borderRadius: '9999px',
+          boxShadow: 'none',
           height: '100%',
+          overflow: 'hidden',
           position: 'relative',
           width: '100%',
           zIndex: 1,
