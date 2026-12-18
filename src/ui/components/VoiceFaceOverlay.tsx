@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Box, Fade, IconButton, Modal, Tooltip, Typography } from '@mui/material';
+import { Box, Chip, Fade, IconButton, Modal, Tooltip, Typography } from '@mui/material';
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded';
 import StopCircleRoundedIcon from '@mui/icons-material/StopCircleRounded';
 import AIOrbFace from './smoothui/components/ai-orb-face.js';
@@ -11,6 +11,7 @@ interface Props {
   /** Microphone level, 0..1. */
   amplitude: number;
   label: string;
+  route?: 'chat' | 'clarify' | 'board' | 'command';
   caption?: string;
   captionKind: 'heard' | 'said';
   mode: 'vad' | 'ptt';
@@ -30,7 +31,7 @@ interface Props {
  * tracks the pointer on its own (`gaze` defaults to on), so moving the mouse across the whole overlay is enough —
  * nothing here has to wire that up.
  */
-export const VoiceFaceOverlay: React.FC<Props> = ({ open, faceState, amplitude, label, caption, captionKind, mode, canInterrupt, error, onClose, onInterrupt, onPttDown, onPttUp }) => {
+export const VoiceFaceOverlay: React.FC<Props> = ({ open, faceState, amplitude, label, route, caption, captionKind, mode, canInterrupt, error, onClose, onInterrupt, onPttDown, onPttUp }) => {
   // Local only: a pressed look while the face is held for push-to-talk. The actual mic gating lives in VoiceClient.
   const [pressed, setPressed] = useState(false);
 
@@ -80,6 +81,20 @@ export const VoiceFaceOverlay: React.FC<Props> = ({ open, faceState, amplitude, 
           <Typography variant='h6' sx={{ color: 'rgba(255,255,255,0.85)', fontWeight: 600 }}>
             {label}
           </Typography>
+
+          {route && (
+            <Chip
+              size='small'
+              label={`Route: ${route}`}
+              sx={{
+                color: 'rgba(255,255,255,0.85)',
+                borderColor: 'rgba(255,255,255,0.28)',
+                backgroundColor: 'rgba(255,255,255,0.08)',
+                textTransform: 'capitalize',
+              }}
+              variant='outlined'
+            />
+          )}
 
           {caption && (
             <Typography

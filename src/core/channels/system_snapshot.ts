@@ -31,6 +31,7 @@ import { PRIMARY_SLM_MODEL, SECONDARY_SLM_MODEL } from '../config/env.js';
 import { sanitizeLogValue } from '../telemetry/log_sanitizer.js';
 import { encodeTable, toonEnabled, type Primitive } from '../utils/toon.js';
 import type { SituationModel } from '../presence/situation.js';
+import { clampSnapshotBudget } from '../models/vram_policy.js';
 
 export { toonEnabled };
 
@@ -843,9 +844,13 @@ export function snapshotBudget(reader: 'primary' | 'secondary' | 'frontier' | 'v
   };
   if (reader === 'frontier') return pick('PIPELINE_CHAT_CONTEXT_CHARS_FRONTIER', 40_000);
   // Spoken: the small model reads the whole prompt before its first word (~80 tokens/s on this CPU), so a voice turn gets a short one
-  if (reader === 'voice') return pick('PIPELINE_CHAT_CONTEXT_CHARS_VOICE', 1_500);
-  if (reader === 'secondary') return pick('PIPELINE_CHAT_CONTEXT_CHARS_SECONDARY', 4_500);
-  return pick('PIPELINE_CHAT_CONTEXT_CHARS', 12_000);
+  const raw =
+    reader === 'voice'
+      ? pick('PIPELINE_CHAT_CONTEXT_CHARS_VOICE', 1_500)
+      : reader === 'secondary'
+        ? pick('PIPELINE_CHAT_CONTEXT_CHARS_SECONDARY', 4_500)
+        : pick('PIPELINE_CHAT_CONTEXT_CHARS', 12_000);
+  return clampSnapshotBudget(raw, reader, env);
 }
 
 /**

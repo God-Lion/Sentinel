@@ -37,6 +37,7 @@ import { formatAlertOutbound, revisionReply } from './approval_dispatch.js';
 import { clearDraftForMessage, intakeKeyOf, PersistentIntakeDraftStore, type IntakeDraftStore } from './intake_store.js';
 import { hasRecentArtifactOrRunContext, mergePersistedHistory } from './intake_context.js';
 import { ANAPHORIC_EDIT_FOLLOWUP_REGEX } from './patterns.js';
+import { isTranscriptNoise } from '../voice/speech.js';
 import { handlePendingDraftReply, processConvertToTaskIntake, processInitiativeIntake, type IntakeDeps } from './intake.js';
 
 /** Sends a reply to the chat a message came from, with a richer version for channels that render markdown. */
@@ -330,7 +331,9 @@ export class ChannelGateway {
 
     const replyToTarget = this.buildReplySender(msg, status, signal);
     const trimmedText = msg.text?.trim() ?? '';
+    const isVoice = Boolean(turnOpts?.voice);
     if (trimmedText && !trimmedText.startsWith('/') && this.intakeStore.get(intakeKeyOf(msg))) {
+      status.set('route:clarify', 'Updating draft…');
       const handled = await this.maybeHandlePendingIntake(msg, (text, markdown) =>
         replyToTarget({ channel: msg.channel, threadId: msg.threadId, replyTo: msg.replyTo }, text, markdown)
       );
@@ -338,7 +341,12 @@ export class ChannelGateway {
     }
     if (signal?.aborted) return;
 
-    const isVoice = Boolean(turnOpts?.voice);
+    if (isVoice && trimmedText && !trimmedText.startsWith('/') && isTranscriptNoise(trimmedText, { allowBackchannel: true })) {
+      status.done();
+      this.log('info', `Suppressed sub-threshold voice noise from ${msg.channel}/${msg.threadId}`);
+      return;
+    }
+
     const prefetchPromise = msg.text && !msg.text.trimStart().startsWith('/')
       ? speculativePrefetch(msg.text.trim(), (msg as { deadlineAt?: number }).deadlineAt, isVoice)
       : undefined;
@@ -363,14 +371,18 @@ export class ChannelGateway {
     const reply = (text: string, markdown?: string) => replyToTarget(replyTarget, text, markdown);
     switch (action.kind) {
       case 'command':
+        status.set('route:command', 'Running command…');
         await this.handleCommand(msg, action.command, action.args, reply);
         break;
       case 'convert_to_task':
+        status.set('route:board', 'Scoping board task…');
         await this.handleConvertToTask(msg, reply);
         break;
       case 'initiative': {
+        status.set('route:clarify', 'Scoping request…');
         const res = await this.handleInitiative(action.initiative, action.app, reply, msg);
         if (res?.created) {
+          status.set('route:board', 'Queued on board');
           recordChatTier('deliberation', this.clock() - (typeof msg.timestamp === 'number' ? msg.timestamp : this.clock()));
         }
         break;
@@ -378,6 +390,7 @@ export class ChannelGateway {
       case 'reply': {
         const history = this.historyOf(msg);
         if (ANAPHORIC_EDIT_FOLLOWUP_REGEX.test(action.text.trim()) && (await hasRecentArtifactOrRunContext(msg, history, this.board))) {
+          status.set('route:clarify', 'Clarifying follow-up…');
           const res = await this.handleInitiative(
             {
               title: action.text.trim(),
@@ -395,6 +408,7 @@ export class ChannelGateway {
           }
           break;
         }
+        status.set('route:chat', 'Replying…');
         const sensoryReply = await timeChatStage('reply:total', () => sensoryResponder.generateReply(sensoryReplyOptions({
           msg,
           text: action.text,

@@ -337,6 +337,26 @@ export function looksUnfinished(text: string): boolean {
 /** A sound of agreement and nothing more: not a request, unless the answer just given asked something. */
 export const BACKCHANNEL = /^(?:yeah|yep|yup|uh-?huh|mm-?hm+|mhm|right|okay|ok|alright|all right|sure|i see|got it|cool|nice|great|good|fine)[\s.,!?]*$/i;
 
+/** Non-speech tags an STT engine emits for coughs, music, silence, or unknown acoustics. */
+const ACOUSTIC_TAG = /(?:\[[^\]]*\]|\([^)]*\)|<[^>]*>)/g;
+/** Sub-threshold single-token hesitations and stray particles ("Mm", "I", "So", "Um", "Well"). */
+const NOISE_UTTERANCE = /^(?:u+h+|u+m+|h+m+|m+m*|m+h+m+|a+h+|o+h+|e+r+m*|e+h+|h+u+h+|the|a|an|and|so|but|or|well|like|i|to|of|in|it|is)[\s.,!?…-]*$/i;
+
+/**
+ * True when an STT transcript is sub-threshold VAD noise, an acoustic tag, a stray filler ("Mm", "I", "So"),
+ * low-confidence gibberish, or an unprompted backchannel that should not trigger `ChannelGateway` or an SLM turn.
+ */
+export function isTranscriptNoise(
+  text: string,
+  options: { confidence?: number; minConfidence?: number; allowBackchannel?: boolean } = {}
+): boolean {
+  const cleaned = (text || '').replace(ACOUSTIC_TAG, ' ').replace(/\s+/g, ' ').trim();
+  if (!cleaned || !/\p{L}{2,}/u.test(cleaned) || NOISE_UTTERANCE.test(cleaned)) return true;
+  if (options.confidence !== undefined && options.minConfidence !== undefined && options.confidence < options.minConfidence) return true;
+  if (!options.allowBackchannel && BACKCHANNEL.test(cleaned)) return true;
+  return false;
+}
+
 /** The two halves of a sentence as one: the first without the punctuation it was given for stopping, the second without the capital it was given for starting. */
 export function joinHalves(first: string, second: string): string {
   const head = first.replace(/[\s,;:.?!…-]+$/, '');

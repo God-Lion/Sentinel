@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Box, IconButton, ToggleButton, ToggleButtonGroup, Tooltip, Typography } from '@mui/material';
 import MicRoundedIcon from '@mui/icons-material/MicRounded';
 import MicOffRoundedIcon from '@mui/icons-material/MicOffRounded';
-import { VoiceClient, voiceSupported, type VoiceUiState } from '../services/voiceClient.js';
+import { VoiceClient, voiceSupported, type VoiceRoute, type VoiceUiState } from '../services/voiceClient.js';
 import { WaveBuffer } from '../services/voiceWave.js';
 import { VoiceFaceOverlay } from './VoiceFaceOverlay.js';
 import type { AIState } from './smoothui/components/ai-core.js';
@@ -56,6 +56,7 @@ export const VoiceControls: React.FC<Props> = ({ conversationId, onTurn, onSettl
   const [mode, setMode] = useState<'vad' | 'ptt'>('vad');
   const [heard, setHeard] = useState('');
   const [status, setStatus] = useState('');
+  const [route, setRoute] = useState<VoiceRoute | undefined>(undefined);
   const [error, setError] = useState('');
   const [level, setLevel] = useState(0);
   const [speaking, setSpeaking] = useState(false);
@@ -85,7 +86,10 @@ export const VoiceControls: React.FC<Props> = ({ conversationId, onTurn, onSettl
     const voice = new VoiceClient({
       onState: (s) => {
         setState(s);
-        if (s === 'listening') setStatus('');
+        if (s === 'listening') {
+          setStatus('');
+          setRoute(undefined);
+        }
       },
       onTranscript: (text) => {
         setHeard(text);
@@ -110,7 +114,10 @@ export const VoiceControls: React.FC<Props> = ({ conversationId, onTurn, onSettl
         if (meta.conversationId) settledId.current = meta.conversationId;
         latest.current.onTurn(meta);
       },
-      onStatus: (text) => setStatus(text),
+      onStatus: (text, nextRoute) => {
+        setStatus(text);
+        if (nextRoute) setRoute(nextRoute);
+      },
       onError: (message) => setError(message),
       onLevel: (value) => {
         wave.push(value);
@@ -138,6 +145,7 @@ export const VoiceControls: React.FC<Props> = ({ conversationId, onTurn, onSettl
     clearTimeout(noSpeechTimer.current);
     wave.reset();
     setStatus('');
+    setRoute(undefined);
   }, [wave]);
 
   // Space is the push-to-talk key, unless the person is typing
@@ -205,6 +213,7 @@ export const VoiceControls: React.FC<Props> = ({ conversationId, onTurn, onSettl
         faceState={faceState}
         amplitude={level}
         label={status && (state === 'thinking' || state === 'transcribing') ? status : LABEL[state]}
+        route={route}
         caption={heard || said || undefined}
         captionKind={heard ? 'heard' : 'said'}
         mode={mode}

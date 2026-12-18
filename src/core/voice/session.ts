@@ -26,7 +26,7 @@ import { telemetryPipeline } from '../telemetry/event_stream.js';
 import { MIC_SAMPLE_RATE, pcmMs } from './audio.js';
 import type { SttEngine, SttResult, TtsEngine } from './engines.js';
 import { correctTranscript } from './lexicon.js';
-import { BACKCHANNEL, SentenceChunker, TranscriptAggregator, cleanDisfluencies, joinHalves, looksUnfinished, plainSpeech, POINTER, punctuateTranscript, SpokenBudget, spokenVersion } from './speech.js';
+import { BACKCHANNEL, SentenceChunker, TranscriptAggregator, cleanDisfluencies, isTranscriptNoise, joinHalves, looksUnfinished, plainSpeech, POINTER, punctuateTranscript, SpokenBudget, spokenVersion } from './speech.js';
 import { Duck, Floor } from './floor.js';
 import { EnergyVad, type VadOptions } from './vad.js';
 
@@ -131,7 +131,6 @@ interface Turn {
   firstAudioAt?: number;
 }
 
-const FILLERS = /^(?:uh+|um+|hm+|mm+|ah+|oh+|er+|the|a|and|so)\W*$/i;
 /** The sentences said while the answer is being worked out, in turn. */
 const HOLDING_PHRASES = ['One moment.', 'Let me check.', 'Just a second.'];
 /** A person held for the rest of a sentence at most this often and this long. */
@@ -480,10 +479,11 @@ export class VoiceSession {
       stt.transcribe(pcm, ctrl.signal, (partial) => {
         if (ctrl.signal.aborted || !partial.text) return;
         this.transcriptAccumulator.push(partial.text, true);
-        const precomputed = sensoryResponder.precomputeStreamRouting(partial.text);
+        const corrected = correctTranscript(partial.text);
+        const precomputed = isTranscriptNoise(corrected, { allowBackchannel: true }) ? undefined : sensoryResponder.precomputeStreamRouting(partial.text);
         this.options.send({
           type: 'transcript',
-          text: correctTranscript(partial.text),
+          text: corrected,
           ms: this.clock() - startedAt,
           partial: true,
           ...(partial.confidence !== undefined && { confidence: partial.confidence }),
@@ -523,9 +523,11 @@ export class VoiceSession {
 
   /** Whether what was heard is something to act on: words, not a hesitation, not a nod (unless the last answer asked something). */
   private understood(text: string, confidence: number | undefined): boolean {
-    if (!/\p{L}{2,}/u.test(text) || FILLERS.test(text)) return false;
-    if (confidence !== undefined && confidence < this.minConfidence) return false;
-    return !(BACKCHANNEL.test(text) && !this.held && !this.lastAskedQuestion);
+    return !isTranscriptNoise(text, {
+      confidence,
+      minConfidence: this.minConfidence,
+      allowBackchannel: Boolean(this.held || this.lastAskedQuestion),
+    });
   }
 
   /** The answer for what was said: the question is shown as heard, then a turn is begun. */

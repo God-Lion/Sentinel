@@ -28,6 +28,7 @@ import { leaseFromEnv, type LeaseBackend } from '../utils/lease.js';
 import { getWorkspaceRoot } from '../runtime/tools.js';
 import { ServiceError } from '../server/initiative_service.js';
 import { canRunConcurrently, clampMaxConcurrent } from './concurrency.js';
+import { shouldDeferBackgroundWork } from '../models/vram_policy.js';
 import { backoffMs } from './failures.js';
 import type { Alerts } from './alerts.js';
 import type { BoardService } from './service.js';
@@ -293,6 +294,8 @@ export class Autopilot {
       return { kind: 'running', message: maxConcurrent === 1 ? 'A task is running.' : `${runningCount} tasks are running (limit is ${maxConcurrent}).` };
     }
     if (this.launcher.activeRuns() >= maxConcurrent) return { kind: 'busy', message: 'Another run is in progress.' };
+    const vramDefer = shouldDeferBackgroundWork();
+    if (vramDefer.defer) return { kind: 'busy', message: vramDefer.reason ?? 'Deferred for active voice session or VRAM pressure.' };
     if (this.board.planning) return { kind: 'planning', message: 'The planner is reading a finished run.' };
     const waiting = this.store.awaitingApproval().length;
     if (waiting >= settings.maxPendingApprovals) {

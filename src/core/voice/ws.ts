@@ -28,6 +28,9 @@ import type { ApiAuthenticator } from '../server/api_auth.js';
 import { admitUpgrade, refuseUpgrade, routeUpgrade } from '../server/upgrade.js';
 import { redactCwe532Secrets } from '../telemetry/log_sanitizer.js';
 import { primeVoiceModel } from '../channels/voice_primer.js';
+import { voiceUsesPrimary } from '../channels/slm_dispatcher.js';
+import { getSlmScheduler } from '../models/slm_lanes.js';
+import { pinVoiceSession, refreshVramSample, unpinVoiceSession } from '../models/vram_policy.js';
 import { ChatTurnRunner } from './bridge.js';
 import { createVoiceEngines, type VoiceEngines } from './engines.js';
 import { greetingEnabled } from './greeting.js';
@@ -110,6 +113,10 @@ export function attachVoiceSocket(server: http.Server, options: VoiceSocketOptio
       isAgentSpeaking: false,
     };
     live.add(client);
+    const pinnedEngine = voiceUsesPrimary() ? 'primary' : 'secondary';
+    pinVoiceSession(id, pinnedEngine);
+    getSlmScheduler().preemptBackgroundOn(pinnedEngine);
+    void refreshVramSample();
     console.log(`${VOICE_TAG} #${id} connected (${live.size} session(s) live)`);
 
     const sendJson = (message: ServerMessage) => {
@@ -150,6 +157,7 @@ export function attachVoiceSocket(server: http.Server, options: VoiceSocketOptio
       client.stopNotices?.();
       client.session?.close();
       live.delete(client);
+      unpinVoiceSession(id);
     };
     ws.on('close', end);
     ws.on('error', (err) => {

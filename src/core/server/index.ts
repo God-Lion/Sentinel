@@ -72,6 +72,7 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { envInt, PRIMARY_SLM_BASE_URL, PRIMARY_SLM_MODEL, SECONDARY_SLM_BASE_URL, SECONDARY_SLM_MODEL } from '../config/env.js';
 import { IdleWorkController, idleWorkSettings } from '../runtime/idle_work.js';
+import { shouldDeferBackgroundWork } from '../models/vram_policy.js';
 import { createFailurePostmortemJobs, localModelCall } from '../runtime/idle_jobs.js';
 import { createBoardGroomingJob } from '../runtime/idle_board.js';
 import { createAstRefreshJob, createLessonSynthesisJob, createMemoryCompactionJob, createModelWarmupJob } from '../runtime/idle_dream.js';
@@ -458,7 +459,7 @@ export function createServer(target: InitiativeService | HostedApps | AppDirecto
           idleAfterMs: idleSettings.idleAfterMs,
           pollMs: idleSettings.pollMs,
           slots: idleSettings.slots,
-          busy: () => directory.runningCount() > 0,
+          busy: () => directory.runningCount() > 0 || shouldDeferBackgroundWork().defer,
           log: (level, message) => logWriter?.write({ level, component: 'IdleWork', message }),
         })
       : undefined;

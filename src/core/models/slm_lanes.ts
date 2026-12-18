@@ -19,6 +19,7 @@
  * Every lease also expires (`maxHoldMs`) so a caller that forgets to release cannot block an engine for good.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { shouldDeferBackgroundWork } from './vram_policy.js';
 
 export type SlmEngine = 'primary' | 'secondary';
 export type SlmLane = 'decision' | 'agent' | 'background';
@@ -211,6 +212,7 @@ export class SlmScheduler {
     if (options.signal?.aborted) return { ok: false, reason: 'aborted' };
     if (!this.enabled) return { ok: true, lease: this.grant(engine, lane, this.clock()) };
     this.reap();
+    if (lane === 'background' && shouldDeferBackgroundWork().defer) return this.shed(lane);
 
     if (this.canGrant(engine, lane)) return { ok: true, lease: this.grant(engine, lane, this.clock()) };
 
@@ -269,6 +271,11 @@ export class SlmScheduler {
         })
       ) as SlmSchedulerSnapshot['lanes'],
     };
+  }
+
+  /** Preempts any in-flight background call on `engine` (e.g. when a live voice session pins that engine). */
+  preemptBackgroundOn(engine: SlmEngine): boolean {
+    return this.preemptBackground(engine, 'decision');
   }
 
   /** One line for a health report. */

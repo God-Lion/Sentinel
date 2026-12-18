@@ -8,6 +8,8 @@ export type { ServerMessage, VoiceState };
 /** What the page shows: the session's own states, and the two before it exists. */
 export type VoiceUiState = 'off' | 'connecting' | VoiceState;
 
+export type VoiceRoute = 'chat' | 'clarify' | 'board' | 'command';
+
 export interface VoiceHandlers {
   onState(state: VoiceUiState): void;
   /** What was heard, once the person has finished speaking. */
@@ -18,7 +20,7 @@ export interface VoiceHandlers {
   /** A chat turn was opened or ended: which conversation it is in. */
   onTurn(meta: { conversationId?: string; userMessageId?: string; assistantMessageId?: string }): void;
   /** The stage of an answer that is being worked out ("Checking the system..."). */
-  onStatus(text: string): void;
+  onStatus(text: string, route?: VoiceRoute): void;
   onError(message: string): void;
   /** The microphone level, 0..1, for a meter. */
   onLevel(level: number): void;
@@ -221,8 +223,11 @@ export class VoiceClient {
         return this.handlers.onTranscript(message.text);
       case 'no_speech':
         return this.handlers.onNoSpeech();
-      case 'status':
-        return this.handlers.onStatus(message.text);
+      case 'status': {
+        const stage = typeof message.stage === 'string' ? message.stage : '';
+        const route = stage.startsWith('route:') ? (stage.slice(6) as VoiceRoute) : undefined;
+        return this.handlers.onStatus(message.text, route);
+      }
       case 'reply':
         return this.handlers.onReply(message.delta);
       case 'reply_done':
