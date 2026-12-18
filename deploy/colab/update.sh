@@ -190,8 +190,9 @@ ensure_env_default() {
 
 ensure_env_default OLLAMA_MAX_LOADED_MODELS 2
 ensure_env_default OLLAMA_CONTEXT_LENGTH 16384
-ensure_env_default OLLAMA_KV_CACHE_TYPE q4_0
+ensure_env_default OLLAMA_KV_CACHE_TYPE q8_0
 ensure_env_default LOCAL_LLM_CONTEXT_LENGTH 16384
+ensure_env_default VOICE_BARGE_CONFIRM_MS 850
 ensure_env_default PIPELINE_WORKSPACE "${REPO_ROOT}"
 ensure_env_default PIPELINE_ALLOWED_ROOTS "${REPO_ROOT}"
 ensure_env_default GODLION_ALLOWED_ROOTS "${REPO_ROOT}"

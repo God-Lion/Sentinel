@@ -169,13 +169,20 @@ export function pruneMessagesForContext(messages: any[], targetMaxChars: number)
     result.splice(1, 1);
   }
 
-  // 3. Final emergency clamp on any remaining large message if still over budget
+  // 3. Final emergency clamp on any remaining large message (and oversized tool_calls) if still over budget
   if (totalChars > targetMaxChars) {
     const budgetPerMsg = Math.floor(targetMaxChars / Math.max(1, result.length));
     const maxBodyChars = Math.max(40, budgetPerMsg - 20);
     for (const m of result) {
       if (typeof m.content === 'string' && m.content.length > maxBodyChars) {
         m.content = m.content.slice(0, maxBodyChars) + TRUNCATION_SUFFIX;
+      }
+      if (Array.isArray(m.tool_calls)) {
+        m.tool_calls = m.tool_calls.map((tc: any) =>
+          tc?.function && typeof tc.function.arguments === 'string' && tc.function.arguments.length > maxBodyChars
+            ? { ...tc, function: { ...tc.function, arguments: `${tc.function.arguments.slice(0, Math.max(24, maxBodyChars - 24))}...` } }
+            : tc
+        );
       }
     }
   }
@@ -337,43 +344,48 @@ async function remediateLocalContextOverflow(opts: {
   initialErrText: string;
   toolsChars: number;
   maxOutputTokens?: number;
-  makeBody: (msgs: any[], retry?: boolean, aggressive?: boolean) => any;
+  makeBody: (msgs: any[], retry?: boolean, aggressive?: boolean, dropTools?: boolean) => any;
   abortSignal?: AbortSignal;
 }): Promise<Response> {
-  const candidateWindows = [12288, 8192, 4096];
+  const candidateWindows = [16384, 8192, 4096, 2048];
   let errText = opts.initialErrText;
   let currentMessages = opts.initialMessages;
 
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < candidateWindows.length; attempt++) {
     const prevChars = totalMessageChars(currentMessages);
     const ctxMatch = /"n_ctx":\s*(\d+)/.exec(errText) || /available context size \((\d+) tokens\)/.exec(errText);
-    const effectiveToolsChars = opts.toolsChars > 4000 ? Math.floor(opts.toolsChars * (attempt >= 1 ? 0.35 : 0.5)) : opts.toolsChars;
+    const dropTools = attempt === candidateWindows.length - 1 && opts.toolsChars > 2000;
+    const effectiveToolsChars = dropTools
+      ? 0
+      : opts.toolsChars > 3000
+        ? Math.floor(opts.toolsChars * (attempt >= 1 ? 0.35 : 0.5))
+        : opts.toolsChars;
     let retryCharBudget: number;
     let labelTokens: number;
 
     if (attempt === 0 && ctxMatch) {
       const detectedCtx = Number(ctxMatch[1]);
       const safeRetryTokenBudget = Math.max(1024, detectedCtx - Math.min(opts.maxOutputTokens || 1024, 1024) - 256);
-      retryCharBudget = Math.max(1000, Math.floor(safeRetryTokenBudget * 3.0) - effectiveToolsChars);
+      retryCharBudget = Math.max(1000, Math.floor(safeRetryTokenBudget * 2.6) - effectiveToolsChars);
       labelTokens = detectedCtx;
     } else {
       const candidateCtx = candidateWindows[Math.min(attempt, candidateWindows.length - 1)];
       const outReserve = Math.min(opts.maxOutputTokens || 1024, Math.floor(candidateCtx / 4), 1024);
-      const windowBudget = Math.max(800, Math.floor((candidateCtx - outReserve - 256) * 2.8) - effectiveToolsChars);
-      const shrunkBudget = prevChars > 800 ? Math.max(800, Math.floor(prevChars * 0.6)) : 800;
+      const windowBudget = Math.max(800, Math.floor((candidateCtx - outReserve - 256) * 2.5) - effectiveToolsChars);
+      const shrunkBudget = prevChars > 800 ? Math.max(800, Math.floor(prevChars * 0.55)) : 800;
       retryCharBudget = Math.min(windowBudget, shrunkBudget);
       labelTokens = candidateCtx;
     }
 
     console.warn(
-      `[LocalLLM] Request exceeded local context size (${labelTokens} tokens). Auto-remediating prompt to <=${retryCharBudget} chars (attempt ${attempt + 1}/3) and retrying...`,
+      `[LocalLLM] Request exceeded local context size (${labelTokens} tokens). Auto-remediating prompt to <=${retryCharBudget} chars (attempt ${attempt + 1}/${candidateWindows.length}${dropTools ? ', tools omitted' : ''}) and retrying...`,
     );
 
     currentMessages = pruneMessagesForContext(currentMessages, retryCharBudget);
     const retryRes = await fetch(`${opts.baseUrl}/chat/completions`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${opts.key}` },
-      body: JSON.stringify(opts.makeBody(currentMessages, true, attempt >= 1)),
+      body: JSON.stringify(opts.makeBody(currentMessages, true, attempt >= 1, dropTools)),
       signal: opts.abortSignal,
     });
 
@@ -454,8 +466,8 @@ export class DeepSeekLlm extends BaseLlm {
     const promptTokenBudget = Math.max(2048, envCtx - maxOutputTokens - 512);
     const tools = toOpenAiTools(req);
     const toolsChars = tools ? JSON.stringify(tools).length : 0;
-    // Code, JSON, and log dumps tokenize denser than prose (~2.6-3.0 chars/token), so use a conservative 2.8 ratio
-    const initialCharBudget = Math.max(1500, Math.floor(promptTokenBudget * 2.8) - toolsChars);
+    // Code, JSON, and log dumps tokenize denser than prose (~2.5-2.8 chars/token), so use a conservative 2.6 ratio
+    const initialCharBudget = Math.max(1500, Math.floor(promptTokenBudget * 2.6) - toolsChars);
 
     let messages = toOpenAiMessages(req);
     const sysStaticPrefix = messages[0]?.role === 'system' && typeof messages[0].content === 'string' ? messages[0].content : '';
@@ -464,11 +476,11 @@ export class DeepSeekLlm extends BaseLlm {
       messages = pruneMessagesForContext(messages, initialCharBudget);
     }
 
-    const makeBody = (msgs: any[], retry = false, aggressive = false) => {
+    const makeBody = (msgs: any[], retry = false, aggressive = false, dropTools = false) => {
       const b: any = {
         model: this.model,
         messages: msgs,
-        tools: retry && toolsChars > 4000 ? compactToolsForRetry(tools, aggressive) : tools,
+        ...(dropTools ? {} : { tools: retry && toolsChars > 3000 ? compactToolsForRetry(tools, aggressive) : tools }),
         temperature: cfg.temperature,
         max_tokens: retry && cfg.maxOutputTokens ? Math.min(cfg.maxOutputTokens, 1024) : cfg.maxOutputTokens,
       };

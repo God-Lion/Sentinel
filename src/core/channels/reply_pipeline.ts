@@ -112,7 +112,7 @@ export function statusReply(turn: ChatTurn): string {
  * actual tool or board backing.
  */
 const UNBACKED_EXECUTION_CLAIM =
-  /\b(?:(?:i'?m|i\s+am|we'?re|we\s+are)\s+(?:initiating|starting|kicking\s+off|launching|executing|running|triggering|dispatching)\s+(?:these|those|the|this|a\s+)?[\w\s-]{0,40}?\b(?:now|right\s+now|immediately)|(?:i\s+have|i'?ve|we\s+have|we'?ve)\s+(?:initiated|started|launched|executed|triggered|dispatched|queued|created)\s+(?:these|those|the|this|a\s+)?(?:[\w-]+\s+){0,2}(?:steps|tasks?|sweep|sync|protocol|workflow|pipeline|run|initiative)|(?:initiating|executing)\s+(?:these|those|the)\s+(?:steps|tasks?)\s+now)\b/i;
+  /\b(?:(?:i'?m|i\s+am|we'?re|we\s+are)\s+(?:initiating|starting|kicking\s+off|launching|executing|running|triggering|dispatching|moving|promoting|filtering|queuing|queueing)\s+(?:these|those|the|this|a\s+|high[- ]impact\s+)?[\w\s-]{0,40}?\b(?:now|right\s+now|immediately|into\s+the\s+(?:active\s+)?queue|to\s+(?:to-?do|backlog|in\s+progress))|(?:i\s+will|i'?ll|we\s+will|we'?ll)\s+(?:filter|triage|move|promote|prioritize|queue|enqueue)\s+(?:the\s+|these\s+|those\s+|high[- ]impact\s+)?[\w\s-]{0,40}?\b(?:proposals?|tasks?|items?|backlog|queue)|(?:i\s+have|i'?ve|we\s+have|we'?ve)\s+(?:initiated|started|launched|executed|triggered|dispatched|queued|created|moved|promoted|filtered)\s+(?:these|those|the|this|a\s+)?(?:[\w-]+\s+){0,2}(?:steps|tasks?|proposals?|sweep|sync|protocol|workflow|pipeline|run|initiative)|(?:initiating|executing)\s+(?:these|those|the)\s+(?:steps|tasks?)\s+now)\b/i;
 
 const BACKED_ID_REGEX = /\b(?:TASK-[A-Z0-9]{6,}|run:[a-z0-9-]{4,})\b/gi;
 
@@ -300,8 +300,10 @@ export function clearChatAnswerCache(): void { _chatAnswerCache.clear(); }
 // Register with the metrics-reset hook so the cache is cleared between tests (any beforeEach that calls resetChatMetrics).
 onMetricsReset(() => _chatAnswerCache.clear());
 
+const BYPASS_CACHE_REGEX = /\b(?:full|all|complete|factual\s+briefing|more\s+detail|don'?t\s+truncate|untruncated|again|retry)\b/i;
+
 function _chatCacheGet(ctx: SensoryResponseContext, turn: ChatTurn): string | undefined {
-  if (Boolean(ctx.voice)) return undefined;
+  if (Boolean(ctx.voice) || BYPASS_CACHE_REGEX.test(ctx.text)) return undefined;
   const key = _chatCacheKey(ctx.text, turn.primarySnapshot.text);
   const cached = _lookupChatCache(key);
   if (cached === undefined) return undefined;

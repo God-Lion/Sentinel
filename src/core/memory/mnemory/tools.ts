@@ -120,12 +120,12 @@ export const mnemoryStoreArtifactTool = new FunctionTool({
   name: 'mnemory_store_artifact',
   description: 'Stores or updates large deliverables (PRD, architecture specs, code diffs, UI tokens) in Mnemory tier-2 storage with agent creation and edit attribution.',
   parameters: z.object({
-    artifactId: z.string().optional().describe('Artifact ID if updating/editing an existing artifact (omit to generate a new artifact)'),
-    title: z.string().optional().describe('Title of the artifact (derived from the first heading or line of content if omitted)'),
-    content: z.string().describe('Detailed content, specification, PRD, architecture, or code diff'),
-    tags: z.array(z.string()).default([]).describe('Search tags'),
-    agentId: z.string().default('corporate-matrix-studio').describe('Agent ID creating or modifying this artifact (e.g. "product-manager", "system-architect", "software-engineer", "ciso")'),
-    changeSummary: z.string().optional().describe('Summary of modifications if editing an existing artifact'),
+    artifactId: z.preprocess((v) => (v == null || v === '' ? undefined : String(v)), z.string().optional()).describe('Artifact ID if updating/editing an existing artifact (omit to generate a new artifact)'),
+    title: z.preprocess((v) => (v == null || String(v).trim() === '' ? undefined : String(v)), z.string().optional()).describe('Title of the artifact (derived from the first heading or line of content if omitted)'),
+    content: z.preprocess((v) => (v == null ? '' : typeof v === 'string' ? v : JSON.stringify(v, null, 2)), z.string()).describe('Detailed content, specification, PRD, architecture, or code diff'),
+    tags: z.preprocess((v) => (v == null ? [] : Array.isArray(v) ? v.map(String) : [String(v)]), z.array(z.string()).default([])).describe('Search tags'),
+    agentId: z.preprocess((v) => (v == null || String(v).trim() === '' ? 'corporate-matrix-studio' : String(v)), z.string().default('corporate-matrix-studio')).describe('Agent ID creating or modifying this artifact (e.g. "product-manager", "system-architect", "software-engineer", "ciso")'),
+    changeSummary: z.preprocess((v) => (v == null || v === '' ? undefined : String(v)), z.string().optional()).describe('Summary of modifications if editing an existing artifact'),
   }),
   execute: async ({
     artifactId,

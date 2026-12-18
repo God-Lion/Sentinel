@@ -32,10 +32,10 @@ const EXPLICIT_TASK_DETAIL_REGEX =
   /\b(?:what\s+(?:was|is|did)|summari[sz]e|details?\s+(?:of|on|for|about)|read\s+(?:me\s+)?(?:the\s+)?details?|tell\s+me\s+(?:what|about)|output\s+of|result\s+of)\b.*\b(TASK-[A-Z0-9]{3,})\b/i;
 
 const LAST_TASK_OUTCOME_REGEX =
-  /\b(?:summari[sz]e\s+(?:what\s+)?(?:the\s+|that\s+)?(?:last|latest|recent|completed)?\s*task|what\s+(?:was|is)\s+(?:the\s+|that\s+)?(?:last|latest|recent|completed)?\s*task\s+about|what\s+did\s+(?:the\s+|that\s+)?(?:last|latest|recent)\s+(?:completed\s+)?task\s+(?:do|produce|find|output|say)|last\s+completed\s+task)\b/i;
+  /\b(?:summari[sz]e\s+(?:what\s+)?(?:the\s+|that\s+)?(?:last|latest|recent|completed|running|current|active)?\s*task|what\s+(?:was|is)\s+(?:the\s+|that\s+)?(?:last|latest|recent|completed|running|current|active)?\s*(?:task|run|job)\s+about|what\s+(?:is|was)\s+(?:currently\s+)?(?:running|processing|executing)\s+(?:about|for|on)|what\s+did\s+(?:the\s+|that\s+)?(?:last|latest|recent)\s+(?:completed\s+)?task\s+(?:do|produce|find|output|say)|last\s+completed\s+task)\b/i;
 
 const DETAILS_FOLLOWUP_REGEX =
-  /^(?:(?:no|yes|yeah|yep|ok(?:ay)?|well|so|please)[,!.\s]+)*(?:read\s+me\s+the\s+details|give\s+me\s+the\s+details|show\s+(?:me\s+)?the\s+details|(?:that'?s\s+what\s+i\s+want[.!\s]+)?(?:so\s+)?tell\s+me\s+what\s+(?:it\s+)?was\s+about|what\s+was\s+(?:it|that)\s+about)\W*$/i;
+  /^(?:(?:no|yes|yeah|yep|ok(?:ay)?|well|so|please)[,!.\s]+)*(?:read\s+me\s+the\s+details|give\s+me\s+the\s+details|show\s+(?:me\s+)?the\s+details|(?:that'?s\s+what\s+i\s+want[.!\s]+)?(?:so\s+)?tell\s+me\s+what\s+(?:it|that)(?:'s|\s+is|\s+was)?\s+about|what(?:'s|\s+is|\s+was)\s+(?:it|that|this|the\s+running\s+task)\s+about|about\s+what)\W*$/i;
 
 export function isTaskOutcomeQuery(text: string): boolean {
   const trimmed = (text || '').trim();
@@ -43,12 +43,72 @@ export function isTaskOutcomeQuery(text: string): boolean {
   return EXPLICIT_TASK_DETAIL_REGEX.test(trimmed) || LAST_TASK_OUTCOME_REGEX.test(trimmed) || DETAILS_FOLLOWUP_REGEX.test(trimmed);
 }
 
+const BACKLOG_BRIEFING_REGEX =
+  /\b(?:(?:full|complete|factual|detailed)\s+(?:backlog|proposal|task)\s*(?:briefing|summary|list|overview|report)?|(?:read|list|show|give\s+me|summari[sz]e)\s+(?:all\s+|the\s+|me\s+(?:all\s+|the\s+)?)?(?:backlog(?:\s+(?:items?|tasks?|proposals?))?|proposals?\s+(?:in\s+the\s+)?backlog)|what(?:'s|\s+is|\s+are)\s+(?:all\s+)?in\s+(?:the\s+)?backlog)\b/i;
+
+/** Whether the user is explicitly asking for a grounded backlog/proposals briefing (never truncated with ellipsis). */
+export function isBacklogBriefingQuery(text: string): boolean {
+  const trimmed = (text || '').trim();
+  if (!trimmed || trimmed.startsWith('/')) return false;
+  return BACKLOG_BRIEFING_REGEX.test(trimmed);
+}
+
+/** Returns a factual, untruncated briefing of backlog (and queued To Do) tasks directly from `board.db`. */
+export function readBacklogBrief(options: {
+  text: string;
+  board?: Pick<BoardService, 'get' | 'snapshot'>;
+}): { text: string; markdown: string } {
+  const { text, board } = options;
+  if (!board) {
+    return { text: 'The task board is not enabled on this server.', markdown: 'The task board is not enabled on this server.' };
+  }
+  const tasks = board.snapshot().tasks;
+  const backlog = tasks.filter((t) => t.status === 'backlog');
+  const todo = tasks.filter((t) => t.status === 'todo');
+  const running = tasks.filter((t) => t.status === 'running');
+  const fullRequested = /\b(?:full|all|complete|factual|detailed|every|untruncated|read\s+all)\b/i.test(text);
+
+  if (backlog.length === 0 && todo.length === 0) {
+    const msg = `The backlog and To Do queue are empty (Active runs: ${running.length}).`;
+    return { text: msg, markdown: msg };
+  }
+
+  const formatEntry = (t: BoardTask, idx: number): string => {
+    const desc = (t.description || '').replace(/\s+/g, ' ').trim();
+    const hasDistinctDesc = desc.length > 0 && desc !== t.title.trim();
+    const descPart = hasDistinctDesc
+      ? ` — ${fullRequested ? desc : desc.length > 220 ? `${desc.slice(0, 220)} (say "full backlog" for complete text)` : desc}`
+      : '';
+    return `${idx + 1}. \`${t.id}\` [${t.app}] **${t.title}**${descPart}`;
+  };
+
+  const mdLines: string[] = [
+    `**Board Backlog Briefing** (${backlog.length} backlog, ${todo.length} to do, ${running.length} running)`,
+  ];
+  if (todo.length > 0) {
+    mdLines.push('', `**To Do (${todo.length}):**`, ...todo.map(formatEntry));
+  }
+  if (backlog.length > 0) {
+    mdLines.push('', `**Backlog (${backlog.length}):**`, ...backlog.map(formatEntry));
+  }
+  const markdown = mdLines.join('\n');
+  return { text: markdown.replace(/\*\*/g, '').replace(/`/g, ''), markdown };
+}
+
 function formatSingleTaskBrief(task: BoardTask): { text: string; markdown: string } {
   if (task.status === 'running' || task.status === 'awaiting_approval') {
     const state = task.status === 'running' ? 'still running (no final output yet)' : 'waiting for your approval';
-    const text = `Task ${task.id} ("${task.title}", profile: ${task.app}) is ${state}.`;
-    const markdown = `⏳ **Task \`${task.id}\` is ${state}**\n- **Title:** ${task.title}\n- **Profile:** \`${task.app}\``;
-    return { text, markdown };
+    const desc = (task.description || '').replace(/\s+/g, ' ').trim();
+    const hasDistinctDesc = desc.length > 0 && desc !== task.title.trim();
+    const mdLines = [
+      `⏳ **Task \`${task.id}\` is ${state}**`,
+      `- **Title:** ${task.title}`,
+      `- **Profile:** \`${task.app}\``,
+      ...(task.targetDirectory ? [`- **Target:** \`${task.targetDirectory}\``] : []),
+      ...(hasDistinctDesc ? [`- **About:** ${desc.slice(0, 480)}`] : []),
+    ];
+    const markdown = mdLines.join('\n');
+    return { text: markdown.replace(/\*\*/g, '').replace(/`/g, ''), markdown };
   }
   const summary = (task.result?.summary || task.note || '').replace(/\s+/g, ' ').trim().slice(0, 420);
   const files = task.result?.mutatedFiles ?? [];
@@ -311,6 +371,13 @@ export async function tryHandleGroundedAnswer(options: {
   if (isTaskOutcomeQuery(trimmedText)) {
     onRouteChat();
     const res = readTaskOutcomeBrief({ text: trimmedText, board, threadKey });
+    await reply(res.text, res.markdown);
+    return true;
+  }
+
+  if (isBacklogBriefingQuery(trimmedText)) {
+    onRouteChat();
+    const res = readBacklogBrief({ text: trimmedText, board });
     await reply(res.text, res.markdown);
     return true;
   }

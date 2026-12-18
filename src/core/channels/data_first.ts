@@ -8,7 +8,7 @@
 import type { SectionKey } from './system_snapshot.js';
 import { PLEASANTRY_REGEX } from './patterns.js';
 import { isCodebaseUpdateQuery, isCommitCompareOrExplainQuery, isGraphifyQuery } from './repo_delta_reader.js';
-import { isAuthorshipQuery, isSessionExportRequest, isTaskOutcomeQuery, parseReplyFooterCommand } from './grounded_answers.js';
+import { isAuthorshipQuery, isBacklogBriefingQuery, isSessionExportRequest, isTaskOutcomeQuery, parseReplyFooterCommand } from './grounded_answers.js';
 
 /** Words that make a question open-ended: the answer needs judgement or generation, not a lookup. */
 const OPEN_ENDED_REGEX =
@@ -33,6 +33,7 @@ export function isStateLookup(text: string, topics: readonly SectionKey[]): bool
     isGraphifyQuery(input) ||
     isCommitCompareOrExplainQuery(input) ||
     isTaskOutcomeQuery(input) ||
+    isBacklogBriefingQuery(input) ||
     isAuthorshipQuery(input) ||
     isSessionExportRequest(input) ||
     parseReplyFooterCommand(input) ||
