@@ -1,6 +1,7 @@
 /** The server itself: which applications it hosts, health, the catalog, connecting a folder, idle-time work and the messaging channels. */
 import { listBriefs } from '../../runtime/idle_board.js';
 import { getSlmScheduler } from '../../models/slm_lanes.js';
+import { refreshSlmTelemetryHealth } from '../../channels/slm_dispatcher.js';
 import { ServiceError, describeLlm } from '../initiative_service.js';
 import { mnemoryClient } from '../../memory/mnemory/client.js';
 import { sharedGitHubAuthMonitor } from '../../daemon/github_auth_guard.js';
@@ -23,6 +24,9 @@ export const systemRoutes: ApiHandler = async (rq, deps) => {
   // Who holds each local model right now, what is waiting for it, and normalized dual-model telemetry
   if (route === 'GET /api/slm-lanes') {
     const scheduler = getSlmScheduler();
+    if (!process.env.VITEST) {
+      await refreshSlmTelemetryHealth();
+    }
     return sendJson(res, 200, { ...scheduler.snapshot(), ...scheduler.modelTelemetry() });
   }
 

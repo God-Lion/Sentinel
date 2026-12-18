@@ -81,6 +81,10 @@ export interface BoardGroomingOptions {
   /** The tasks waiting in the backlog, newest first or in any order. */
   backlog: () => BoardTask[];
   architect: LocalModelCall;
+  /** Optional fast secondary model for read-only backlog grooming (falls back to `architect` on error or unusable JSON). */
+  scout?: LocalModelCall;
+  /** Force routing grooming to `scout` (true) or `architect` (false); unset follows `GROOMING_SLM_PROVIDER` (default: auto -> scout when provided). */
+  preferSecondary?: boolean;
   store: IdleStateStore;
   /** Tasks written up per run. Default 2: a unit small enough to be thrown away. */
   batch?: number;
@@ -88,9 +92,19 @@ export interface BoardGroomingOptions {
   now?: () => number;
 }
 
+/** Whether read-only board grooming should offload to the secondary SLM (with fallback to primary). */
+export function groomingPrefersSecondary(env: NodeJS.ProcessEnv = process.env): boolean {
+  const v = (env.GROOMING_SLM_PROVIDER || 'auto').trim().toLowerCase();
+  if (v === 'primary' || v === 'lmstudio' || v === 'colibri') return false;
+  if (v === 'secondary' || v === 'ollama') return true;
+  const sec = (env.SECONDARY_SLM_MODEL || '').trim();
+  return Boolean(sec && !/^(off|false|0|none)$/i.test(sec));
+}
+
 export function createBoardGroomingJob(options: BoardGroomingOptions): IdleJob {
   const { store } = options;
   const clock = options.now ?? Date.now;
+  const useScout = Boolean(options.scout) && (options.preferSecondary ?? groomingPrefersSecondary());
   const attemptKey = (task: BoardTask) => `${task.id}:${basisOf(task)}`;
 
   /** Backlog tasks with no brief for what they say now, and not given up on. */
@@ -101,7 +115,7 @@ export function createBoardGroomingJob(options: BoardGroomingOptions): IdleJob {
 
   return {
     id: 'board-grooming',
-    engine: 'architect',
+    engine: useScout ? 'scout' : 'architect',
     cooldownMs: options.cooldownMs ?? 120_000,
     due: () => pending().length > 0,
     async run({ signal, log }) {
@@ -109,7 +123,25 @@ export function createBoardGroomingJob(options: BoardGroomingOptions): IdleJob {
       let unusable = 0;
       for (const task of pending().slice(0, options.batch ?? 2)) {
         if (signal.aborted) break;
-        const brief = briefFrom(task, parseJsonObject(await options.architect(GROOMING_SYSTEM, groomingPrompt(task), signal)), clock());
+        const prompt = groomingPrompt(task);
+        let brief: TaskBrief | undefined;
+        let usedEngine: 'secondary' | 'primary' = useScout ? 'secondary' : 'primary';
+
+        if (useScout && options.scout) {
+          try {
+            brief = briefFrom(task, parseJsonObject(await options.scout(GROOMING_SYSTEM, prompt, signal)), clock());
+          } catch (err) {
+            if (signal.aborted) break;
+            log(`${task.id}: secondary grooming failed (${(err as Error)?.message || err}); falling back to primary`);
+          }
+          if (!brief && !signal.aborted) {
+            usedEngine = 'primary';
+            brief = briefFrom(task, parseJsonObject(await options.architect(GROOMING_SYSTEM, prompt, signal)), clock());
+          }
+        } else {
+          brief = briefFrom(task, parseJsonObject(await options.architect(GROOMING_SYSTEM, prompt, signal)), clock());
+        }
+
         if (!brief) {
           // An answer that cannot be used is not retried for ever: twice, then the task is left until its text changes
           store.put(ATTEMPTS, attemptKey(task), (store.get<number>(ATTEMPTS, attemptKey(task)) ?? 0) + 1);
@@ -118,7 +150,7 @@ export function createBoardGroomingJob(options: BoardGroomingOptions): IdleJob {
         }
         store.put(BRIEFS, task.id, brief);
         written++;
-        log(`${task.id}: brief written, risk ${brief.risk}`);
+        log(`${task.id}: brief written via ${usedEngine}, risk ${brief.risk}`);
         await yieldForThermals(signal);
       }
       store.prune(BRIEFS, 500);

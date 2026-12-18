@@ -38,7 +38,7 @@ const STATE_STYLE: Record<SlmModelState, { color: string; border: string; bg: st
     color: '#a78bfa',
     border: 'rgba(139, 92, 246, 0.5)',
     bg: 'rgba(139, 92, 246, 0.14)',
-    label: 'Running',
+    label: 'Active',
   },
   degraded: {
     color: '#fbbf24',
@@ -47,6 +47,12 @@ const STATE_STYLE: Record<SlmModelState, { color: string; border: string; bg: st
     label: 'Degraded',
   },
 };
+
+function statusLabelFor(info: SlmModelTelemetry): string {
+  if (info.state === 'idle') return info.loadedInVram ? 'Ready · Warm' : 'Ready · Standby';
+  if (info.state === 'stopped') return info.reachable === false ? 'Unreachable' : 'Stopped';
+  return STATE_STYLE[info.state].label;
+}
 
 const StateDot: React.FC<{ state: SlmModelState }> = ({ state }) => {
   const style = STATE_STYLE[state];
@@ -97,82 +103,104 @@ const ModelCapsule: React.FC<{
 }> = ({ prefix, info, warRoom, onClick }) => {
   const style = STATE_STYLE[info.state];
   const laneTag = info.state === 'running' && info.activeLanes[0] ? LANE_SHORT[info.activeLanes[0]] : null;
+  const warmTag = info.state === 'idle' && info.loadedInVram ? 'warm' : null;
   const shortModel = info.model.length > 22 ? `${info.model.slice(0, 20)}…` : info.model;
+  const roleHint = prefix === 'P' ? 'Primary (pipeline / chat)' : 'Secondary (classify / tools / bg)';
+  const tooltipTitle = `${roleHint} — ${statusLabelFor(info)} · inflight ${info.inflight}/${info.slots}`;
 
   return (
-    <Box
-      component='button'
-      type='button'
-      data-testid={`slm-pill-${info.id}`}
-      data-slm-state={info.state}
-      onClick={onClick}
-      sx={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: 0.75,
-        px: 1.1,
-        py: 0.4,
-        borderRadius: '999px',
-        border: '1px solid',
-        borderColor: style.border,
-        backgroundColor: style.bg,
-        color: '#e2e8f0',
-        cursor: 'pointer',
-        fontFamily: 'inherit',
-        fontSize: '0.73rem',
-        lineHeight: 1.2,
-        transition: 'border-color 0.2s ease, background-color 0.2s ease',
-        '&:hover': { borderColor: style.color },
-      }}
-    >
-      <StateDot state={info.state} />
-      <Typography component='span' variant='caption' sx={{ fontWeight: 800, color: style.color, fontSize: '0.72rem' }}>
-        {prefix}
-      </Typography>
-      <Typography component='span' variant='caption' sx={{ color: 'rgba(148,163,184,0.65)', fontSize: '0.72rem' }}>
-        &middot;
-      </Typography>
-      <Typography component='span' variant='caption' sx={{ fontFamily: 'monospace', fontWeight: 600, fontSize: '0.72rem', color: '#f8fafc' }} noWrap>
-        {shortModel}
-      </Typography>
-      {laneTag && (
-        <Box
-          component='span'
-          sx={{
-            px: 0.6,
-            py: 0.1,
-            borderRadius: '6px',
-            backgroundColor: 'rgba(139, 92, 246, 0.25)',
-            color: '#ddd6fe',
-            fontSize: '0.64rem',
-            fontWeight: 700,
-          }}
-        >
-          {laneTag}
-        </Box>
-      )}
-      {info.state === 'degraded' && info.lastError && (
-        <Box
-          component='span'
-          sx={{
-            px: 0.6,
-            py: 0.1,
-            borderRadius: '6px',
-            backgroundColor: 'rgba(245, 158, 11, 0.22)',
-            color: '#fde68a',
-            fontSize: '0.64rem',
-            fontWeight: 700,
-          }}
-        >
-          {info.lastError}
-        </Box>
-      )}
-      {warRoom && info.queueDepth > 0 && (
-        <Typography component='span' variant='caption' sx={{ fontFamily: 'monospace', fontSize: '0.66rem', color: '#94a3b8' }}>
-          q:{info.queueDepth}
+    <Tooltip title={tooltipTitle}>
+      <Box
+        component='button'
+        type='button'
+        data-testid={`slm-pill-${info.id}`}
+        data-slm-state={info.state}
+        data-slm-vram={info.loadedInVram ? 'warm' : 'standby'}
+        onClick={onClick}
+        sx={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 0.75,
+          px: 1.1,
+          py: 0.4,
+          borderRadius: '999px',
+          border: '1px solid',
+          borderColor: style.border,
+          backgroundColor: style.bg,
+          color: '#e2e8f0',
+          cursor: 'pointer',
+          fontFamily: 'inherit',
+          fontSize: '0.73rem',
+          lineHeight: 1.2,
+          transition: 'border-color 0.2s ease, background-color 0.2s ease',
+          '&:hover': { borderColor: style.color },
+        }}
+      >
+        <StateDot state={info.state} />
+        <Typography component='span' variant='caption' sx={{ fontWeight: 800, color: style.color, fontSize: '0.72rem' }}>
+          {prefix}
         </Typography>
-      )}
-    </Box>
+        <Typography component='span' variant='caption' sx={{ color: 'rgba(148,163,184,0.65)', fontSize: '0.72rem' }}>
+          &middot;
+        </Typography>
+        <Typography component='span' variant='caption' sx={{ fontFamily: 'monospace', fontWeight: 600, fontSize: '0.72rem', color: '#f8fafc' }} noWrap>
+          {shortModel}
+        </Typography>
+        {laneTag && (
+          <Box
+            component='span'
+            sx={{
+              px: 0.6,
+              py: 0.1,
+              borderRadius: '6px',
+              backgroundColor: 'rgba(139, 92, 246, 0.25)',
+              color: '#ddd6fe',
+              fontSize: '0.64rem',
+              fontWeight: 700,
+            }}
+          >
+            {laneTag}
+          </Box>
+        )}
+        {warmTag && (
+          <Box
+            component='span'
+            sx={{
+              px: 0.55,
+              py: 0.08,
+              borderRadius: '6px',
+              backgroundColor: 'rgba(16, 185, 129, 0.16)',
+              color: '#a7f3d0',
+              fontSize: '0.62rem',
+              fontWeight: 700,
+            }}
+          >
+            {warmTag}
+          </Box>
+        )}
+        {info.state === 'degraded' && info.lastError && (
+          <Box
+            component='span'
+            sx={{
+              px: 0.6,
+              py: 0.1,
+              borderRadius: '6px',
+              backgroundColor: 'rgba(245, 158, 11, 0.22)',
+              color: '#fde68a',
+              fontSize: '0.64rem',
+              fontWeight: 700,
+            }}
+          >
+            {info.lastError}
+          </Box>
+        )}
+        {warRoom && info.queueDepth > 0 && (
+          <Typography component='span' variant='caption' sx={{ fontFamily: 'monospace', fontSize: '0.66rem', color: '#94a3b8' }}>
+            q:{info.queueDepth}
+          </Typography>
+        )}
+      </Box>
+    </Tooltip>
   );
 };
 
@@ -258,7 +286,7 @@ export const ModelDispatcherStrip: React.FC<ModelDispatcherStripProps> = ({ dens
   const openPopover = (e: React.MouseEvent<HTMLElement>) => setAnchorEl(e.currentTarget);
   const closePopover = () => setAnchorEl(null);
 
-  const renderDetailRow = (label: string, m: SlmModelTelemetry) => (
+  const renderDetailRow = (label: string, role: string, m: SlmModelTelemetry) => (
     <Box key={m.id} sx={{ py: 0.75 }}>
       <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
@@ -267,10 +295,14 @@ export const ModelDispatcherStrip: React.FC<ModelDispatcherStripProps> = ({ dens
             {label}: {m.model}
           </Typography>
         </Box>
-        <Chip label={STATE_STYLE[m.state].label} size='small' sx={{ height: 18, fontSize: '0.66rem' }} />
+        <Chip label={statusLabelFor(m)} size='small' sx={{ height: 18, fontSize: '0.66rem' }} />
       </Box>
+      <Typography variant='caption' color='text.secondary' sx={{ display: 'block', fontSize: '0.67rem', mt: 0.15 }}>
+        {role}
+      </Typography>
       <Typography variant='caption' color='text.secondary' sx={{ display: 'block', fontFamily: 'monospace', fontSize: '0.68rem', mt: 0.25 }}>
         {m.baseUrl || 'local'} &middot; inflight {m.inflight}/{m.slots} &middot; queued {m.queueDepth}
+        {m.loadedInVram !== undefined ? (m.loadedInVram ? ' · VRAM warm' : ' · cold') : ''}
         {m.lastLatencyMs !== undefined ? ` · last ${fmtMs(m.lastLatencyMs)}` : ''}
       </Typography>
       {m.lastError && (
@@ -343,9 +375,9 @@ export const ModelDispatcherStrip: React.FC<ModelDispatcherStripProps> = ({ dens
           Live link: {wsState === 'connected' ? 'WebSocket (/api/presence/ws)' : wsState === 'reconnecting' ? 'Reconnecting…' : 'HTTP snapshot'}
         </Typography>
         <Divider />
-        {renderDetailRow('Primary (P)', models.primary)}
+        {renderDetailRow('Primary (P)', 'Heavy pipeline · agent turns & deep chat', models.primary)}
         <Divider />
-        {renderDetailRow('Secondary (S)', models.secondary)}
+        {renderDetailRow('Secondary (S)', 'Fast helper · classify, tools, voice & grooming', models.secondary)}
         {recentDispatches.length > 0 && (
           <>
             <Divider sx={{ my: 0.75 }} />

@@ -62,6 +62,30 @@ describe('SlmScheduler normalized dual-model telemetry & throttled WS events', (
 
     unsub();
   });
+
+  it('separates unreachable (stopped) from reachable/VRAM-warm (idle) via setEngineHealth', () => {
+    let now = 20_000;
+    const scheduler = new SlmScheduler({ enabled: true, slots: { primary: 1, secondary: 2 }, now: () => now });
+    const env = {
+      PRIMARY_SLM_MODEL: 'gemma4:12b',
+      SECONDARY_SLM_MODEL: 'qwen3:8b',
+    } as NodeJS.ProcessEnv;
+
+    scheduler.setEngineHealth('secondary', { reachable: false, loadedInVram: false, checkedAt: now });
+    expect(scheduler.modelTelemetry(env).models.secondary).toMatchObject({
+      state: 'stopped',
+      reachable: false,
+      loadedInVram: false,
+    });
+
+    now += 1000;
+    scheduler.setEngineHealth('secondary', { reachable: true, loadedInVram: true, checkedAt: now });
+    expect(scheduler.modelTelemetry(env).models.secondary).toMatchObject({
+      state: 'idle',
+      reachable: true,
+      loadedInVram: true,
+    });
+  });
 });
 
 describe('useSlmTelemetry pure monotonic guards & stop grace', () => {
@@ -128,6 +152,8 @@ describe('ModelDispatcherStrip UI & eye-comfort contracts', () => {
     expect(strip).toContain('slmBreathe 2.4s ease-in-out infinite');
     expect(strip).toContain('@media (prefers-reduced-motion: reduce)');
     expect(strip).toContain("data-testid='slm-ws-reconnecting'");
+    expect(strip).toContain("data-slm-vram=");
+    expect(strip).toContain('Ready · Warm');
     expect(strip).toContain('<Popover');
 
     expect(board).toContain('<ModelDispatcherStrip');

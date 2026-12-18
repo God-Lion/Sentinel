@@ -35,6 +35,10 @@ export interface SlmModelTelemetry {
   slots: number;
   queueDepth: number;
   activeLanes: SlmLane[];
+  /** True when the last health probe reached the engine endpoint; false when unreachable; undefined if not yet probed. */
+  reachable?: boolean;
+  /** True when the model is currently resident in VRAM (e.g. reported by Ollama `/api/ps`). */
+  loadedInVram?: boolean;
   lastLatencyMs?: number;
   lastError?: string;
   seq: number;
@@ -58,6 +62,8 @@ export type SlmTelemetryEvent =
       inflight: number;
       queueDepth: number;
       activeLanes: SlmLane[];
+      reachable?: boolean;
+      loadedInVram?: boolean;
       latencyMs?: number;
       errorCode?: string;
       updatedAt: number;
@@ -246,6 +252,7 @@ export class SlmScheduler {
   private readonly lastEmitAt = new Map<string, number>();
   private readonly lastErrorByEngine: Partial<Record<SlmEngine, { code: string; at: number }>> = {};
   private readonly lastLatencyByEngine: Partial<Record<SlmEngine, number>> = {};
+  private readonly healthByEngine: Partial<Record<SlmEngine, { reachable: boolean; loadedInVram?: boolean; checkedAt: number }>> = {};
   private readonly recentDispatches: SlmDispatchRecord[] = [];
   private readonly throttleMs = 300;
 
@@ -356,6 +363,19 @@ export class SlmScheduler {
     this.emitModelState(engine, true);
   }
 
+  /** Updates probed reachability and VRAM residency for an engine, emitting a state frame when visibility changes. */
+  setEngineHealth(engine: SlmEngine, health: { reachable: boolean; loadedInVram?: boolean; checkedAt?: number }): void {
+    const prev = this.healthByEngine[engine];
+    const next = {
+      reachable: health.reachable,
+      ...(health.loadedInVram !== undefined ? { loadedInVram: health.loadedInVram } : {}),
+      checkedAt: health.checkedAt ?? this.clock(),
+    };
+    this.healthByEngine[engine] = next;
+    const changed = !prev || prev.reachable !== next.reachable || prev.loadedInVram !== next.loadedInVram;
+    if (changed) this.emitModelState(engine, true);
+  }
+
   /** Normalized dual-model snapshot for `/api/slm-lanes` hydration. */
   modelTelemetry(env: NodeJS.ProcessEnv = process.env): {
     models: Record<SlmEngine, SlmModelTelemetry>;
@@ -376,15 +396,19 @@ export class SlmScheduler {
       const holders = this.holdersOf(engine);
       const queueDepth = this.queue.filter((w) => w.engine === engine).length;
       const err = this.lastErrorByEngine[engine];
+      const health = this.healthByEngine[engine];
       // Treat an error as active degradation for 60s unless cleared by a healthy completion
       const degraded = Boolean(err && now - err.at < 60_000);
+      const unreachable = health !== undefined && !health.reachable;
       const state: SlmModelState = disabled
         ? 'stopped'
         : holders.length > 0
           ? 'running'
-          : degraded
-            ? 'degraded'
-            : 'idle';
+          : unreachable
+            ? 'stopped'
+            : degraded
+              ? 'degraded'
+              : 'idle';
       return {
         id: engine,
         model: disabled ? 'unconfigured' : model,
@@ -394,6 +418,8 @@ export class SlmScheduler {
         slots: this.slots[engine],
         queueDepth,
         activeLanes: [...new Set(holders.map((h) => h.lane))],
+        ...(health !== undefined ? { reachable: health.reachable } : {}),
+        ...(health?.loadedInVram !== undefined ? { loadedInVram: health.loadedInVram } : {}),
         ...(this.lastLatencyByEngine[engine] !== undefined ? { lastLatencyMs: this.lastLatencyByEngine[engine] } : {}),
         ...(degraded && err ? { lastError: err.code } : {}),
         seq: this.telemetrySeq,
@@ -440,6 +466,8 @@ export class SlmScheduler {
       inflight: snap.inflight,
       queueDepth: snap.queueDepth,
       activeLanes: snap.activeLanes,
+      ...(snap.reachable !== undefined ? { reachable: snap.reachable } : {}),
+      ...(snap.loadedInVram !== undefined ? { loadedInVram: snap.loadedInVram } : {}),
       ...(snap.lastLatencyMs !== undefined ? { latencyMs: snap.lastLatencyMs } : {}),
       ...(snap.lastError ? { errorCode: snap.lastError } : {}),
       updatedAt: now,

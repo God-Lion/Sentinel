@@ -38,6 +38,8 @@ export interface IncomingModelStateEvent {
   inflight: number;
   queueDepth?: number;
   activeLanes?: SlmLane[];
+  reachable?: boolean;
+  loadedInVram?: boolean;
   latencyMs?: number;
   errorCode?: string;
   seq?: number;
@@ -76,6 +78,8 @@ export function applySlmModelEvent(
     inflight: incoming.inflight,
     queueDepth: incoming.queueDepth ?? current.queueDepth,
     activeLanes: incoming.activeLanes ?? current.activeLanes,
+    ...(incoming.reachable !== undefined ? { reachable: incoming.reachable } : {}),
+    ...(incoming.loadedInVram !== undefined ? { loadedInVram: incoming.loadedInVram } : {}),
     ...(incoming.latencyMs !== undefined ? { lastLatencyMs: incoming.latencyMs } : {}),
     lastError: incoming.errorCode,
     seq: incoming.seq ?? current.seq + 1,
@@ -187,6 +191,8 @@ export function useSlmTelemetry(): SlmTelemetrySnapshot {
                 inflight: Number(ev.inflight ?? 0),
                 queueDepth: ev.queueDepth !== undefined ? Number(ev.queueDepth) : undefined,
                 activeLanes: Array.isArray(ev.activeLanes) ? ev.activeLanes : undefined,
+                reachable: typeof ev.reachable === 'boolean' ? ev.reachable : undefined,
+                loadedInVram: typeof ev.loadedInVram === 'boolean' ? ev.loadedInVram : undefined,
                 latencyMs: ev.latencyMs !== undefined ? Number(ev.latencyMs) : undefined,
                 errorCode: typeof ev.errorCode === 'string' ? ev.errorCode : undefined,
                 seq: typeof ev.seq === 'number' ? ev.seq : undefined,

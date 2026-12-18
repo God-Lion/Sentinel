@@ -486,7 +486,7 @@ export function createServer(target: InitiativeService | HostedApps | AppDirecto
     idleWork.register(createMemoryCompactionJob({ memory: mnemoryClient }));
     // Briefs and evidence-backed friction proposals for the backlog; strictly read-only, never auto-executed
     if (board) {
-      idleWork.register(createBoardGroomingJob({ backlog: () => board.tasksWithStatus('backlog'), architect, store: idleStore }));
+      idleWork.register(createBoardGroomingJob({ backlog: () => board.tasksWithStatus('backlog'), scout, architect, store: idleStore }));
       idleWork.register(
         createFrictionSynthesisJob({
           lessons: () => getLessonStore(),

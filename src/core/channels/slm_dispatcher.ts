@@ -555,6 +555,18 @@ function noteColdStart(lease: SlmLease, engine: string, startedAt: number): void
   console.log(`[SlmLanes] decision on the ${engine} model took ${Date.now() - startedAt} ms after a background call was cut off for it (waited ${lease.waitedMs} ms for the slot)`);
 }
 
+/** Short error tag for SLM telemetry badges (`timeout`, `ctx-400`, `http-500`, `saturated`, `error`). */
+export function classifySlmErrorCode(err: unknown): string {
+  const name = (err as Error)?.name ?? '';
+  const msg = String((err as Error)?.message ?? err ?? '');
+  if (name === 'TimeoutError' || /timed? ?out|no first word/i.test(msg)) return 'timeout';
+  if (/\b400\b/.test(msg)) return 'ctx-400';
+  const http = /HTTP\s+(\d{3})/i.exec(msg);
+  if (http) return `http-${http[1]}`;
+  if (/saturated/i.test(msg)) return 'saturated';
+  return 'error';
+}
+
 /** The small model's answer, or undefined when it gave none (a caller that stopped the request still gets the error). */
 async function trySecondary(prompt: Prompt, options: DispatchOptions, reason: NonNullable<DispatchResult['reason']>, what: string, failure?: { value: unknown }): Promise<DispatchResult | undefined> {
   try {
@@ -562,6 +574,7 @@ async function trySecondary(prompt: Prompt, options: DispatchOptions, reason: No
   } catch (err) {
     if (options.signal?.aborted) throw err;
     if (failure) failure.value = err;
+    getSlmScheduler().recordEngineOutcome('secondary', { errorCode: classifySlmErrorCode(err) });
     console.warn(`[SLM Dispatcher] ${what}:`, err);
     return undefined;
   }
@@ -599,7 +612,10 @@ async function admitToPrimary(prompt: Prompt, options: DispatchOptions, skipSeco
   let admission = await scheduler.acquire('primary', lane, acquireOptions);
   if (!admission.ok && admission.reason === 'spill' && !skipSecondary) {
     const answer = await trySecondary(prompt, options, 'primary_busy', 'Secondary SLM failed during parallel busy bypass');
-    if (answer) return { answer };
+    if (answer) {
+      scheduler.recordEngineOutcome('secondary', { fallbackFrom: 'primary', lane });
+      return { answer };
+    }
     // Nowhere else to go: wait for the primary like everyone else
     admission = await scheduler.acquire('primary', lane, { ...acquireOptions, queue: true });
   } else if (!admission.ok && admission.reason === 'spill') {
@@ -667,13 +683,125 @@ export async function dispatchPrompt(prompt: Prompt, options: DispatchOptions = 
     lease.release();
   }
   if (content !== undefined) {
+    if (secondaryFailed) {
+      getSlmScheduler().recordEngineOutcome('primary', { fallbackFrom: 'secondary', lane: laneOf(options), latencyMs: Date.now() - startedAt });
+    }
     return { content, model: process.env.PRIMARY_SLM_MODEL || PRIMARY_SLM_MODEL, provider: 'lmstudio', routedToSecondary: false, reason: 'direct' };
   }
 
   // Interrupted on purpose (by the caller, or cut off for a higher lane): not a failure of the primary model, and nothing to fall back for
-  if (options.signal?.aborted || lease.signal.aborted || secondaryFailed || !(await isSecondaryModelAvailable())) throw primaryError;
+  if (options.signal?.aborted || lease.signal.aborted) throw primaryError;
+  getSlmScheduler().recordEngineOutcome('primary', { errorCode: classifySlmErrorCode(primaryError) });
+  if (secondaryFailed || !(await isSecondaryModelAvailable())) throw primaryError;
   console.warn(`[SLM Dispatcher] Primary SLM failed (${(primaryError as Error)?.message || primaryError}). Falling back to Secondary SLM (Ollama)...`);
-  return viaSecondary(prompt, options, 'primary_fallback');
+  const fallbackStarted = Date.now();
+  const fallbackRes = await viaSecondary(prompt, options, 'primary_fallback');
+  getSlmScheduler().recordEngineOutcome('secondary', { fallbackFrom: 'primary', lane: laneOf(options), latencyMs: Date.now() - fallbackStarted });
+  return fallbackRes;
+}
+
+let healthProbeLastAt = 0;
+let healthProbeInFlight: Promise<void> | undefined;
+const HEALTH_PROBE_TTL_MS = 10_000;
+
+const modelMatches = (configured: string, candidate: string): boolean => {
+  const a = configured.trim().toLowerCase();
+  const b = candidate.trim().toLowerCase();
+  if (!a || !b) return false;
+  return a === b || a === `${b}:latest` || `${a}:latest` === b;
+};
+
+async function fetchOllamaLoadedModels(baseUrl: string, timeoutMs: number): Promise<Set<string> | undefined> {
+  try {
+    const root = baseUrl.replace(/\/+$/, '').replace(/\/v1$/i, '');
+    const res = await fetch(`${root}/api/ps`, { method: 'GET', signal: AbortSignal.timeout(timeoutMs) });
+    if (!res.ok) return undefined;
+    const data = (await res.json()) as { models?: Array<{ name?: string; model?: string; size_vram?: number }> };
+    if (!Array.isArray(data.models)) return undefined;
+    const loaded = new Set<string>();
+    for (const m of data.models) {
+      const id = String(m.name || m.model || '').trim().toLowerCase();
+      if (id && (m.size_vram === undefined || m.size_vram > 0)) loaded.add(id);
+    }
+    return loaded;
+  } catch {
+    return undefined;
+  }
+}
+
+async function probeEndpointReachable(baseUrl: string, timeoutMs: number): Promise<boolean> {
+  const clean = baseUrl.replace(/\/+$/, '');
+  try {
+    const res = await fetch(`${clean}/models`, { method: 'GET', signal: AbortSignal.timeout(timeoutMs) });
+    if (res.ok) return true;
+  } catch {
+    // Try Ollama /api/tags fallback below
+  }
+  try {
+    const root = clean.replace(/\/v1$/i, '');
+    const fallbackRes = await fetch(`${root}/api/tags`, { method: 'GET', signal: AbortSignal.timeout(timeoutMs) });
+    return fallbackRes.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Probes Primary & Secondary endpoints (cached for 10 s) to separate Stopped (unreachable),
+ * Ready/Warm (reachable / resident in VRAM), and Active (inflight > 0) in `/api/slm-lanes`.
+ */
+export async function refreshSlmTelemetryHealth(
+  env: NodeJS.ProcessEnv = process.env,
+  opts: { force?: boolean; timeoutMs?: number } = {}
+): Promise<void> {
+  const now = Date.now();
+  if (!opts.force && now - healthProbeLastAt < HEALTH_PROBE_TTL_MS) return;
+  if (healthProbeInFlight) return healthProbeInFlight;
+
+  const timeoutMs = opts.timeoutMs ?? 600;
+  const primaryModel = (env.PRIMARY_SLM_MODEL || env.LOCAL_LLM_MODEL || PRIMARY_SLM_MODEL || '').trim();
+  const secondaryModel = (env.SECONDARY_SLM_MODEL || SECONDARY_SLM_MODEL || '').trim();
+  const primaryBase = (env.PRIMARY_SLM_BASE_URL || env.LOCAL_LLM_BASE_URL || PRIMARY_SLM_BASE_URL).replace(/\/+$/, '');
+  const secondaryBase = (env.SECONDARY_SLM_BASE_URL || SECONDARY_SLM_BASE_URL).replace(/\/+$/, '');
+  const isDisabled = (m: string) => !m || /^(off|false|0|none)$/i.test(m);
+
+  healthProbeInFlight = (async () => {
+    try {
+      const uniqueRoots = new Map<string, Promise<{ reachable: boolean; loaded?: Set<string> }>>();
+      const checkRoot = (base: string) => {
+        const key = base.replace(/\/+$/, '').toLowerCase();
+        let p = uniqueRoots.get(key);
+        if (!p) {
+          p = Promise.all([probeEndpointReachable(base, timeoutMs), fetchOllamaLoadedModels(base, timeoutMs)]).then(
+            ([reachable, loaded]) => ({ reachable, loaded })
+          );
+          uniqueRoots.set(key, p);
+        }
+        return p;
+      };
+
+      const scheduler = getSlmScheduler();
+      const [pRes, sRes] = await Promise.all([
+        isDisabled(primaryModel) ? Promise.resolve(undefined) : checkRoot(primaryBase),
+        isDisabled(secondaryModel) ? Promise.resolve(undefined) : checkRoot(secondaryBase),
+      ]);
+
+      const checkedAt = Date.now();
+      if (pRes) {
+        const loadedInVram = pRes.loaded !== undefined ? [...pRes.loaded].some((id) => modelMatches(primaryModel, id)) : undefined;
+        scheduler.setEngineHealth('primary', { reachable: pRes.reachable, ...(loadedInVram !== undefined ? { loadedInVram } : {}), checkedAt });
+      }
+      if (sRes) {
+        const loadedInVram = sRes.loaded !== undefined ? [...sRes.loaded].some((id) => modelMatches(secondaryModel, id)) : undefined;
+        scheduler.setEngineHealth('secondary', { reachable: sRes.reachable, ...(loadedInVram !== undefined ? { loadedInVram } : {}), checkedAt });
+      }
+      healthProbeLastAt = checkedAt;
+    } finally {
+      healthProbeInFlight = undefined;
+    }
+  })();
+
+  return healthProbeInFlight;
 }
 
 /**
@@ -768,6 +896,9 @@ export async function synthesizeTaskFromHistory(
   ].join('\n');
 
   const slmModel = process.env.PRIMARY_SLM_MODEL || process.env.WORKER_SLM_MODEL;
+  const secModel = process.env.SECONDARY_SLM_MODEL || SECONDARY_SLM_MODEL;
+  const synthProvider = (process.env.SYNTHESIZE_SLM_PROVIDER || 'auto').trim().toLowerCase();
+  const preferSecondary = synthProvider !== 'primary' && Boolean(secModel && !/^(off|false|0|none)$/i.test(secModel));
   const isMocked = (globalThis.fetch as any)?._isMockFunction === true || (globalThis.fetch as any)?.mock !== undefined;
   const shouldCallModel = (!process.env.VITEST || isMocked) && slmModel && !/^(off|false|0|none)$/i.test(slmModel);
 
@@ -776,6 +907,8 @@ export async function synthesizeTaskFromHistory(
       const result = await dispatchPrompt(
         `Conversation History:\n${historyText}\n\nTask Extraction Directive:\nExtract the software engineering task as JSON.`,
         {
+          lane: 'decision',
+          preferSecondary,
           systemPrompt,
           directResponse: true,
           temperature: 0.2,
@@ -858,6 +991,8 @@ export function resetSlmDispatcherForTesting(): void {
   activePrimaryCalls.clear();
   inFlightCallSeq = 0;
   secondaryModelsCache = undefined;
+  healthProbeLastAt = 0;
+  healthProbeInFlight = undefined;
   resetSlmScheduler();
 }
 

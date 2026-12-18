@@ -28,7 +28,7 @@ import { looksUnfinished } from '../voice/speech.js';
 import { classifyReflex } from './reflex.js';
 import { calculateEntropyScore } from '../config/bascule.js';
 import { IDENTITY_QUERY_REGEX, WAKE_WORD_REGEX } from './identity.js';
-import { voiceUsesPrimary } from './slm_dispatcher.js';
+import { classifySlmErrorCode, voiceUsesPrimary } from './slm_dispatcher.js';
 
 export { PLEASANTRY_REGEX, WAKE_WORD_REGEX };
 
@@ -341,8 +341,14 @@ export class LocalSlmClassifier implements IntentClassifier {
           return parsed;
         }
       }
+      if (!secRes.ok) {
+        getSlmScheduler().recordEngineOutcome('secondary', { errorCode: `http-${secRes.status}` });
+      }
       this.noteSecondaryFailure();
-    } catch {
+    } catch (err) {
+      if (!signal?.aborted) {
+        getSlmScheduler().recordEngineOutcome('secondary', { errorCode: classifySlmErrorCode(err) });
+      }
       this.noteSecondaryFailure();
     } finally {
       lease.release();
@@ -441,6 +447,7 @@ export class LocalSlmClassifier implements IntentClassifier {
       const secResult = await this.classifyWithSecondary(input, signal).catch(() => undefined);
       if (secResult) return secResult;
       if (noPrimaryFallback) return undefined;
+      getSlmScheduler().recordEngineOutcome('primary', { fallbackFrom: 'secondary', lane: 'decision' });
     }
 
     let fallbackLease: SlmLease | undefined;
@@ -458,12 +465,16 @@ export class LocalSlmClassifier implements IntentClassifier {
         res = await this.request(input, false, signal);
       }
       if (!res.ok) {
+        getSlmScheduler().recordEngineOutcome('primary', { errorCode: `http-${res.status}` });
         this.log('warn', `local model returned HTTP ${res.status}; falling back to regex routing`);
         fallbackLease?.release();
         fallbackLease = undefined;
         if (!process.env.VITEST && this.fetchImpl === fetch && !signal?.aborted) {
           const secResult = await this.classifyWithSecondary(input, signal).catch(() => undefined);
-          if (secResult) return secResult;
+          if (secResult) {
+            getSlmScheduler().recordEngineOutcome('secondary', { fallbackFrom: 'primary', lane: 'decision' });
+            return secResult;
+          }
         }
         return undefined;
       }
