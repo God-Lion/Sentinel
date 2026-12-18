@@ -1,7 +1,6 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Box, Chip, Fade, IconButton, Modal, Tooltip, Typography } from '@mui/material';
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded';
-import StopCircleRoundedIcon from '@mui/icons-material/StopCircleRounded';
 import AIOrbFace from './smoothui/components/ai-orb-face.js';
 import type { AIState } from './smoothui/components/ai-core.js';
 
@@ -34,6 +33,16 @@ interface Props {
 export const VoiceFaceOverlay: React.FC<Props> = ({ open, faceState, amplitude, label, route, caption, captionKind, mode, canInterrupt, error, onClose, onInterrupt, onPttDown, onPttUp }) => {
   // Local only: a pressed look while the face is held for push-to-talk. The actual mic gating lives in VoiceClient.
   const [pressed, setPressed] = useState(false);
+  const lastInterruptAt = useRef(0);
+
+  const triggerInterrupt = (e?: React.SyntheticEvent) => {
+    e?.stopPropagation();
+    if (mode !== 'vad' || !canInterrupt) return;
+    const now = Date.now();
+    if (now - lastInterruptAt.current < 300) return;
+    lastInterruptAt.current = now;
+    onInterrupt();
+  };
 
   const press = () => {
     if (mode !== 'ptt') return;
@@ -62,7 +71,18 @@ export const VoiceFaceOverlay: React.FC<Props> = ({ open, faceState, amplitude, 
           </Tooltip>
 
           <Box
-            onClick={mode === 'vad' && canInterrupt ? onInterrupt : undefined}
+            role='button'
+            tabIndex={0}
+            aria-label={mode === 'ptt' ? `${label}. Hold to talk` : canInterrupt ? `${label}. Tap orb to stop` : label}
+            aria-pressed={mode === 'ptt' ? pressed : canInterrupt}
+            data-testid='voice-orb-action'
+            onClick={mode === 'vad' && canInterrupt ? triggerInterrupt : (e) => e.stopPropagation()}
+            onKeyDown={(e) => {
+              if ((e.key === 'Enter' || e.key === ' ') && mode === 'vad' && canInterrupt) {
+                e.preventDefault();
+                triggerInterrupt(e);
+              }
+            }}
             onMouseDown={press}
             onMouseUp={release}
             onMouseLeave={release}
@@ -73,6 +93,9 @@ export const VoiceFaceOverlay: React.FC<Props> = ({ open, faceState, amplitude, 
               transform: pressed ? 'scale(0.96)' : 'scale(1)',
               transition: 'transform 120ms ease-out',
               userSelect: 'none',
+              borderRadius: '50%',
+              outline: 'none',
+              '&:focus-visible': { boxShadow: '0 0 0 3px rgba(183, 166, 255, 0.55)' },
             }}
           >
             <AIOrbFace amplitude={amplitude} aria-label={label} size={240} state={faceState} />
@@ -116,11 +139,9 @@ export const VoiceFaceOverlay: React.FC<Props> = ({ open, faceState, amplitude, 
               Hold the face (or Space) to talk
             </Typography>
           ) : canInterrupt ? (
-            <Tooltip title='Stop Seraph'>
-              <IconButton aria-label='Stop Seraph' onClick={onInterrupt} sx={{ color: 'rgba(255,255,255,0.75)' }}>
-                <StopCircleRoundedIcon />
-              </IconButton>
-            </Tooltip>
+            <Typography variant='caption' sx={{ color: 'rgba(255,255,255,0.42)' }}>
+              Tap orb to stop
+            </Typography>
           ) : null}
         </Box>
       </Fade>
