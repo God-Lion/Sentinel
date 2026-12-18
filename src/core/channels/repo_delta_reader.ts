@@ -13,6 +13,7 @@ import { getLessonStore } from '../memory/lessons.js';
 import { mnemoryClient } from '../memory/mnemory/client.js';
 import { getLatestCodebaseDelta } from '../presence/codebase_watch.js';
 import { getWorkspaceRoot } from '../runtime/tools.js';
+import { tryHandleGroundedAnswer } from './grounded_answers.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -178,12 +179,16 @@ export async function handleGroundedReadQuery(options: {
   trimmedText: string;
   isVoice: boolean;
   lastAssistant?: string;
-  board?: Pick<BoardService, 'snapshot'>;
+  threadKey?: string;
+  board?: Pick<BoardService, 'get' | 'snapshot'>;
   onRouteChat: () => void;
   reply: (text: string, markdown?: string) => Promise<void>;
 }): Promise<boolean> {
-  const { trimmedText, isVoice, lastAssistant, board, onRouteChat, reply } = options;
+  const { trimmedText, isVoice, lastAssistant, threadKey, board, onRouteChat, reply } = options;
   if (!trimmedText || trimmedText.startsWith('/')) return false;
+  if (await tryHandleGroundedAnswer({ trimmedText, board, threadKey, onRouteChat, reply })) {
+    return true;
+  }
   if (isCodebaseUpdateQuery(trimmedText) || isCodebaseContinuation(trimmedText, lastAssistant)) {
     onRouteChat();
     const brief = await readCodebaseUpdateBrief({ spoken: isVoice });

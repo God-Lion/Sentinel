@@ -37,6 +37,7 @@ import { formatAlertOutbound, revisionReply } from './approval_dispatch.js';
 import { clearDraftForMessage, intakeKeyOf, PersistentIntakeDraftStore, type IntakeDraftStore } from './intake_store.js';
 import { handleExecutionRequest, parseExecutionRequest, rememberThreadTask } from './execution_commands.js';
 import { handleGroundedReadQuery } from './repo_delta_reader.js';
+import { applyReplyFooter } from './grounded_answers.js';
 import { hasRecentArtifactOrRunContext, mergePersistedHistory } from './intake_context.js';
 import { ANAPHORIC_EDIT_FOLLOWUP_REGEX } from './patterns.js';
 import { isTranscriptNoise } from '../voice/speech.js';
@@ -271,12 +272,14 @@ export class ChannelGateway {
     return async (target, text, markdown) => {
       if (signal?.aborted) return;
       status.done();
-      this.recordTurn(target.threadId, 'assistant', text);
+      const outText = applyReplyFooter(text);
+      const outMd = markdown ? applyReplyFooter(markdown) : undefined;
+      this.recordTurn(target.threadId, 'assistant', outText);
       if (msg.userId && msg.userId !== target.threadId) {
-        this.recordTurn(msg.userId, 'assistant', text);
+        this.recordTurn(msg.userId, 'assistant', outText);
       }
       try {
-        await this.send(target.channel, target.threadId, { text, markdown, replyTo: target.replyTo });
+        await this.send(target.channel, target.threadId, { text: outText, markdown: outMd, replyTo: target.replyTo });
       } catch (err: any) {
         this.log('warn', `Could not send reply to ${target.channel}/${target.threadId}: ${err?.message ?? err}`);
       }
@@ -363,18 +366,12 @@ export class ChannelGateway {
     }
 
     const lastAssistant = [...this.historyOf(msg)].reverse().find((t) => t.role === 'assistant')?.content;
-    if (
-      await handleGroundedReadQuery({
-        trimmedText,
-        isVoice,
-        lastAssistant,
-        board: this.board,
-        onRouteChat: () => status.set('route:chat'),
-        reply: (text, markdown) => replyToTarget({ channel: msg.channel, threadId: msg.threadId, replyTo: msg.replyTo }, text, markdown),
-      })
-    ) {
-      return;
-    }
+    const grounded = await handleGroundedReadQuery({
+      trimmedText, isVoice, lastAssistant, threadKey: intakeKeyOf(msg), board: this.board,
+      onRouteChat: () => status.set('route:chat'),
+      reply: (text, markdown) => replyToTarget({ channel: msg.channel, threadId: msg.threadId, replyTo: msg.replyTo }, text, markdown),
+    });
+    if (grounded) return;
 
     const prefetchPromise = msg.text && !msg.text.trimStart().startsWith('/')
       ? speculativePrefetch(msg.text.trim(), (msg as { deadlineAt?: number }).deadlineAt, isVoice)

@@ -8,6 +8,7 @@
 import type { SectionKey } from './system_snapshot.js';
 import { PLEASANTRY_REGEX } from './patterns.js';
 import { isCodebaseUpdateQuery } from './repo_delta_reader.js';
+import { isAuthorshipQuery, isTaskOutcomeQuery, parseReplyFooterCommand } from './grounded_answers.js';
 
 /** Words that make a question open-ended: the answer needs judgement or generation, not a lookup. */
 const OPEN_ENDED_REGEX =
@@ -27,7 +28,7 @@ const MAX_LOOKUP_CHARS = 160;
 export function isStateLookup(text: string, topics: readonly SectionKey[]): boolean {
   const input = text.trim();
   if (!input || input.length > MAX_LOOKUP_CHARS || topics.length === 0) return false;
-  if (isCodebaseUpdateQuery(input) || OPEN_ENDED_REGEX.test(input)) return false;
+  if (isCodebaseUpdateQuery(input) || isTaskOutcomeQuery(input) || isAuthorshipQuery(input) || parseReplyFooterCommand(input) || OPEN_ENDED_REGEX.test(input)) return false;
   // One question: a second sentence is usually a second request the snapshot dump would not answer
   if (/[.!?]\s+\S/.test(input)) return false;
   return LOOKUP_LEAD_REGEX.test(input);

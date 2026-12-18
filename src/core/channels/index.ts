@@ -32,6 +32,16 @@ export {
   type CodebaseUpdateBrief,
   type MemorySynthesisBrief,
 } from './repo_delta_reader.js';
+export {
+  applyReplyFooter,
+  handleReplyFooterCommand,
+  isAuthorshipQuery,
+  isTaskOutcomeQuery,
+  parseReplyFooterCommand,
+  readRepoAuthorshipBrief,
+  readTaskOutcomeBrief,
+  type ReplyFooterCommand,
+} from './grounded_answers.js';
 export * from './intake_context.js';
 export * from './intake_assessment.js';
 export * from './intake.js';

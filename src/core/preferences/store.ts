@@ -25,6 +25,8 @@ export interface Preferences {
   autopilotConfirmed: boolean;
   /** Disables all cloud / frontier APIs; routes 100% of workflows to local SLMs (Colibri & Ollama). */
   offline_local_only: boolean;
+  /** Optional recurring footer line appended to chat replies when requested by the owner. */
+  replyFooter: string | null;
 }
 
 export type PreferenceKey = keyof Preferences;
@@ -53,6 +55,7 @@ const VALIDATORS: { [K in PreferenceKey]: (value: unknown) => Preferences[K] } =
     if (typeof value !== 'boolean') throw new ServiceError(400, 'offline_local_only must be true or false');
     return value;
   },
+  replyFooter: (value) => (value === null ? null : text(value, 'replyFooter')),
 };
 
 export const PREFERENCE_KEYS = Object.keys(VALIDATORS) as PreferenceKey[];
