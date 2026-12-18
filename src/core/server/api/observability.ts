@@ -49,8 +49,9 @@ export const observabilityRoutes: ApiHandler = async (rq, deps) => {
   if (shadowMatch) {
     const improvements = deps.needImprovements();
     const id = Number(shadowMatch[1]);
-    if (req.method === 'GET') {
-      return sendJsonUnredacted(res, 200, { report: getCachedShadowReport(id) ?? null });
+    if (req.method === "GET") {
+      const proposal = improvements.get(id);
+      return sendJsonUnredacted(res, 200, { report: proposal ? getCachedShadowReport(id, proposal.target, proposal.level, proposal.profile) : null });
     }
     if (req.method === 'POST') {
       const body = ((await readJson(req)) ?? {}) as { limit?: unknown };
