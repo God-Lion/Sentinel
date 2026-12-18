@@ -18,7 +18,12 @@ import Tab from '@mui/material/Tab';
 import Accordion from '@mui/material/Accordion';
 import AccordionSummary from '@mui/material/AccordionSummary';
 import AccordionDetails from '@mui/material/AccordionDetails';
+import Collapse from '@mui/material/Collapse';
+import ToggleButton from '@mui/material/ToggleButton';
+import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
 import ExpandMoreRoundedIcon from '@mui/icons-material/ExpandMoreRounded';
+import ExpandLessRoundedIcon from '@mui/icons-material/ExpandLessRounded';
+import TuneRoundedIcon from '@mui/icons-material/TuneRounded';
 import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded';
 import RocketLaunchRoundedIcon from '@mui/icons-material/RocketLaunchRounded';
 import AutoAwesomeRoundedIcon from '@mui/icons-material/AutoAwesomeRounded';
@@ -77,8 +82,33 @@ const defaultVerifyCommand = (files: string[]): string => {
   return pm ? `${pm} test` : '';
 };
 
+export type MissionControlDensity = 'calm' | 'war-room';
+export const MISSION_CONTROL_DENSITY_KEY = 'studio-mission-control-density';
+
+export function readMissionControlDensity(): MissionControlDensity {
+  if (typeof localStorage === 'undefined') return 'calm';
+  try {
+    return localStorage.getItem(MISSION_CONTROL_DENSITY_KEY) === 'war-room' ? 'war-room' : 'calm';
+  } catch {
+    return 'calm';
+  }
+}
+
+export function writeMissionControlDensity(density: MissionControlDensity): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(MISSION_CONTROL_DENSITY_KEY, density);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export const MissionControlScreen: React.FC = () => {
   const navigate = useNavigate();
+  const [density, setDensity] = useState<MissionControlDensity>(() => readMissionControlDensity());
+  const isCalm = density === 'calm';
+  const [codebaseExpanded, setCodebaseExpanded] = useState(!isCalm);
+  const [advancedExpanded, setAdvancedExpanded] = useState(!isCalm);
   const prd =useAgentPipelineStore((state) => state.prd);
   const architectureSpec = useAgentPipelineStore((state) => state.architectureSpec);
   const qualityGate = useAgentPipelineStore((state) => state.qualityGate);
@@ -86,11 +116,25 @@ export const MissionControlScreen: React.FC = () => {
   const artifacts = useAgentPipelineStore((state) => state.artifacts);
   // A link from a task's details (`?tools=artifacts`) lands on the Agent Artifacts tab
   const [searchParams] = useSearchParams();
-  const [toolsTab, setToolsTab] = useState(searchParams.get('tools') === 'artifacts' ? 1 : 0);
+  const openedArtifactsLink = searchParams.get('tools') === 'artifacts';
+  const [toolsTab, setToolsTab] = useState(openedArtifactsLink ? 1 : 0);
+  const [toolsExpanded, setToolsExpanded] = useState(openedArtifactsLink || !isCalm);
   const toolsRef = useRef<HTMLDivElement>(null);
+
+  const handleDensityChange = (_e: React.MouseEvent<HTMLElement>, next: MissionControlDensity | null) => {
+    if (!next) return;
+    setDensity(next);
+    writeMissionControlDensity(next);
+    const warRoom = next === 'war-room';
+    setCodebaseExpanded(warRoom);
+    setAdvancedExpanded(warRoom);
+    setToolsExpanded(warRoom);
+  };
+
   useEffect(() => {
     if (searchParams.get('tools') === 'artifacts') {
       setToolsTab(1);
+      setToolsExpanded(true);
       toolsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   }, [searchParams]);
@@ -308,6 +352,30 @@ export const MissionControlScreen: React.FC = () => {
           </Typography>
         </Box>
 
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
+          <ToggleButtonGroup
+            data-testid='mission-density-toggle'
+            size='small'
+            exclusive
+            value={density}
+            onChange={handleDensityChange}
+            aria-label='Mission Control layout density'
+            sx={{
+              backgroundColor: 'rgba(15, 23, 42, 0.7)',
+              borderRadius: '10px',
+              '& .MuiToggleButton-root': {
+                px: 1.5,
+                py: 0.5,
+                textTransform: 'none',
+                fontWeight: 700,
+                fontSize: '0.78rem',
+              },
+            }}
+          >
+            <ToggleButton value='calm'>Calm Dispatch</ToggleButton>
+            <ToggleButton value='war-room'>War Room</ToggleButton>
+          </ToggleButtonGroup>
+
         {qualityGate && (
           <Paper
             elevation={0}
@@ -334,6 +402,7 @@ export const MissionControlScreen: React.FC = () => {
             </Box>
           </Paper>
         )}
+        </Box>
       </Box>
 
       {dispatched && (
@@ -358,68 +427,63 @@ export const MissionControlScreen: React.FC = () => {
       )}
 
       {/* Living Physiological Telemetry & Cognitive Cortex Monologue */}
-      <EntityVitalsPanel />
+      <EntityVitalsPanel density={density} />
 
       <Grid container spacing={3} alignItems='flex-start'>
         <Grid size={{ xs: 12, lg: 8 }}>
-          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-      {/* Active Codebase & Target Project Connector Deck */}
+          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2.5 }}>
+      {/* Active Codebase: compact 1-line pill in Calm mode, expandable workspace picker & ledger */}
       <Paper
         elevation={0}
         sx={{
-          p: 3,
-          borderRadius: '24px',
+          p: codebaseExpanded ? 2.5 : 1.5,
+          px: 2.5,
+          borderRadius: '18px',
           border: '1px solid',
           borderColor: isConnectedProjectValid ? 'rgba(56, 189, 248, 0.2)' : 'error.main',
           background: 'linear-gradient(135deg, rgba(15, 23, 42, 0.6) 0%, rgba(30, 41, 59, 0.4) 100%)',
           backdropFilter: 'blur(16px)',
-          boxShadow: '0 16px 40px -12px rgba(0, 0, 0, 0.4)',
+          boxShadow: '0 12px 32px -12px rgba(0, 0, 0, 0.4)',
           display: 'flex',
           flexDirection: 'column',
-          gap: 2.5,
+          gap: codebaseExpanded ? 2 : 0,
         }}
       >
-        <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 2 }}>
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
-            <Box
+        <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1.5 }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, minWidth: 0 }}>
+            <FolderOpenRoundedIcon sx={{ color: '#38BDF8', fontSize: 20, flexShrink: 0 }} />
+            <Typography variant='subtitle2' sx={{ fontWeight: 800, whiteSpace: 'nowrap' }}>
+              Active Codebase
+            </Typography>
+            <Chip
+              icon={<CheckCircleRoundedIcon sx={{ fontSize: 14 }} />}
+              label={connectedProjectFolder ? connectedProjectName : connectedProjectName ? `${connectedProjectName} (server)` : 'Not connected'}
+              size='small'
+              color='info'
               sx={{
-                width: 38,
-                height: 38,
-                borderRadius: '10px',
-                backgroundColor: 'rgba(56, 189, 248, 0.15)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                border: '1px solid rgba(56, 189, 248, 0.3)',
+                fontWeight: 700,
+                fontSize: '0.72rem',
+                backgroundColor: 'rgba(56, 189, 248, 0.12)',
+                borderColor: 'rgba(56, 189, 248, 0.3)',
               }}
-            >
-              <FolderOpenRoundedIcon sx={{ color: '#38BDF8', fontSize: 22 }} />
-            </Box>
-            <Box>
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-                <Typography variant='subtitle1' sx={{ fontWeight: 800 }}>
-                  Active Codebase
-                </Typography>
-                <Chip
-                  icon={<CheckCircleRoundedIcon sx={{ fontSize: 14 }} />}
-                  label={connectedProjectFolder ? `CONNECTED: ${connectedProjectName}` : connectedProjectName ? `SERVER WORKSPACE: ${connectedProjectName}` : 'NOT CONNECTED'}
-                  size='small'
-                  color='info'
-                  sx={{
-                    fontWeight: 700,
-                    fontSize: '0.72rem',
-                    backgroundColor: 'rgba(56, 189, 248, 0.12)',
-                    borderColor: 'rgba(56, 189, 248, 0.3)',
-                  }}
-                  variant='outlined'
-                />
-              </Box>
-              <Typography variant='caption' color='text.secondary'>
-                Point the AI Studio to any project or repository folder on your filesystem. Until you do, tasks run in the backend's own workspace{catalog ? `: ${catalog.workspaceRoot}` : ''}.
-              </Typography>
-            </Box>
+              variant='outlined'
+            />
           </Box>
 
+          <Button
+            data-testid='codebase-picker-toggle'
+            size='small'
+            color='inherit'
+            endIcon={codebaseExpanded ? <ExpandLessRoundedIcon fontSize='small' /> : <ExpandMoreRoundedIcon fontSize='small' />}
+            onClick={() => setCodebaseExpanded((v) => !v)}
+            sx={{ py: 0.25, px: 1.25, fontSize: '0.74rem', flexShrink: 0 }}
+          >
+            {codebaseExpanded ? 'Hide workspace picker' : 'Switch workspace · Verify ledger'}
+          </Button>
+        </Box>
+
+        <Collapse in={codebaseExpanded}>
+          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: 1.5, borderTop: '1px solid rgba(255,255,255,0.06)' }}>
           {/* Quick Preset Selector Buttons */}
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
             <Typography variant='caption' sx={{ fontWeight: 700, color: 'text.secondary' }}>
@@ -446,7 +510,6 @@ export const MissionControlScreen: React.FC = () => {
               />
             ))}
           </Box>
-        </Box>
 
         {/* Input Bar & Connect Button */}
         <Grid container spacing={1.5} alignItems='center'>
@@ -534,6 +597,8 @@ export const MissionControlScreen: React.FC = () => {
 
         {/* The crypto id this workspace was given and the ledger of everything done in it */}
         <WorkspaceIdentityCard />
+          </Box>
+        </Collapse>
       </Paper>
 
       {/* Studio Mission Composer & Prompt Deck */}
@@ -579,61 +644,23 @@ export const MissionControlScreen: React.FC = () => {
 
         <Box sx={{ p: 3 }}>
           {composerMode === 0 ? (
-            /* Mode 0: Custom Studio Mission Prompt */
-            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2.5 }}>
-              <Grid container spacing={2.5}>
-                <Grid size={{ xs: 12, md: 8 }}>
-                  <Typography variant='subtitle2' sx={{ fontWeight: 700, mb: 1 }}>
-                    Initiative Title & Scope
-                  </Typography>
-                  <TextField
-                    fullWidth
-                    size='small'
-                    placeholder='e.g., OAuth 2.1 PKCE Gateway with Biometric WebAuthn Attestation'
-                    value={customTitle}
-                    onChange={(e) => setCustomTitle(e.target.value)}
-                  />
-                </Grid>
-                <Grid size={{ xs: 12, md: 4 }}>
-                  <Typography variant='subtitle2' sx={{ fontWeight: 700, mb: 1 }}>
-                    Target Codebase Directory / Subsystem
-                  </Typography>
-                  <TextField
-                    fullWidth
-                    size='small'
-                    placeholder='e.g. src, src/components, app, or .'
-                    value={targetDirectory}
-                    onChange={(e) => setTargetDirectory(e.target.value)}
-                    InputProps={{
-                      startAdornment: (
-                        <InputAdornment position='start'>
-                          <CodeRoundedIcon sx={{ fontSize: 16, color: 'text.secondary' }} />
-                        </InputAdornment>
-                      ),
-                    }}
-                  />
-                  <Box sx={{ display: 'flex', gap: 0.5, mt: 0.75, flexWrap: 'wrap' }}>
-                    {[...connectedProjectDirs.filter((d) => !d.startsWith('.') && d !== 'node_modules').slice(0, 5), '.'].map((dir) => (
-                      <Chip
-                        key={dir}
-                        label={dir === '.' ? './ (root)' : dir}
-                        size='small'
-                        onClick={() => setTargetDirectory(dir)}
-                        sx={{
-                          fontSize: '0.68rem',
-                          height: 20,
-                          cursor: 'pointer',
-                          backgroundColor: targetDirectory === dir ? 'rgba(99, 102, 241, 0.2)' : 'rgba(255, 255, 255, 0.05)',
-                          color: targetDirectory === dir ? 'primary.light' : 'text.secondary',
-                        }}
-                      />
-                    ))}
-                  </Box>
-                </Grid>
-              </Grid>
+            /* Mode 0: Custom Studio Mission Prompt — clean Title + Prompt + Dispatch by default */
+            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+              <Box>
+                <Typography variant='subtitle2' sx={{ fontWeight: 700, mb: 0.75 }}>
+                  Initiative Title & Scope
+                </Typography>
+                <TextField
+                  fullWidth
+                  size='small'
+                  placeholder='e.g., OAuth 2.1 PKCE Gateway with Biometric WebAuthn Attestation'
+                  value={customTitle}
+                  onChange={(e) => setCustomTitle(e.target.value)}
+                />
+              </Box>
 
               <Box>
-                <Typography variant='subtitle2' sx={{ fontWeight: 700, mb: 1 }}>
+                <Typography variant='subtitle2' sx={{ fontWeight: 700, mb: 0.75 }}>
                   Strategic Prompt & Architectural Requirements
                 </Typography>
                 <TextField
@@ -646,116 +673,180 @@ export const MissionControlScreen: React.FC = () => {
                 />
               </Box>
 
-              <ArtifactReferencePicker value={referenceIds} onChange={setReferenceIds} />
+              <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1.5, flexWrap: 'wrap' }}>
+                <Typography variant='caption' color='text.secondary'>
+                  Ctrl+Enter to dispatch &middot; {isHighImpact ? 'Human approval gate ON' : 'Autonomous delegation ON'}
+                  {referenceIds.length > 0 ? ` · ${referenceIds.length} reference artifact(s)` : ''}
+                </Typography>
+                <Button
+                  variant='contained'
+                  color='primary'
+                  size='medium'
+                  disabled={!canDispatch}
+                  title='Ctrl+Enter'
+                  startIcon={teamBusy ? <AutoAwesomeRoundedIcon /> : <PlayArrowRoundedIcon />}
+                  onClick={handleLaunchInitiative}
+                  sx={{
+                    px: 3,
+                    py: 1,
+                    fontWeight: 700,
+                    textTransform: 'none',
+                    borderRadius: '12px',
+                    boxShadow: '0 4px 14px rgba(99, 102, 241, 0.35)',
+                  }}
+                >
+                  {dispatchLabel}
+                </Button>
+              </Box>
 
-              {/* Quick Missions: made for the connected workspace; the profile's ready-made tasks stand in while the server cannot make them */}
-              <QuickSuggestions
-                kind='missions'
-                label='Quick Missions:'
-                fallback={presets}
-                max={4}
-                onPick={(mission) => {
-                  applyPreset(mission);
-                  if (mission.referenceArtifactIds?.length) {
-                    setReferenceIds((ids) => [...new Set([...ids, ...mission.referenceArtifactIds!])].slice(0, MAX_REFERENCE_ARTIFACTS));
-                  }
+              {/* Advanced options accordion: target dir, artifacts, quick missions, delegation, budget */}
+              <Accordion
+                data-testid='composer-advanced-accordion'
+                expanded={advancedExpanded || invalidVerifyCommands.length > 0}
+                onChange={(_e, exp) => setAdvancedExpanded(exp)}
+                disableGutters
+                elevation={0}
+                sx={{
+                  borderRadius: '14px !important',
+                  border: '1px solid',
+                  borderColor: 'divider',
+                  backgroundColor: 'rgba(0, 0, 0, 0.18)',
+                  '&:before': { display: 'none' },
                 }}
-              />
-
-              {/* Controls: Impact & Budget */}
-              <Grid container spacing={3} alignItems='center' sx={{ pt: 1 }}>
-                <Grid size={{ xs: 12, sm: 6, md: 4 }}>
-                  <Paper
-                    elevation={0}
-                    sx={{
-                      p: 1.5,
-                      px: 2,
-                      borderRadius: '12px',
-                      backgroundColor: 'rgba(0, 0, 0, 0.2)',
-                      border: '1px solid',
-                      borderColor: 'divider',
-                    }}
-                  >
-                    <FormControlLabel
-                      control={
-                        // On means the team works on its own and nothing can stop the run for sign-off; off means it stops for human sign-off
-                        <Switch
-                          checked={!isHighImpact}
-                          onChange={(e) => setIsHighImpact(!e.target.checked)}
-                          color='success'
-                          inputProps={{ 'aria-label': 'Autonomous Delegation' }}
+              >
+                <AccordionSummary expandIcon={<ExpandMoreRoundedIcon />}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                    <TuneRoundedIcon sx={{ fontSize: 18, color: 'text.secondary' }} />
+                    <Typography variant='subtitle2' sx={{ fontWeight: 700 }}>
+                      Advanced options (directory, reference artifacts, budget, verification)
+                    </Typography>
+                  </Box>
+                </AccordionSummary>
+                <AccordionDetails sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                  <Box>
+                    <Typography variant='subtitle2' sx={{ fontWeight: 700, mb: 0.75 }}>
+                      Target Codebase Directory / Subsystem
+                    </Typography>
+                    <TextField
+                      fullWidth
+                      size='small'
+                      placeholder='e.g. src, src/components, app, or .'
+                      value={targetDirectory}
+                      onChange={(e) => setTargetDirectory(e.target.value)}
+                      InputProps={{
+                        startAdornment: (
+                          <InputAdornment position='start'>
+                            <CodeRoundedIcon sx={{ fontSize: 16, color: 'text.secondary' }} />
+                          </InputAdornment>
+                        ),
+                      }}
+                    />
+                    <Box sx={{ display: 'flex', gap: 0.5, mt: 0.75, flexWrap: 'wrap' }}>
+                      {[...connectedProjectDirs.filter((d) => !d.startsWith('.') && d !== 'node_modules').slice(0, 5), '.'].map((dir) => (
+                        <Chip
+                          key={dir}
+                          label={dir === '.' ? './ (root)' : dir}
+                          size='small'
+                          onClick={() => setTargetDirectory(dir)}
+                          sx={{
+                            fontSize: '0.68rem',
+                            height: 20,
+                            cursor: 'pointer',
+                            backgroundColor: targetDirectory === dir ? 'rgba(99, 102, 241, 0.2)' : 'rgba(255, 255, 255, 0.05)',
+                            color: targetDirectory === dir ? 'primary.light' : 'text.secondary',
+                          }}
                         />
+                      ))}
+                    </Box>
+                  </Box>
+
+                  <ArtifactReferencePicker value={referenceIds} onChange={setReferenceIds} />
+
+                  <QuickSuggestions
+                    kind='missions'
+                    label='Quick Missions:'
+                    fallback={presets}
+                    max={4}
+                    onPick={(mission) => {
+                      applyPreset(mission);
+                      if (mission.referenceArtifactIds?.length) {
+                        setReferenceIds((ids) => [...new Set([...ids, ...mission.referenceArtifactIds!])].slice(0, MAX_REFERENCE_ARTIFACTS));
                       }
-                      label={
-                        <Box>
-                          <Typography variant='subtitle2' sx={{ fontWeight: 700, fontSize: '0.85rem' }}>
-                            Autonomous Delegation: {isHighImpact ? 'OFF' : 'ON'}
+                    }}
+                  />
+
+                  <Grid container spacing={2} alignItems='center'>
+                    <Grid size={{ xs: 12, sm: 6 }}>
+                      <Paper
+                        elevation={0}
+                        sx={{
+                          p: 1.5,
+                          px: 2,
+                          borderRadius: '12px',
+                          backgroundColor: 'rgba(0, 0, 0, 0.2)',
+                          border: '1px solid',
+                          borderColor: 'divider',
+                        }}
+                      >
+                        <FormControlLabel
+                          control={
+                            <Switch
+                              checked={!isHighImpact}
+                              onChange={(e) => setIsHighImpact(!e.target.checked)}
+                              color='success'
+                              inputProps={{ 'aria-label': 'Autonomous Delegation' }}
+                            />
+                          }
+                          label={
+                            <Box>
+                              <Typography variant='subtitle2' sx={{ fontWeight: 700, fontSize: '0.85rem' }}>
+                                Autonomous Delegation: {isHighImpact ? 'OFF' : 'ON'}
+                              </Typography>
+                              <Typography variant='caption' color='text.secondary'>
+                                {isHighImpact
+                                  ? 'Pauses for human signature before changes'
+                                  : 'Runs start to finish with no human checkpoint'}
+                              </Typography>
+                            </Box>
+                          }
+                        />
+                      </Paper>
+                    </Grid>
+
+                    <Grid size={{ xs: 12, sm: 6 }}>
+                      <Paper
+                        elevation={0}
+                        sx={{
+                          p: 1.5,
+                          px: 2,
+                          borderRadius: '12px',
+                          backgroundColor: 'rgba(0, 0, 0, 0.2)',
+                          border: '1px solid',
+                          borderColor: 'divider',
+                        }}
+                      >
+                        <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 0.5 }}>
+                          <Typography variant='caption' sx={{ fontWeight: 700, color: 'text.secondary' }}>
+                            FinOps Budget Cap:
                           </Typography>
-                          <Typography variant='caption' color='text.secondary'>
-                            {isHighImpact
-                              ? 'Pauses for human signature before changes'
-                              : 'Runs start to finish with no human checkpoint, even if the team judges it high-risk (it only adds review stages)'}
+                          <Typography variant='caption' sx={{ fontWeight: 800, color: 'primary.light' }}>
+                            ${allocatedBudgetUsd.toLocaleString()} USD
                           </Typography>
                         </Box>
-                      }
-                    />
-                  </Paper>
-                </Grid>
-
-                <Grid size={{ xs: 12, sm: 6, md: 4 }}>
-                  <Paper
-                    elevation={0}
-                    sx={{
-                      p: 1.5,
-                      px: 2,
-                      borderRadius: '12px',
-                      backgroundColor: 'rgba(0, 0, 0, 0.2)',
-                      border: '1px solid',
-                      borderColor: 'divider',
-                    }}
-                  >
-                    <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 0.5 }}>
-                      <Typography variant='caption' sx={{ fontWeight: 700, color: 'text.secondary' }}>
-                        FinOps Budget Cap:
-                      </Typography>
-                      <Typography variant='caption' sx={{ fontWeight: 800, color: 'primary.light' }}>
-                        ${allocatedBudgetUsd.toLocaleString()} USD
-                      </Typography>
-                    </Box>
-                    <Slider
-                      value={allocatedBudgetUsd}
-                      min={1000}
-                      max={50000}
-                      step={1000}
-                      onChange={(_e, v) => setAllocatedBudgetUsd(v as number)}
-                      size='small'
-                      sx={{ py: 0.5 }}
-                    />
-                  </Paper>
-                </Grid>
-
-                <Grid size={{ xs: 12, md: 4 }} sx={{ display: 'flex', justifyContent: { xs: 'flex-start', md: 'flex-end' } }}>
-                  <Button
-                    variant='contained'
-                    color='primary'
-                    size='large'
-                    fullWidth
-                    disabled={!canDispatch}
-                    title='Ctrl+Enter'
-                    startIcon={teamBusy ? <AutoAwesomeRoundedIcon /> : <PlayArrowRoundedIcon />}
-                    onClick={handleLaunchInitiative}
-                    sx={{
-                      py: 1.5,
-                      fontWeight: 700,
-                      textTransform: 'none',
-                      borderRadius: '12px',
-                      boxShadow: '0 4px 14px rgba(99, 102, 241, 0.35)',
-                    }}
-                  >
-                    {dispatchLabel}
-                  </Button>
-                </Grid>
-              </Grid>
+                        <Slider
+                          value={allocatedBudgetUsd}
+                          min={1000}
+                          max={50000}
+                          step={1000}
+                          onChange={(_e, v) => setAllocatedBudgetUsd(v as number)}
+                          size='small'
+                          sx={{ py: 0.5 }}
+                        />
+                      </Paper>
+                    </Grid>
+                  </Grid>
+                </AccordionDetails>
+              </Accordion>
             </Box>
           ) : (
             /* Mode 1: Preset Catalog */
@@ -832,8 +923,9 @@ export const MissionControlScreen: React.FC = () => {
             </Grid>
           )}
 
-          {/* Implementation & verification: applies to both composer modes */}
-          <Box sx={{ mt: 3, pt: 2.5, borderTop: '1px solid', borderColor: 'divider', display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+          {/* Implementation & verification: tucked under Advanced in Calm mode, visible in War Room or on validation error */}
+          <Collapse in={advancedExpanded || invalidVerifyCommands.length > 0}>
+          <Box sx={{ mt: 2.5, pt: 2, borderTop: '1px solid', borderColor: 'divider', display: 'flex', flexDirection: 'column', gap: 1.5 }}>
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
               <TerminalRoundedIcon sx={{ fontSize: 18, color: 'primary.light' }} />
               <Typography variant='subtitle2' sx={{ fontWeight: 700 }}>
@@ -900,6 +992,7 @@ export const MissionControlScreen: React.FC = () => {
               })}
             </Box>
           </Box>
+          </Collapse>
         </Box>
       </Paper>
 
@@ -1004,46 +1097,63 @@ export const MissionControlScreen: React.FC = () => {
           </Box>
         </Grid>
         <Grid size={{ xs: 12, lg: 4 }} sx={{ position: { lg: 'sticky' }, top: { lg: 88 } }}>
-          <AdkPipelineTracker />
+          <AdkPipelineTracker defaultCollapsed={isCalm} />
         </Grid>
       </Grid>
 
-      {/* Workspace tools: memory, artifacts, code graph and live logs share one tabbed panel */}
-      <Box ref={toolsRef}>
-        <Tabs
-          value={toolsTab}
-          onChange={(_e, v) => setToolsTab(v)}
-          variant='scrollable'
-          aria-label='Workspace tools'
-          sx={{ mb: 2, borderBottom: '1px solid', borderColor: 'divider' }}
-        >
-          <Tab icon={<StorageRoundedIcon sx={{ fontSize: 18 }} />} iconPosition='start' label='Agent Memory' sx={{ minHeight: 48 }} />
-          <Tab
-            icon={<DescriptionRoundedIcon sx={{ fontSize: 18 }} />}
-            iconPosition='start'
-            label={
-              <Badge color='primary' badgeContent={artifacts.length} max={99} sx={{ '& .MuiBadge-badge': { right: -14, top: 2 } }}>
-                <span>Agent Artifacts</span>
-              </Badge>
-            }
-            sx={{ minHeight: 48, pr: 3 }}
-          />
-          <Tab icon={<AccountTreeRoundedIcon sx={{ fontSize: 18 }} />} iconPosition='start' label='Code Graph' sx={{ minHeight: 48 }} />
-          <Tab
-            icon={<TerminalRoundedIcon sx={{ fontSize: 18 }} />}
-            iconPosition='start'
-            label={
-              <Badge color='primary' badgeContent={logCount} max={99} sx={{ '& .MuiBadge-badge': { right: -14, top: 2 } }}>
-                <span>Live Logs</span>
-              </Badge>
-            }
-            sx={{ minHeight: 48, pr: 3 }}
-          />
-        </Tabs>
-        {toolsTab === 0 && <MnemoryHubCard />}
-        {toolsTab === 1 && <ArtifactsHubCard onUseInTask={(a) => useArtifactInTask(a.artifactId)} onCreateTask={(a) => void handleCreateTaskFromArtifact(a)} />}
-        {toolsTab === 2 && <GraphifyExplorerCard />}
-        {toolsTab === 3 && <SanitizedLogViewer />}
+      {/* Workspace tools: memory, artifacts, code graph and live logs share one collapsible tabbed panel */}
+      <Box ref={toolsRef} data-testid='workspace-tools-deck'>
+        <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid', borderColor: 'divider', mb: toolsExpanded ? 2 : 0 }}>
+          <Tabs
+            value={toolsExpanded ? toolsTab : false}
+            onChange={(_e, v) => {
+              setToolsTab(v);
+              setToolsExpanded(true);
+            }}
+            variant='scrollable'
+            aria-label='Workspace tools'
+            sx={{ minHeight: 48 }}
+          >
+            <Tab icon={<StorageRoundedIcon sx={{ fontSize: 18 }} />} iconPosition='start' label='Agent Memory' sx={{ minHeight: 48 }} />
+            <Tab
+              icon={<DescriptionRoundedIcon sx={{ fontSize: 18 }} />}
+              iconPosition='start'
+              label={
+                <Badge color='primary' badgeContent={artifacts.length} max={99} sx={{ '& .MuiBadge-badge': { right: -14, top: 2 } }}>
+                  <span>Agent Artifacts</span>
+                </Badge>
+              }
+              sx={{ minHeight: 48, pr: 3 }}
+            />
+            <Tab icon={<AccountTreeRoundedIcon sx={{ fontSize: 18 }} />} iconPosition='start' label='Code Graph' sx={{ minHeight: 48 }} />
+            <Tab
+              icon={<TerminalRoundedIcon sx={{ fontSize: 18 }} />}
+              iconPosition='start'
+              label={
+                <Badge color='primary' badgeContent={logCount} max={99} sx={{ '& .MuiBadge-badge': { right: -14, top: 2 } }}>
+                  <span>Live Logs</span>
+                </Badge>
+              }
+              sx={{ minHeight: 48, pr: 3 }}
+            />
+          </Tabs>
+          <Button
+            data-testid='workspace-tools-toggle'
+            size='small'
+            color='inherit'
+            endIcon={toolsExpanded ? <ExpandLessRoundedIcon fontSize='small' /> : <ExpandMoreRoundedIcon fontSize='small' />}
+            onClick={() => setToolsExpanded((v) => !v)}
+            sx={{ flexShrink: 0, ml: 1, fontSize: '0.74rem' }}
+          >
+            {toolsExpanded ? 'Collapse' : 'Expand'}
+          </Button>
+        </Box>
+        <Collapse in={toolsExpanded}>
+          {toolsTab === 0 && <MnemoryHubCard />}
+          {toolsTab === 1 && <ArtifactsHubCard onUseInTask={(a) => useArtifactInTask(a.artifactId)} onCreateTask={(a) => void handleCreateTaskFromArtifact(a)} />}
+          {toolsTab === 2 && <GraphifyExplorerCard />}
+          {toolsTab === 3 && <SanitizedLogViewer />}
+        </Collapse>
       </Box>
     </Box>
   );

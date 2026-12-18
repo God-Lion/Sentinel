@@ -94,7 +94,12 @@ const TONE_BADGES: Record<ThoughtTone, { label: string; color: string; border: s
   observing: { label: 'Perceiving', color: '#94A3B8', border: 'rgba(148, 163, 184, 0.25)' },
 };
 
-export const EntityVitalsPanel: React.FC = () => {
+export interface EntityVitalsPanelProps {
+  /** `calm` collapses telemetry gauges, routine buttons, and monologue stream by default; `war-room` shows everything. */
+  density?: 'calm' | 'war-room';
+}
+
+export const EntityVitalsPanel: React.FC<EntityVitalsPanelProps> = ({ density = 'calm' }) => {
   const vitals = useEntityStore((s) => s.vitals);
   const thoughts = useEntityStore((s) => s.thoughts);
   const streaming = useEntityStore((s) => s.streaming);
@@ -104,20 +109,29 @@ export const EntityVitalsPanel: React.FC = () => {
   const startStreaming = useEntityStore((s) => s.startStreaming);
   const fetchVitals = useEntityStore((s) => s.fetchVitals);
 
-  const [monologueExpanded, setMonologueExpanded] = useState(true);
+  const [detailsExpanded, setDetailsExpanded] = useState(density === 'war-room');
+  const [monologueExpanded, setMonologueExpanded] = useState(density === 'war-room');
+  const [monologueHovered, setMonologueHovered] = useState(false);
   const monologueScrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setDetailsExpanded(density === 'war-room');
+    setMonologueExpanded(density === 'war-room');
+  }, [density]);
 
   useEffect(() => {
     const stop = startStreaming();
     return stop;
   }, [startStreaming]);
 
-  // Auto-scroll monologue to newest thoughts
+  // Auto-scroll monologue to newest thoughts (paused while hovering so text does not jitter)
   useEffect(() => {
-    if (monologueScrollRef.current) {
+    if (monologueScrollRef.current && !monologueHovered) {
       monologueScrollRef.current.scrollTop = monologueScrollRef.current.scrollHeight;
     }
-  }, [thoughts]);
+  }, [thoughts, monologueHovered]);
+
+  const latestThought = thoughts[thoughts.length - 1];
 
   const stateKey: ConsciousnessState = vitals?.state ?? 'AWAKE';
   const cfg = STATE_CONFIG[stateKey] || STATE_CONFIG.AWAKE;
@@ -146,47 +160,31 @@ export const EntityVitalsPanel: React.FC = () => {
         boxShadow: `${cfg.glow}, 0 20px 48px -10px rgba(0, 0, 0, 0.6)`,
         overflow: 'hidden',
         transition: 'all 0.5s cubic-bezier(0.4, 0, 0.2, 1)',
-        p: { xs: 2, md: 3 },
+        p: detailsExpanded || monologueExpanded ? { xs: 2, md: 2.5 } : { xs: 1.5, md: 2 },
       }}
     >
-      {/* Header Deck: Consciousness Aura & Vital State */}
-      <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 2 }}>
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-          {/* Animated Heartbeat Core Orb */}
+      {/* Header Deck: Slim Status Bar + Progressive Disclosure Toggle */}
+      <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1.5 }}>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, minWidth: 0, flex: '1 1 280px' }}>
           <Box
             sx={{
-              position: 'relative',
-              width: 48,
-              height: 48,
+              width: 36,
+              height: 36,
               borderRadius: '50%',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
               backgroundColor: cfg.bg,
-              border: `2px solid ${cfg.color}`,
-              boxShadow: `0 0 20px ${cfg.color}`,
-              '&::before': {
-                content: '""',
-                position: 'absolute',
-                inset: -6,
-                borderRadius: '50%',
-                border: `1.5px solid ${cfg.color}`,
-                opacity: 0.4,
-                animation: 'pulseRing 2.4s cubic-bezier(0.4, 0, 0.6, 1) infinite',
-              },
-              '@keyframes pulseRing': {
-                '0%': { transform: 'scale(0.85)', opacity: 0.8 },
-                '50%': { transform: 'scale(1.15)', opacity: 0.2 },
-                '100%': { transform: 'scale(0.85)', opacity: 0.8 },
-              },
+              border: `1.5px solid ${cfg.color}`,
+              flexShrink: 0,
             }}
           >
-            <PsychologyRoundedIcon sx={{ color: cfg.color, fontSize: 26 }} />
+            <PsychologyRoundedIcon sx={{ color: cfg.color, fontSize: 20 }} />
           </Box>
 
-          <Box>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
-              <Typography variant='h6' sx={{ fontWeight: 900, letterSpacing: '-0.02em', color: '#F8FAFC' }}>
+          <Box sx={{ minWidth: 0, flex: 1 }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+              <Typography variant='subtitle1' sx={{ fontWeight: 800, letterSpacing: '-0.02em', color: '#F8FAFC' }}>
                 Autonomic Nervous System
               </Typography>
               <Chip
@@ -195,7 +193,7 @@ export const EntityVitalsPanel: React.FC = () => {
                 size='small'
                 sx={{
                   fontWeight: 800,
-                  fontSize: '0.72rem',
+                  fontSize: '0.7rem',
                   letterSpacing: '0.04em',
                   backgroundColor: cfg.bg,
                   borderColor: cfg.border,
@@ -206,11 +204,11 @@ export const EntityVitalsPanel: React.FC = () => {
               {streaming && (
                 <Chip
                   icon={<FiberManualRecordRoundedIcon sx={{ fontSize: 10, color: '#34D399' }} />}
-                  label='SYNAPSE LIVE'
+                  label='LIVE'
                   size='small'
                   variant='outlined'
                   sx={{
-                    fontSize: '0.65rem',
+                    fontSize: '0.64rem',
                     fontWeight: 700,
                     height: 20,
                     color: '#34D399',
@@ -219,14 +217,76 @@ export const EntityVitalsPanel: React.FC = () => {
                 />
               )}
             </Box>
-            <Typography variant='caption' sx={{ color: 'rgba(226, 232, 240, 0.7)', display: 'block', mt: 0.3 }}>
-              {vitals?.stateReason || 'Observing continuous environmental telemetry and homeostatic balance.'}
+            <Typography variant='caption' sx={{ color: 'rgba(226, 232, 240, 0.72)', display: 'block', mt: 0.25 }} noWrap>
+              {vitals?.currentFocus?.title
+                ? `Active: ${vitals.currentFocus.title}`
+                : vitals?.stateReason || 'Observing continuous environmental telemetry and homeostatic balance.'}
             </Typography>
           </Box>
         </Box>
 
-        {/* Autonomous Routine Action Triggers */}
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+        {/* Right controls: Details toggle + Monologue ticker toggle */}
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexShrink: 0, flexWrap: 'wrap' }}>
+          <Button
+            data-testid='vitals-details-toggle'
+            size='small'
+            variant={detailsExpanded ? 'contained' : 'outlined'}
+            color='inherit'
+            endIcon={detailsExpanded ? <ExpandLessRoundedIcon fontSize='small' /> : <ExpandMoreRoundedIcon fontSize='small' />}
+            onClick={() => setDetailsExpanded((v) => !v)}
+            sx={{ py: 0.3, px: 1.25, fontSize: '0.74rem', borderColor: 'rgba(255,255,255,0.16)' }}
+          >
+            {detailsExpanded ? 'Hide Health' : 'Health & Controls'}
+          </Button>
+          <Button
+            data-testid='monologue-toggle'
+            size='small'
+            variant='outlined'
+            color='inherit'
+            endIcon={monologueExpanded ? <ExpandLessRoundedIcon fontSize='small' /> : <ExpandMoreRoundedIcon fontSize='small' />}
+            onClick={() => setMonologueExpanded((v) => !v)}
+            sx={{ py: 0.3, px: 1.25, fontSize: '0.74rem', borderColor: 'rgba(255,255,255,0.16)' }}
+          >
+            {monologueExpanded ? 'Hide stream' : `Stream (${thoughts.length})`}
+          </Button>
+          <IconButton size='small' aria-label='Refresh vitals' onClick={() => void fetchVitals()} sx={{ color: 'text.secondary' }}>
+            <RefreshRoundedIcon sx={{ fontSize: 18 }} />
+          </IconButton>
+        </Box>
+      </Box>
+
+      {/* 1-line Monologue Ticker when collapsed */}
+      {!monologueExpanded && latestThought && (
+        <Box
+          data-testid='monologue-ticker'
+          onClick={() => setMonologueExpanded(true)}
+          sx={{
+            mt: 1,
+            pt: 1,
+            borderTop: '1px solid rgba(255,255,255,0.06)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 1,
+            cursor: 'pointer',
+            minWidth: 0,
+            '&:hover': { opacity: 0.9 },
+          }}
+        >
+          <Chip
+            label={`${thoughts.length} thoughts`}
+            size='small'
+            sx={{ height: 18, fontSize: '0.66rem', backgroundColor: 'rgba(255, 255, 255, 0.08)', flexShrink: 0 }}
+          />
+          <Typography variant='caption' color='text.secondary' sx={{ fontFamily: 'monospace', minWidth: 0 }} noWrap>
+            last: {latestThought.text}
+          </Typography>
+        </Box>
+      )}
+
+      {/* Collapsible Telemetry Bars & Autonomic Routine Triggers */}
+      <Collapse in={detailsExpanded}>
+        <Box sx={{ mt: 2, pt: 1.5, borderTop: '1px solid rgba(255,255,255,0.08)' }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', mb: 1.5 }}>
           <Tooltip title={`Consolidate recent lessons into persistent Mnemory. Last: ${formatTime(vitals?.routines?.dream?.lastExecutedAt ?? null)}`}>
             <Button
               size='small'
@@ -334,15 +394,10 @@ export const EntityVitalsPanel: React.FC = () => {
               </Button>
             </span>
           </Tooltip>
-
-          <IconButton size='small' onClick={() => void fetchVitals()} sx={{ color: 'text.secondary' }}>
-            <RefreshRoundedIcon sx={{ fontSize: 18 }} />
-          </IconButton>
         </Box>
-      </Box>
 
       {/* Physiological Gauges Strip */}
-      <Grid container spacing={2} sx={{ mt: 1.5 }}>
+      <Grid container spacing={2}>
         {/* Frontier Energy */}
         <Grid size={{ xs: 12, md: 4 }}>
           <Box
@@ -489,42 +544,16 @@ export const EntityVitalsPanel: React.FC = () => {
           </Box>
         </Grid>
       </Grid>
-
-      {/* Internal Monologue Live Stream Strip */}
-      <Box sx={{ mt: 2.5 }}>
-        <Box
-          onClick={() => setMonologueExpanded(!monologueExpanded)}
-          sx={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            cursor: 'pointer',
-            userSelect: 'none',
-            pb: 1,
-          }}
-        >
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-            <PsychologyRoundedIcon sx={{ fontSize: 18, color: '#38BDF8' }} />
-            <Typography variant='subtitle2' sx={{ fontWeight: 800, color: '#F1F5F9' }}>
-              Internal Monologue & Cognitive Stream
-            </Typography>
-            <Chip
-              label={`${thoughts.length} thoughts`}
-              size='small'
-              sx={{ height: 18, fontSize: '0.68rem', backgroundColor: 'rgba(255, 255, 255, 0.08)' }}
-            />
-          </Box>
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
-            <Typography variant='caption' sx={{ color: 'text.secondary' }}>
-              {monologueExpanded ? 'Hide stream' : 'Show stream'}
-            </Typography>
-            {monologueExpanded ? <ExpandLessRoundedIcon sx={{ fontSize: 18 }} /> : <ExpandMoreRoundedIcon sx={{ fontSize: 18 }} />}
-          </Box>
         </Box>
+      </Collapse>
 
-        <Collapse in={monologueExpanded}>
+      {/* Internal Monologue Live Stream Strip (paused while hovered) */}
+      <Collapse in={monologueExpanded}>
+        <Box sx={{ mt: 2 }}>
           <Box
             ref={monologueScrollRef}
+            onMouseEnter={() => setMonologueHovered(true)}
+            onMouseLeave={() => setMonologueHovered(false)}
             sx={{
               maxHeight: 180,
               overflowY: 'auto',
@@ -591,8 +620,8 @@ export const EntityVitalsPanel: React.FC = () => {
               })
             )}
           </Box>
-        </Collapse>
-      </Box>
+        </Box>
+      </Collapse>
     </Paper>
   );
 };

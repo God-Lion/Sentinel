@@ -256,4 +256,26 @@ describe('BoardScreen horizontal Kanban rail & active-agent layout contracts', (
     expect(stepper).toContain("aria-current={isActive ? 'step' : undefined}");
     expect(stepper).toContain('@media (prefers-reduced-motion: reduce)');
   });
+
+  it('defaults Mission Control to Calm Dispatch with persisted density and progressive disclosure across all panels', () => {
+    const mc = readUi('screens/MissionControlScreen.tsx');
+    const vitals = readUi('components/EntityVitalsPanel.tsx');
+    const tracker = readUi('components/AdkPipelineTracker.tsx');
+
+    expect(mc).toContain("MISSION_CONTROL_DENSITY_KEY = 'studio-mission-control-density'");
+    expect(mc).toContain("data-testid='mission-density-toggle'");
+    expect(mc).toContain("data-testid='codebase-picker-toggle'");
+    expect(mc).toContain("data-testid='composer-advanced-accordion'");
+    expect(mc).toContain("data-testid='workspace-tools-toggle'");
+    expect(mc).toContain('<EntityVitalsPanel density={density} />');
+    expect(mc).toContain('<AdkPipelineTracker defaultCollapsed={isCalm} />');
+
+    expect(vitals).toContain("data-testid='vitals-details-toggle'");
+    expect(vitals).toContain("data-testid='monologue-toggle'");
+    expect(vitals).toContain("data-testid='monologue-ticker'");
+    expect(vitals).toContain('onMouseEnter={() => setMonologueHovered(true)}');
+
+    expect(tracker).toContain("data-testid='pipeline-stages-toggle'");
+    expect(tracker).toContain('defaultCollapsed');
+  });
 });

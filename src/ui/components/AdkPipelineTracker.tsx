@@ -1,19 +1,27 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import Box from '@mui/material/Box';
 import Typography from '@mui/material/Typography';
 import Chip from '@mui/material/Chip';
 import Button from '@mui/material/Button';
+import Collapse from '@mui/material/Collapse';
 import LinearProgress from '@mui/material/LinearProgress';
 import Paper from '@mui/material/Paper';
 import ChevronRightRoundedIcon from '@mui/icons-material/ChevronRightRounded';
+import ExpandMoreRoundedIcon from '@mui/icons-material/ExpandMoreRounded';
+import ExpandLessRoundedIcon from '@mui/icons-material/ExpandLessRounded';
 import { useAgentPipelineStore } from '../hooks/useAgentPipelineStore.js';
 import { useTaskBoardStore } from '../hooks/useTaskBoardStore.js';
 import { useNow } from '../hooks/useNow.js';
 import { prettyName } from '../data/pipelineMap.js';
 import { StatusIcon, STATUS_META, fmtMs, type ActivityStatus } from './StatusBits.js';
 
+export interface AdkPipelineTrackerProps {
+  /** In Calm Dispatch mode, show only the active stage and collapse the full stage list behind a toggle. */
+  defaultCollapsed?: boolean;
+}
+
 /** Live view of the pipeline: one row per step of the workflow's pipeline.yaml. Every step opens the inspector to show what is happening in it. */
-export const AdkPipelineTracker: React.FC = () => {
+export const AdkPipelineTracker: React.FC<AdkPipelineTrackerProps> = ({ defaultCollapsed = false }) => {
   const dagNodes = useAgentPipelineStore((state) => state.dagNodes);
   const agentRuns = useAgentPipelineStore((state) => state.agentRuns);
   const executionState = useAgentPipelineStore((state) => state.executionState);
@@ -24,9 +32,15 @@ export const AdkPipelineTracker: React.FC = () => {
   const openTask = useTaskBoardStore((state) => state.openTask);
   const activeTask = useTaskBoardStore((state) => state.tasks.find((t) => t.id === activeInitiative?.initiativeId));
   const now = useNow(dagNodes.some((n) => n.status === 'running'));
+  const [stagesExpanded, setStagesExpanded] = useState(!defaultCollapsed);
+
+  useEffect(() => {
+    setStagesExpanded(!defaultCollapsed);
+  }, [defaultCollapsed]);
 
   const completedCount = dagNodes.filter((n) => n.status === 'completed').length;
   const progressPercent = dagNodes.length ? Math.round((completedCount / dagNodes.length) * 100) : 0;
+  const activeNode = dagNodes.find((n) => n.status === 'running') ?? dagNodes.find((n) => n.status === 'paused') ?? dagNodes[0];
 
   return (
     <Paper elevation={0} sx={{ p: 3, borderRadius: '16px', border: '1px solid', borderColor: 'divider', backgroundColor: 'background.paper' }}>
@@ -66,8 +80,26 @@ export const AdkPipelineTracker: React.FC = () => {
       <LinearProgress
         variant='determinate'
         value={progressPercent}
-        sx={{ height: 8, borderRadius: 4, mb: 2.5, backgroundColor: 'action.hover', '& .MuiLinearProgress-bar': { borderRadius: 4, transition: 'transform 0.4s ease' } }}
+        sx={{ height: 6, borderRadius: 4, mb: 1.5, backgroundColor: 'action.hover', '& .MuiLinearProgress-bar': { borderRadius: 4, transition: 'transform 0.4s ease' } }}
       />
+
+      {dagNodes.length > 0 && (
+        <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, mb: stagesExpanded ? 1.5 : 0 }}>
+          <Typography variant='caption' color='text.secondary' noWrap sx={{ minWidth: 0 }}>
+            {activeNode ? `Active: ${activeNode.id}. ${activeNode.name}` : 'Ready'}
+          </Typography>
+          <Button
+            data-testid='pipeline-stages-toggle'
+            size='small'
+            color='inherit'
+            endIcon={stagesExpanded ? <ExpandLessRoundedIcon fontSize='small' /> : <ExpandMoreRoundedIcon fontSize='small' />}
+            onClick={() => setStagesExpanded((v) => !v)}
+            sx={{ py: 0.2, px: 1, fontSize: '0.72rem', flexShrink: 0 }}
+          >
+            {stagesExpanded ? 'Hide stages' : `Show ${dagNodes.length} stages`}
+          </Button>
+        </Box>
+      )}
 
       {dagNodes.length === 0 && (
         <Typography variant='body2' color={catalogStatus === 'error' ? 'error' : 'text.secondary'}>
@@ -77,6 +109,7 @@ export const AdkPipelineTracker: React.FC = () => {
         </Typography>
       )}
 
+      <Collapse in={stagesExpanded}>
       <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.25 }}>
         {dagNodes.map((node) => {
           const status: ActivityStatus = node.status === 'idle' && executionState === 'running' ? 'queued' : node.status;
@@ -133,6 +166,7 @@ export const AdkPipelineTracker: React.FC = () => {
           );
         })}
       </Box>
+      </Collapse>
     </Paper>
   );
 };
