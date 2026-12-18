@@ -1,0 +1,24 @@
+[
+  {
+    "id": "prop-001",
+    "title": "Blocked by Environment",
+    "description": "A task that is blocked by the environment's constraints and needs manual intervention or a configuration change.",
+    "status": "DRAFT",
+    "author": "system",
+    "suggestedChange": "Identify and resolve environmental bottlenecks.",
+    "reasoning": "Current environment settings are preventing the execution of specific tasks.",
+    "tags": ["Environment", "Blocked"],
+    "createdAt": 1700000000000
+  },
+  {
+    "id": "prop-002",
+    "title": "Self-Improvement Loop",
+    "description": "A task that initiates a self-improvement loop to optimize the system's own performance.",
+    "status": "DRAFT",
+    "author": "system",
+    "suggestedChange": "Implement a self-improvement loop.",
+    "reasoning": "The system should be able to identify and optimize its own workflows.",
+    "tags": ["Self-Improvement", "Optimization"],
+    "createdAt": 1700000000000
+  }
+]
