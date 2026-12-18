@@ -23,3 +23,6 @@ librnnoise.dll
 
 # Pulled Google Colab log snapshots (scripts/pull_colab_logs.py)
 /colab-logs/
+
+# Ephemeral SQLite test artifacts
+mnemory-test-*.db

@@ -6,6 +6,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   filterActionableDirtyEntries,
+  formatAgentPrLabel,
+  formatAttributedPrBody,
+  formatAttributedPrTitle,
   publishWorktree,
   validatePrPreconditions,
 } from '../src/core/execution/pr_lifecycle.js';
@@ -219,4 +222,47 @@ describe('git attribution & probe guards', () => {
       await fs.rm(bare, { recursive: true, force: true });
     }
   }, 60_000);
+
+  it('formats PR title, body trailers, and role label with profile + agent attribution', () => {
+    expect(
+      formatAttributedPrTitle(
+        'Fix TypeScript errors for ShadowEvaluator',
+        'TASK-MXTBTXQF118B',
+        { profile: 'godlion', agentRole: 'software-engineer' },
+        'synthetic-brain'
+      )
+    ).toBe('[godlion/software-engineer] Fix TypeScript errors for ShadowEvaluator');
+
+    expect(
+      formatAttributedPrTitle(
+        'Fallback title',
+        'TASK-1',
+        {},
+        'synthetic-brain'
+      )
+    ).toBe('[synthetic-brain] Fallback title');
+
+    expect(formatAgentPrLabel('SoftwareEngineer')).toBe('agent:softwareengineer');
+    expect(formatAgentPrLabel('software-engineer')).toBe('agent:software-engineer');
+    expect(formatAgentPrLabel(undefined)).toBeUndefined();
+
+    const body = formatAttributedPrBody({
+      id: 'TASK-MXTBTXQF118B',
+      title: 'Fix TypeScript errors for ShadowEvaluator',
+      agentName: 'synthetic-brain',
+      attribution: {
+        taskId: 'TASK-MXTBTXQF118B',
+        runId: 'run-123',
+        profile: 'godlion',
+        agentRole: 'software-engineer',
+      },
+      report: { status: 'EXECUTED_SUCCESSFULLY', usage: { totalTokens: 420 } as any, mutatedFiles: ['src/a.ts'] },
+      tier: 'review',
+      reasons: '',
+    });
+    expect(body).toContain('Agent: software-engineer');
+    expect(body).toContain('Profile: godlion');
+    expect(body).toContain('Run-ID: run-123');
+    expect(body).toContain('Task-ID: TASK-MXTBTXQF118B');
+  });
 });

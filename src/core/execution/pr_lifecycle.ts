@@ -14,6 +14,7 @@ import {
   isEphemeralProbeId,
   isProbeBranch,
   isScopedAgentBranch,
+  slugifyGitSegment,
   type AgentAttribution,
 } from './git_attribution.js';
 import { classifyStagedChange } from './staged_change.js';
@@ -151,6 +152,70 @@ async function pushMilestoneTag(
   }
 }
 
+export function formatAgentPrLabel(agentRole?: string): string | undefined {
+  const role = agentRole?.trim();
+  if (!role) return undefined;
+  return `agent:${slugifyGitSegment(role, 'team')}`;
+}
+
+/**
+ * Formats an automated PR title with profile + agent role attribution:
+ *   `[<profile>/<agent-role>] <title>` (falls back to `[<agent-role>]` or `[<fallbackAuthor>]`).
+ */
+export function formatAttributedPrTitle(
+  title: string,
+  id: string,
+  attribution: Pick<AgentAttribution, 'profile' | 'agentRole' | 'activeAgents'>,
+  fallbackAuthor: string
+): string {
+  const cleanTitle = (title || id).replace(/\s+/g, ' ').trim();
+  const profile = attribution.profile?.trim();
+  const role = attribution.agentRole?.trim() || attribution.activeAgents?.[0]?.trim();
+  const prefix = profile && role ? `${profile}/${role}` : role || fallbackAuthor;
+  return `[${prefix}] ${cleanTitle}`;
+}
+
+/**
+ * Formats an automated PR body with explicit agent attribution metadata and trailers.
+ */
+export function formatAttributedPrBody(input: {
+  id: string;
+  title: string;
+  agentName: string;
+  attribution: AgentAttribution;
+  report: Pick<RunReport, 'status' | 'usage' | 'mutatedFiles'>;
+  tier: string;
+  reasons: string;
+}): string {
+  const { id, title, agentName, attribution, report, tier, reasons } = input;
+  const role = attribution.agentRole?.trim() || attribution.activeAgents?.[0]?.trim();
+  const profile = attribution.profile?.trim();
+  const runId = attribution.runId?.trim();
+
+  const trailers: string[] = [];
+  if (role) trailers.push(`Agent: ${role}`);
+  if (profile) trailers.push(`Profile: ${profile}`);
+  if (runId) trailers.push(`Run-ID: ${runId}`);
+  trailers.push(`Task-ID: ${id}`);
+
+  return [
+    `## Automated Design Summary for Task ${id}`,
+    `**Author System:** \`${agentName}\``,
+    ...(profile ? [`**Profile:** \`${profile}\``] : []),
+    ...(role ? [`**Agent Role:** \`${role}\``] : []),
+    ...(runId ? [`**Run ID:** \`${runId}\``] : []),
+    `**Title:** ${title || 'Unknown'}`,
+    `**Status:** ${report.status}`,
+    `**Review tier:** ${tier}${reasons}`,
+    `**Tokens Used:** ${report.usage?.totalTokens ?? 0}`,
+    `### Mutated Files:`,
+    ...(report.mutatedFiles ?? []).map((f: string) => `- ${f}`),
+    '',
+    '---',
+    ...trailers,
+  ].join('\n');
+}
+
 /** Returns whether a commit was made on the branch (the caller then keeps the branch when it removes the worktree). */
 export async function publishWorktree(input: PublishInput): Promise<boolean> {
   const { id, title, worktree, runRoot, originalRoot, branch, report, emit } = input;
@@ -215,24 +280,34 @@ export async function publishWorktree(input: PublishInput): Promise<boolean> {
     report.pullRequest = { branch, tier: blast.tier, tierReasons: blast.reasons };
     if (input.skipPrCreate) return committed;
     try {
-      const prBody = [
-        `## Automated Design Summary for Task ${id}`,
-        `**Author System:** \`${agentName}\``,
-        ...(attribution.profile ? [`**Profile:** \`${attribution.profile}\``] : []),
-        ...(attribution.agentRole ? [`**Agent Role:** \`${attribution.agentRole}\``] : []),
-        `**Title:** ${title || 'Unknown'}`,
-        `**Status:** ${report.status}`,
-        `**Review tier:** ${blast.tier}${reasons}`,
-        `**Tokens Used:** ${report.usage?.totalTokens ?? 0}`,
-        `### Mutated Files:`,
-        ...(report.mutatedFiles ?? []).map((f: string) => `- ${f}`),
-      ].join('\n');
+      const prTitle = formatAttributedPrTitle(title, id, attribution, agentName);
+      const prBody = formatAttributedPrBody({
+        id,
+        title,
+        agentName,
+        attribution,
+        report,
+        tier: blast.tier,
+        reasons,
+      });
+      const roleLabel = formatAgentPrLabel(attribution.agentRole ?? attribution.activeAgents?.[0]);
       const ghEnv = { ...process.env, GH_PROMPT_DISABLED: '1', ...(ghToken ? { GH_TOKEN: ghToken } : {}) };
-      const prCmd = await execFileAsync(
-        'gh',
-        ['pr', 'create', '--title', `[${agentName}] ${title || id}`, '--body', prBody],
-        { cwd: runRoot, env: ghEnv, timeout: 60_000 }
-      );
+      const baseArgs = ['pr', 'create', '--title', prTitle, '--body', prBody];
+      let prCmd: { stdout: string; stderr: string };
+      if (roleLabel) {
+        try {
+          prCmd = await execFileAsync('gh', [...baseArgs, '--label', roleLabel], { cwd: runRoot, env: ghEnv, timeout: 60_000 });
+        } catch (labelErr: any) {
+          const msg = String(labelErr?.stderr || labelErr?.message || '');
+          if (/label|not found/i.test(msg)) {
+            prCmd = await execFileAsync('gh', baseArgs, { cwd: runRoot, env: ghEnv, timeout: 60_000 });
+          } else {
+            throw labelErr;
+          }
+        }
+      } else {
+        prCmd = await execFileAsync('gh', baseArgs, { cwd: runRoot, env: ghEnv, timeout: 60_000 });
+      }
       log('info', `Pull Request created successfully: ${prCmd.stdout.trim()}`);
       report.pullRequest = { branch, url: prCmd.stdout.trim().split(/\s+/).pop(), tier: blast.tier, tierReasons: blast.reasons };
     } catch (ghErr: any) {
