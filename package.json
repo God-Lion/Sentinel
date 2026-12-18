@@ -8,6 +8,8 @@
   "scripts": {
     "start": "node scripts/start.mjs",
     "colab:update": "bash deploy/colab/update.sh",
+    "session:export": "tsx scripts/export_session_bundle.ts",
+    "board:reconcile": "tsx scripts/reconcile_board.ts",
     "dev": "vite",
     "server": "tsx src/server/index.ts",
     "daemon": "tsx src/core/daemon/run.ts",

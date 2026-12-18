@@ -15,6 +15,7 @@ import type { BoardService } from '../board/service.js';
 import type { BoardTask } from '../board/types.js';
 import { getGlobalPreferenceStore } from '../preferences/store.js';
 import { getWorkspaceRoot } from '../runtime/tools.js';
+import { exportSessionBundle, type SessionBundleResult } from '../utils/session_export.js';
 import { getRecentThreadTask } from './execution_commands.js';
 import { ASSISTANT_NAME } from './identity.js';
 
@@ -227,6 +228,53 @@ export function applyReplyFooter(text: string): string {
   return `${text.trimEnd()}\n\n${footer}`;
 }
 
+// ---- 4. Real Colab / local session-bundle export ----
+
+const SESSION_EXPORT_VERB_REGEX =
+  /\b(?:export|bundle|package|zip|tar|archive|dump|back\s*up|backup|snapshot|download|save)\b/i;
+
+const SESSION_EXPORT_TARGET_REGEX =
+  /\b(?:session(?:\s+(?:state|bundle|export|snapshot|data))?|colab\s+(?:session|state|bundle|memories|data|run)|(?:my\s+|your\s+|all\s+)?(?:memor(?:y|ies)|artifacts?|to-?dos?|run\s+state|board(?:\.db)?|chat(?:\.db)?|lessons?|preferences?|databases?)(?:\s*,?\s*(?:and\s+)?(?:memor(?:y|ies)|artifacts?|to-?dos?|run\s+state|logs?|board|chat|lessons?|preferences?|state|databases?))+|(?:memor(?:y|ies)|state|databases?)\s+(?:from\s+colab|for\s+(?:the\s+)?next\s+session))\b/i;
+
+export function isSessionExportRequest(text: string): boolean {
+  const trimmed = (text || '').trim();
+  if (!trimmed || trimmed.startsWith('/')) return false;
+  return SESSION_EXPORT_VERB_REGEX.test(trimmed) && SESSION_EXPORT_TARGET_REGEX.test(trimmed);
+}
+
+/** Runs the real session-bundle exporter and returns the actual archive path, download link, and CLI command. */
+export async function handleSessionExportRequest(options: {
+  root?: string;
+  exporter?: (opts: { rootDir?: string }) => Promise<SessionBundleResult>;
+} = {}): Promise<{ text: string; markdown: string }> {
+  const root = options.root ?? getWorkspaceRoot();
+  const runExport = options.exporter ?? exportSessionBundle;
+  try {
+    const result = await runExport({ rootDir: root });
+    const kb = (result.bytes / 1024).toFixed(1);
+    const dbNames = result.manifest.databases.map((d) => `\`${d.name}\``).join(', ') || '_none found_';
+    const logCount = result.manifest.logs.length;
+    const gitLine = result.manifest.git.available
+      ? `\`${result.manifest.git.branch}@${result.manifest.git.shortHead}\` (${result.manifest.git.dirtyFilesCount} dirty)`
+      : 'not a git repository';
+    const downloadPath = `/api/session/exports/${encodeURIComponent(result.bundleId)}`;
+    const mdLines = [
+      `**Session Bundle Exported (\`${result.bundleId}\`)**`,
+      `- **Archive Path:** \`${result.filePath}\` (${kb} KB, SHA-256: \`${result.sha256.slice(0, 16)}...\`)`,
+      `- **Download API:** \`GET ${downloadPath}\` (or \`GET /api/session/export\` for a fresh archive)`,
+      `- **Databases Included:** ${dbNames}`,
+      `- **Sanitized Logs:** ${logCount} file${logCount === 1 ? '' : 's'} (secrets redacted; \`.env\` and \`db/api-token\` excluded)`,
+      `- **Git State:** ${gitLine}`,
+      `- **CLI Command:** \`bash scripts/export_session_bundle.sh\` (or \`pnpm session:export\`)`,
+    ];
+    const markdown = mdLines.join('\n');
+    return { text: markdown.replace(/\*\*/g, '').replace(/`/g, ''), markdown };
+  } catch (err: any) {
+    const msg = `Session bundle export failed: ${err?.message ?? String(err)}. You can run \`bash scripts/export_session_bundle.sh\` or \`GET /api/session/export\` directly.`;
+    return { text: msg.replace(/`/g, ''), markdown: msg };
+  }
+}
+
 /** Combined dispatcher called from `handleGroundedReadQuery`. */
 export async function tryHandleGroundedAnswer(options: {
   trimmedText: string;
@@ -242,6 +290,13 @@ export async function tryHandleGroundedAnswer(options: {
   if (footerCmd) {
     onRouteChat();
     const res = handleReplyFooterCommand(footerCmd);
+    await reply(res.text, res.markdown);
+    return true;
+  }
+
+  if (isSessionExportRequest(trimmedText)) {
+    onRouteChat();
+    const res = await handleSessionExportRequest({ root });
     await reply(res.text, res.markdown);
     return true;
   }

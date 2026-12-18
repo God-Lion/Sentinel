@@ -38,10 +38,27 @@ export const ANAPHORIC_EDIT_FOLLOWUP_REGEX =
 export const EXTENDED_WORK_VERB_REGEX =
   /\b(?:draft|research|prepare|summari[sz]e|compile|compare|find|plan|audit|inspect|review|scan|reconcile|estimate|storyboard|provision|grant|design|debug|optimi[sz]e|improve|clean|export|proofread|break|assess|verify|test|upgrade|heal|conduct|perform|evaluate|write|migrate|tighten|polish|refine|rework|revise|trim|simplify)\b/i;
 
+/** Read-only explanation/elaboration turns ("go deeper", "explain through", "just the commit message") that belong in chat, not board tasks. */
+export const EXPLAIN_OR_QA_REGEX =
+  /\b(?:go\s+deeper|explain\s+(?:through|that|this|it|what|how|why|the\s+\w+)|walk\s+me\s+through|tell\s+me\s+(?:more|what\s+(?:it|that)\s+was\s+about)|break\s+(?:that|this|it)\s+down|elaborate(?:\s+on)?|just\s+(?:the\s+)?(?:commit|call\s+meet)\s+message)\b/i;
+
+/** Explicit instructions to queue/create a board task. */
+export const EXPLICIT_TASK_QUEUE_REGEX =
+  /\b(?:create\s+(?:a\s+|an\s+)?(?:board\s+)?task|queue\s+(?:it|this|that|a\s+task)|add\s+(?:it|this|that)\s+to\s+(?:the\s+)?(?:board|to-?do|backlog)|put\s+(?:it|this|that)\s+on\s+(?:the\s+)?(?:board|to-?do)|make\s+(?:a\s+)?(?:board\s+)?(?:task|ticket)|open\s+(?:a\s+)?(?:task|ticket))\b/i;
+
+/** True when a turn asks for an explanation or deeper walkthrough without explicitly asking to create/queue a task or mutate code. */
+export function isExplainOnlyTurn(text: string): boolean {
+  const trimmed = (text || '').trim();
+  if (!trimmed) return false;
+  if (EXPLICIT_TASK_QUEUE_REGEX.test(trimmed) || WORK_VERB_REGEX.test(trimmed)) return false;
+  return EXPLAIN_OR_QA_REGEX.test(trimmed);
+}
+
 /** True when a message carries an actionable work signal (verb, request phrase, Goal:, or @profile). */
 export function hasActionableWorkSignal(text: string): boolean {
   const trimmed = (text || '').trim();
   if (!trimmed) return false;
+  if (isExplainOnlyTurn(trimmed)) return false;
   return (
     WORK_VERB_REGEX.test(trimmed) ||
     ACTION_VERB_REGEX.test(trimmed) ||

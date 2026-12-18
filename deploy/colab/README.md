@@ -75,3 +75,18 @@ To also restart Ollama with updated GPU context/KV-cache settings (`OLLAMA_CONTE
 ```bash
 pnpm --dir /content/agent_pipline colab:update -- --restart-ollama --refresh-graph
 ```
+
+## Exporting Session State Before a Colab Runtime Reset
+
+Bundle WAL-safe snapshots of `db/{board,chat,memory,lessons,preferences,run_state,schedules,improvement}.db`, recent secret-redacted `logs/*.log` (plus `/content/{pipeline,ollama}.log` when present), `git status`/`HEAD`, and a SHA-256 `manifest.json` into a `.tar.gz` archive (excluding `.env` and `db/api-token`):
+
+```bash
+# Create bundle in db/exports/ and optionally copy to Google Drive
+bash /content/agent_pipline/scripts/export_session_bundle.sh --label colab --drive /content/drive/MyDrive/agent_pipline_sessions
+```
+
+Or download directly from the running API server:
+
+```bash
+curl -fL -H "x-pipeline-client: ui" http://127.0.0.1:8787/api/session/export -o session-bundle.tar.gz
+```

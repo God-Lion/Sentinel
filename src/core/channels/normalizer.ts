@@ -23,6 +23,7 @@ import {
   WORK_VERB_REGEX,
   ACTION_VERB_REGEX,
   hasActionableWorkSignal,
+  isExplainOnlyTurn,
 } from './patterns.js';
 
 /** Slash commands the gateway recognises. They are case-insensitive and may have arguments after a space. */
@@ -70,7 +71,7 @@ const CONVERSATIONAL_QUESTION_LEAD_REGEX =
   /^(?:what|which|who|whom|whose|why|how|when|where|is|are|am|was|were|do\s+you|does|did|have\s+you|has|would\s+you\s+think)\b/i;
 
 function isConversationalFallback(text: string): boolean {
-  if (PLEASANTRY_REGEX.test(text) || CASUAL_CHAT_REGEX.test(text) || READ_ONLY_FOLLOWUP_REGEX.test(text)) return true;
+  if (PLEASANTRY_REGEX.test(text) || CASUAL_CHAT_REGEX.test(text) || READ_ONLY_FOLLOWUP_REGEX.test(text) || isExplainOnlyTurn(text)) return true;
   if (IDENTITY_QUERY_REGEX.test(text) || WAKE_WORD_REGEX.test(text)) return true;
   const directWorkQuestion =
     REQUEST_PHRASE_REGEX.test(text) && (WORK_VERB_REGEX.test(text) || ACTION_VERB_REGEX.test(text));

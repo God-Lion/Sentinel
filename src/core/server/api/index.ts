@@ -15,6 +15,7 @@ import { scheduleRoutes } from './schedules.js';
 import { improvementRoutes } from './improvements.js';
 import { observabilityRoutes } from './observability.js';
 import { backupRoutes } from './backups.js';
+import { sessionExportRoutes } from './session_export.js';
 
 export { NEXT, APP_HEADER, type ApiContext, type ApiDeps, type ApiHandler } from './types.js';
 
@@ -34,4 +35,5 @@ export const API_HANDLERS: readonly ApiHandler[] = [
   observabilityRoutes,
   improvementRoutes,
   backupRoutes,
+  sessionExportRoutes,
 ];
