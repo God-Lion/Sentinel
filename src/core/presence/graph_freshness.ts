@@ -88,7 +88,7 @@ export class GraphFreshness {
    */
   observe(event: Happening): void {
     const changed =
-      event.kind === 'workspace.changed'
+      event.kind === 'workspace.changed' || event.kind === 'codebase.updated'
         ? event.files > 0
         : event.kind === 'run.finished' && event.status === 'EXECUTED_SUCCESSFULLY' && event.filesChanged > 0;
     if (!changed || !('workspace' in event) || !event.workspace) return;

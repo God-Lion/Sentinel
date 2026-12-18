@@ -288,7 +288,7 @@ describe('startPresence on a scheduler and a watch', () => {
       bus: new PresenceBus(),
       scheduler: { onEvent: (l) => ((emit = l), () => undefined) },
       watchRoots: () => [dir],
-      settings: { ...presenceSettings({}), liveGraphRefresh: false, watchWorkspace: true, watchDebounceMs: 30 },
+      settings: { ...presenceSettings({}), liveGraphRefresh: false, codebaseWatch: false, watchWorkspace: true, watchDebounceMs: 30 },
       log: () => undefined,
     });
     try {

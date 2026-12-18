@@ -78,6 +78,18 @@ export type PresenceEvent =
       failuresInRow: number;
     }
   | {
+      /** The repository's HEAD moved (pull, commit, checkout, merge): one digest per burst, built from `git diff base..head`. */
+      kind: 'codebase.updated';
+      workspace: string;
+      branch: string;
+      baseSha: string;
+      headSha: string;
+      commits: number;
+      files: number;
+      sample: string[];
+      subsystems: string[];
+    }
+  | {
       /** Files in a watched workspace changed (debounced: one event per burst). */
       kind: 'workspace.changed';
       workspace: string;

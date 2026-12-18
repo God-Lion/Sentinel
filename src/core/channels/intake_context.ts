@@ -13,6 +13,7 @@ import { getLessonStore } from '../memory/lessons.js';
 import { mnemoryClient } from '../memory/mnemory/client.js';
 import type { MnemoryArtifact } from '../memory/mnemory/types.js';
 import { getWorkspaceRoot } from '../runtime/tools.js';
+import { recentCodebaseChanges } from '../presence/codebase_watch.js';
 import { ownsThread } from './adapters/web.js';
 import { extractIntakeKeywords, gatherIntakeEnrichment } from './intake_enrichment.js';
 import type { IntakeArtifactRef, IntakeEnrichment, IntakeMemoryRef } from './intake_store.js';
@@ -26,6 +27,8 @@ export interface IntakeContextPacket {
   memories: IntakeMemoryRef[];
   summary: string;
   budgetChars: number;
+  /** One bounded line about what changed in the repository lately (a pull, a commit), when something did. */
+  codebaseChanges?: string;
 }
 
 export interface AssembleIntakeContextOptions {
@@ -267,13 +270,17 @@ async function gatherArtifacts(options: {
   return [...byId.values()].slice(0, 3);
 }
 
-function formatContextSummary(packet: Omit<IntakeContextPacket, 'summary' | 'budgetChars'>, budgetChars: number): string {
+function formatContextSummary(
+  packet: Omit<IntakeContextPacket, 'summary' | 'budgetChars'>,
+  budgetChars: number
+): string {
   const sections: string[] = [];
 
   if (packet.history.length > 0) {
     const lines = packet.history.slice(-4).map((t) => `- ${t.role}: ${clipText(t.content, 160)}`);
     sections.push(`History:\n${lines.join('\n')}`);
   }
+  if (packet.codebaseChanges) sections.push(`Recent codebase changes:\n- ${clipText(packet.codebaseChanges, 300)}`);
   if (packet.artifacts.length > 0) {
     const lines = packet.artifacts.map((a) => `- ${a.artifactId}: ${a.title}${a.summary ? ` — ${clipText(a.summary, 120)}` : ''}`);
     sections.push(`Artifacts:\n${lines.join('\n')}`);
@@ -326,8 +333,9 @@ export async function assembleIntakeContext(options: AssembleIntakeContextOption
   const memoryQuery = [combinedQuery || options.queryText, ...artifacts.map((a) => a.title)].filter(Boolean).join(' ');
   const memories = await gatherMemories(memoryQuery, workspaceRoot, timeoutMs);
 
-  const summary = formatContextSummary({ history, enrichment, artifacts, memories }, budgetChars);
-  return { history, enrichment, artifacts, memories, summary, budgetChars };
+  const codebaseChanges = recentCodebaseChanges(workspaceRoot, 300);
+  const summary = formatContextSummary({ history, enrichment, artifacts, memories, codebaseChanges }, budgetChars);
+  return { history, enrichment, artifacts, memories, summary, budgetChars, ...(codebaseChanges && { codebaseChanges }) };
 }
 
 /**

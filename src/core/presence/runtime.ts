@@ -13,6 +13,9 @@
  *   PIPELINE_GRAPH_REFRESH_DEBOUNCE_MS=20000
  *   PIPELINE_PRESENCE_WATCH=1              watches the workspace folder for file changes (opt-in)
  *   PIPELINE_PRESENCE_WATCH_DEBOUNCE_MS=2000
+ *   PIPELINE_CODEBASE_WATCH=0              turns off the passive awareness of repository updates (git HEAD moves); see codebase_watch.ts
+ *   PIPELINE_CODEBASE_WATCH_ROOTS=a,b      checkouts to watch (default: the workspace folder)
+ *   PIPELINE_CODEBASE_WATCH_POLL_MS=15000 / _DEBOUNCE_MS=3000 / _COOLDOWN_MS=60000
  */
 import type { Alerts } from '../board/alerts.js';
 import type { BoardService } from '../board/service.js';
@@ -22,6 +25,7 @@ import type { Scheduler } from '../scheduler/scheduler.js';
 import { getPresenceBus, type PresenceBus } from './bus.js';
 import { cardsFor } from './cards.js';
 import { GraphFreshness } from './graph_freshness.js';
+import { CodebaseWatcher, type CodebaseStore } from './codebase_watch.js';
 import { PresenceNotifier, parseQuietHours, renderNotice, type Notice, type QuietHours } from './notifier.js';
 import { SituationModel } from './situation.js';
 import { WorkspaceWatcher } from './workspace_watch.js';
@@ -37,6 +41,11 @@ export interface PresenceSettings {
   graphDebounceMs: number;
   watchWorkspace: boolean;
   watchDebounceMs: number;
+  codebaseWatch: boolean;
+  codebaseRoots: string[];
+  codebasePollMs: number;
+  codebaseDebounceMs: number;
+  codebaseCooldownMs: number;
 }
 
 const off = (raw: string | undefined) => /^(0|off|false|no|disabled?)$/i.test(raw?.trim() ?? '');
@@ -60,6 +69,11 @@ export function presenceSettings(env: NodeJS.ProcessEnv = process.env): Presence
     graphDebounceMs: num(env.PIPELINE_GRAPH_REFRESH_DEBOUNCE_MS, 20_000, 0),
     watchWorkspace: /^(1|on|true|yes)$/i.test(env.PIPELINE_PRESENCE_WATCH?.trim() ?? ''),
     watchDebounceMs: num(env.PIPELINE_PRESENCE_WATCH_DEBOUNCE_MS, 2000, 0),
+    codebaseWatch: !off(env.PIPELINE_CODEBASE_WATCH),
+    codebaseRoots: (env.PIPELINE_CODEBASE_WATCH_ROOTS ?? '').split(',').map((s) => s.trim()).filter(Boolean),
+    codebasePollMs: num(env.PIPELINE_CODEBASE_WATCH_POLL_MS, 15_000, 1000),
+    codebaseDebounceMs: num(env.PIPELINE_CODEBASE_WATCH_DEBOUNCE_MS, 3000, 0),
+    codebaseCooldownMs: num(env.PIPELINE_CODEBASE_WATCH_COOLDOWN_MS, 60_000, 0),
   };
 }
 
@@ -69,6 +83,7 @@ export interface PresenceRuntime {
   notifier: PresenceNotifier;
   graph?: GraphFreshness;
   watcher?: WorkspaceWatcher;
+  codebase?: CodebaseWatcher;
   settings: PresenceSettings;
   stop(): Promise<void>;
 }
@@ -84,7 +99,7 @@ export interface StartPresenceOptions {
   /** The chat channels a notice may also go to (`PIPELINE_PRESENCE_CHANNELS`). */
   adapterFor?: (id: ChannelId) => Pick<ChannelAdapter, 'connected' | 'send'> | undefined;
   /** Where the idle job keeps graph refresh times, so it does not redo a live refresh. */
-  graphStore?: { put(ns: string, key: string, value: unknown): void };
+  graphStore?: CodebaseStore;
   settings?: PresenceSettings;
   log?: (level: 'info' | 'warn', message: string) => void;
 }
@@ -191,16 +206,33 @@ export function startPresence(options: StartPresenceOptions = {}): PresenceRunti
     watcher.start();
   }
 
+  let codebase: CodebaseWatcher | undefined;
+  const codebaseRoots = settings.codebaseRoots.length ? () => settings.codebaseRoots : options.watchRoots;
+  if (settings.codebaseWatch && codebaseRoots) {
+    codebase = new CodebaseWatcher({
+      bus,
+      roots: codebaseRoots,
+      store: options.graphStore,
+      pollMs: settings.codebasePollMs,
+      debounceMs: settings.codebaseDebounceMs,
+      cooldownMs: settings.codebaseCooldownMs,
+      log: (level, message) => log(level, `codebase: ${message}`),
+    });
+    void codebase.start().catch((err) => log('warn', `codebase: could not start: ${(err as Error)?.message ?? err}`));
+  }
+
   const runtime: PresenceRuntime = {
     bus,
     situation,
     notifier,
     graph,
     watcher,
+    codebase,
     settings,
     async stop() {
       for (const stop of stops) stop();
       watcher?.stop();
+      codebase?.stop();
       notifier.stop();
       situation.stop();
       await graph?.stop();
