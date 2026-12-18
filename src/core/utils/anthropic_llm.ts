@@ -6,6 +6,8 @@ import { BaseLlm, type BaseLlmConnection, type LlmRequest, type LlmResponse } fr
 import { computePrefixHash, splitHandoffSystemPrompt } from '../app/handoffs.js';
 import { ProviderHttpError, parseRetryAfterHeader } from '../config/model_ring.js';
 import { toOpenAiTools } from './deepseek_llm.js';
+import { getRunScope } from '../runtime/run_scope.js';
+import { runTraceCollector } from '../telemetry/trace_store.js';
 
 export interface AnthropicOptions {
   model?: string;
@@ -192,6 +194,7 @@ export class AnthropicLlm extends BaseLlm {
     const cacheCreation = Number(usage?.cache_creation_input_tokens ?? 0);
     const cacheRead = Number(usage?.cache_read_input_tokens ?? 0);
     if (cacheCreation > 0 || cacheRead > 0) {
+      if (cacheRead > 0) runTraceCollector.recordPromptCacheRead(getRunScope()?.initiativeId, cacheRead);
       console.log(`[PromptCache] anthropic prefixHash=${prefixHash.slice(0, 12)} cache_read=${cacheRead} cache_created=${cacheCreation}`);
     }
     yield {

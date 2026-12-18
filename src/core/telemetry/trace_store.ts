@@ -170,6 +170,21 @@ export class RunTraceCollector {
     return traceId;
   }
 
+  /** Records prompt-cache read tokens onto the currently running agent span so RunScorecard aligns with [PromptCache]. */
+  recordPromptCacheRead(initiativeId: string | undefined, cacheReadTokens: number): void {
+    if (!initiativeId || !Number.isFinite(cacheReadTokens) || cacheReadTokens <= 0) return;
+    const trace = this.traces.get(initiativeId);
+    if (!trace) return;
+    const open = [...trace.spans].reverse().find((s) => s.kind === 'agent' && s.status === 'running');
+    if (!open) return;
+    const prev = Number(open.attributes?.cacheReadTokens ?? 0);
+    open.attributes = {
+      ...(open.attributes ?? {}),
+      promptCacheHit: true,
+      cacheReadTokens: prev + cacheReadTokens,
+    };
+  }
+
   recordServerEvent(initiativeId: string, event: ServerEvent): void {
     const trace = this.traces.get(initiativeId);
     if (!trace) return;

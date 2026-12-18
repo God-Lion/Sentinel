@@ -71,7 +71,40 @@ def colab_download(
     return True
 
 
-HTTP_ERROR_PATTERN = re.compile(r"(?:\bstatus[=:]?\s*|\|\s*)(400|500|502|503)\b")
+HTTP_ERROR_PATTERN = re.compile(r"(?:\bstatus[=:]?\s*|\|\s*)(400|401|403|404|429|500|502|503|504)\b")
+LOG_LEVEL_PATTERN = re.compile(r"\b(ERROR|FATAL|WARN|WARNING|INFO|DEBUG)\b")
+EXPLICIT_FAILURE_PATTERN = re.compile(
+    r"(?:ERR_MODULE_NOT_FOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|UnhandledPromiseRejection|"
+    r"\bTraceback\b|\bException\b|\bTypeError:|\bSyntaxError:|\bReferenceError:|"
+    r"\bgate=FAIL\b|\bstatus=(?:failed|FAILED_EXECUTION)\b|\bexitCode=[1-9]\d*|"
+    r"\bCommand refused:|\bRead refused:|\bWrite refused:|\bRun refused:|\bREFUSAL CIRCUIT BREAKER|"
+    r"\bROLLED_BACK\b|\bcrash(?:ed|ing)?\b|\bterminated unexpectedly\b)",
+    re.IGNORECASE,
+)
+REFUSAL_PATTERNS = {
+    "exploration_limit": re.compile(r"broad directory/search exploration limit", re.IGNORECASE),
+    "duplicate_read": re.compile(r"Read refused:", re.IGNORECASE),
+    "repeated_command": re.compile(r"Command refused:.*already ran", re.IGNORECASE),
+    "circuit_breaker": re.compile(r"REFUSAL CIRCUIT BREAKER|Policy circuit breaker", re.IGNORECASE),
+    "other_refusal": re.compile(r"\b(?:Write|Run|Command) refused:", re.IGNORECASE),
+}
+SCORECARD_PATTERN = re.compile(
+    r"\[Scorecard\]\s+gate=(\S+).*?tools=(\d+)/(\d+)\s+fail(?:,\s*(\d+)\s+repeats\s*\((\d+)%\))?.*?"
+    r"agent_p50=(\d+|n/a)(?:ms)?.*?cache_hits=(\d+)/(\d+)",
+    re.IGNORECASE,
+)
+PROMPT_CACHE_PATTERN = re.compile(r"\[PromptCache\].*?cache_read=(\d+)", re.IGNORECASE)
+AGENT_LATENCY_PATTERN = re.compile(
+    r"\[([A-Za-z0-9_]+Agent)\][^\n]*?(?:durationMs=|took\s+|\()(\d{2,7})\s*ms",
+    re.IGNORECASE,
+)
+
+
+def _percentile(sorted_vals: list[int], pct: float) -> int | None:
+    if not sorted_vals:
+        return None
+    idx = min(len(sorted_vals) - 1, max(0, int((pct / 100.0) * len(sorted_vals) + 0.999999) - 1))
+    return sorted_vals[idx]
 
 
 def pull_from_colab(
@@ -112,18 +145,89 @@ def parse_log_file(src_file: Path, tail_lines: int = 0) -> dict:
     model_events: list[dict] = []
     other_signals: list[dict] = []
 
+    refusals = {k: 0 for k in REFUSAL_PATTERNS}
+    scorecards: list[dict] = []
+    prompt_cache_hits = 0
+    prompt_cache_tokens = 0
+    agent_latencies: dict[str, list[int]] = {}
+
     for idx, line in enumerate(lines, start=start_idx + 1):
         entry = {"line": idx, "text": line}
         lower = line.lower()
 
-        if "error" in lower or "err=" in lower or "failed" in lower or HTTP_ERROR_PATTERN.search(line):
+        # Structured telemetry extraction (independent of severity)
+        if REFUSAL_PATTERNS["exploration_limit"].search(line):
+            refusals["exploration_limit"] += 1
+        elif REFUSAL_PATTERNS["duplicate_read"].search(line):
+            refusals["duplicate_read"] += 1
+        elif REFUSAL_PATTERNS["repeated_command"].search(line):
+            refusals["repeated_command"] += 1
+        elif REFUSAL_PATTERNS["circuit_breaker"].search(line):
+            refusals["circuit_breaker"] += 1
+        elif REFUSAL_PATTERNS["other_refusal"].search(line):
+            refusals["other_refusal"] += 1
+
+        sc = SCORECARD_PATTERN.search(line)
+        if sc:
+            scorecards.append({
+                "line": idx,
+                "gate": sc.group(1),
+                "tool_failed": int(sc.group(2)),
+                "tool_total": int(sc.group(3)),
+                "repeats": int(sc.group(4)) if sc.group(4) else 0,
+                "repeat_pct": int(sc.group(5)) if sc.group(5) else 0,
+                "agent_p50_ms": int(sc.group(6)) if sc.group(6).isdigit() else None,
+                "cache_hits": int(sc.group(7)),
+                "cache_total": int(sc.group(8)),
+            })
+
+        pc = PROMPT_CACHE_PATTERN.search(line)
+        if pc:
+            tokens = int(pc.group(1))
+            if tokens > 0:
+                prompt_cache_hits += 1
+                prompt_cache_tokens += tokens
+
+        al = AGENT_LATENCY_PATTERN.search(line)
+        if al:
+            agent_latencies.setdefault(al.group(1), []).append(int(al.group(2)))
+
+        # Severity classification: respect explicit INFO/WARN/ERROR tags so INFO tool calls
+        # mentioning "error" in a path or task title are not miscounted as errors.
+        level_match = LOG_LEVEL_PATTERN.search(line)
+        level = level_match.group(1).upper() if level_match else None
+        is_explicit_failure = bool(EXPLICIT_FAILURE_PATTERN.search(line) or HTTP_ERROR_PATTERN.search(line))
+
+        if level in ("ERROR", "FATAL") or is_explicit_failure:
             errors.append(entry)
-        elif "warn" in lower or "⚠" in line:
+        elif level in ("WARN", "WARNING") or "⚠" in line:
             warnings.append(entry)
-        elif any(k in lower for k in ("slm", "ollama", "gemma", "qwen", "inflight", "model")):
+        elif level == "INFO":
+            if any(k in lower for k in ("slm", "ollama", "gemma", "qwen", "inflight", "promptcache", "scorecard")):
+                model_events.append(entry)
+        elif "err=" in lower or "error:" in lower or "failed:" in lower:
+            errors.append(entry)
+        elif any(k in lower for k in ("slm", "ollama", "gemma", "qwen", "inflight", "model", "promptcache")):
             model_events.append(entry)
         elif SIGNAL_PATTERN.search(line):
             other_signals.append(entry)
+
+    agent_latency_summary = {}
+    for agent, vals in sorted(agent_latencies.items()):
+        vals_sorted = sorted(vals)
+        agent_latency_summary[agent] = {
+            "count": len(vals_sorted),
+            "p50_ms": _percentile(vals_sorted, 50),
+            "p95_ms": _percentile(vals_sorted, 95),
+            "max_ms": vals_sorted[-1],
+        }
+
+    total_refusals = sum(refusals.values())
+    avg_repeat_pct = (
+        round(sum(s["repeat_pct"] for s in scorecards) / len(scorecards), 1)
+        if scorecards
+        else None
+    )
 
     return {
         "source": str(src_file),
@@ -134,6 +238,16 @@ def parse_log_file(src_file: Path, tail_lines: int = 0) -> dict:
             "warnings": len(warnings),
             "model_events": len(model_events),
             "other_signals": len(other_signals),
+        },
+        "metrics": {
+            "refusals": {**refusals, "total": total_refusals},
+            "repeat_rate_pct": avg_repeat_pct,
+            "scorecards": scorecards[-10:],
+            "prompt_cache": {
+                "hits": prompt_cache_hits,
+                "cache_read_tokens": prompt_cache_tokens,
+            },
+            "agent_latency_ms": agent_latency_summary,
         },
         "tail": lines[-40:],
         "errors": errors[-50:],
@@ -242,11 +356,25 @@ def main() -> int:
             parsed = parse_log_file(dest, tail_lines=args.tail_lines)
             summary["files"].append(parsed)
 
+            metrics = parsed.get("metrics", {})
+            ref_total = metrics.get("refusals", {}).get("total", 0)
+            rep_pct = metrics.get("repeat_rate_pct")
+            pc = metrics.get("prompt_cache", {})
             md_lines.extend([
                 f"## `{rel}` ({parsed['total_lines']} lines)",
                 f"- Errors: **{parsed['counts']['errors']}** | Warnings: **{parsed['counts']['warnings']}** | Model/SLM lines: **{parsed['counts']['model_events']}**",
+                f"- Tool Refusals: **{ref_total}** | Avg Repeat Rate: **{f'{rep_pct}%' if rep_pct is not None else 'n/a'}** | PromptCache Hits: **{pc.get('hits', 0)}** ({pc.get('cache_read_tokens', 0)} tokens)",
                 "",
             ])
+
+            lat = metrics.get("agent_latency_ms") or {}
+            if lat:
+                md_lines.append("### Per-Agent Latency (ms)")
+                for agent_name, stats in lat.items():
+                    md_lines.append(
+                        f"- `{agent_name}`: count={stats['count']}, p50={stats['p50_ms']}ms, p95={stats['p95_ms']}ms, max={stats['max_ms']}ms"
+                    )
+                md_lines.append("")
 
             if parsed["errors"]:
                 md_lines.append("### Recent Errors / Failures")

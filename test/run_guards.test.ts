@@ -3,7 +3,10 @@ import { delimiter, resolve } from 'node:path';
 import {
   bashRunsFullSuite,
   checkConfigRewrite,
+  gateBashCommand,
+  gateFileRead,
   gateVerification,
+  invalidateFileRead,
   isFullSuiteCommand,
   isTypecheckOrBuild,
   resetRunGuards,
@@ -150,5 +153,22 @@ describe('autonomic self-reflection', () => {
   it('names a target the improver routes (a bare src/core/ matched none and failed every reflection)', () => {
     expect(() => parseEngineTarget('src/core/')).toThrow();
     expect(parseEngineTarget('src/core/runtime')).toMatchObject({ target: 'src/core/runtime' });
+  });
+});
+
+describe('refusal circuit breaker', () => {
+  it('escalates after 2 consecutive tool refusals and resets on an allowed read or edit', () => {
+    expect(gateFileRead('src/a.ts', 0)).toBeNull();
+    expect(gateFileRead('src/a.ts', 0)).toBeNull();
+    const firstRefusal = gateFileRead('src/a.ts', 0);
+    expect(firstRefusal).toMatch(/Read refused:/);
+    expect(firstRefusal).not.toMatch(/REFUSAL CIRCUIT BREAKER/);
+
+    const secondRefusal = gateFileRead('src/a.ts', 0);
+    expect(secondRefusal).toMatch(/REFUSAL CIRCUIT BREAKER \(2 consecutive tool refusals\)/);
+
+    invalidateFileRead('src/a.ts');
+    expect(gateFileRead('src/a.ts', 0)).toBeNull();
+    expect(gateBashCommand('git status')).toBeNull();
   });
 });

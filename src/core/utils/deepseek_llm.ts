@@ -7,6 +7,8 @@ import { BaseLlm, type BaseLlmConnection, type LlmRequest, type LlmResponse } fr
 import { computePrefixHash, splitHandoffSystemPrompt } from '../app/handoffs.js';
 import { ProviderHttpError, parseRetryAfterHeader } from '../config/model_ring.js';
 import { SlmRefusedError, currentLane, engineForBaseUrl, getSlmScheduler, markQueuedForModel } from '../models/slm_lanes.js';
+import { getRunScope } from '../runtime/run_scope.js';
+import { runTraceCollector } from '../telemetry/trace_store.js';
 
 export type OpenAiCompatProvider = 'deepseek' | 'local' | 'groq' | 'openrouter' | 'huggingface' | 'cerebras' | 'mistral' | 'cloudflare';
 
@@ -545,6 +547,7 @@ export class DeepSeekLlm extends BaseLlm {
       const existing = (r as { customMetadata?: Record<string, unknown> }).customMetadata ?? {};
       const cacheRead = Number(existing.cacheReadInputTokens ?? 0);
       if (cacheRead > 0 && !(r as { partial?: boolean }).partial) {
+        runTraceCollector.recordPromptCacheRead(getRunScope()?.initiativeId, cacheRead);
         console.log(`[PromptCache] ${this.provider} prefixHash=${prefixHash.slice(0, 12)} cache_read=${cacheRead}`);
       }
       return { ...r, customMetadata: { ...existing, provider: this.provider, prefixHash } } as LlmResponse;

@@ -149,7 +149,13 @@ export function computeRunScorecard(
         }
       } else if (span.kind === 'agent' && span.status !== 'running') {
         totalNodes++;
-        if (span.attributes?.cached === true) cachedNodes++;
+        if (
+          span.attributes?.cached === true ||
+          span.attributes?.promptCacheHit === true ||
+          Number(span.attributes?.cacheReadTokens ?? 0) > 0
+        ) {
+          cachedNodes++;
+        }
         if (typeof span.durationMs === 'number' && Number.isFinite(span.durationMs)) {
           agentDurations.push(span.durationMs);
         }

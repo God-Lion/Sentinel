@@ -28,6 +28,8 @@ interface GuardState {
   explorationCalls: number;
   /** Policy-denied write attempts per normalized path. */
   deniedWrites: Map<string, number>;
+  /** Consecutive tool refusals (exploration limit, duplicate read, repeated command) in this run. */
+  consecutiveRefusals: number;
 }
 
 const newState = (): GuardState => ({
@@ -38,6 +40,7 @@ const newState = (): GuardState => ({
   readCounts: new Map(),
   explorationCalls: 0,
   deniedWrites: new Map(),
+  consecutiveRefusals: 0,
 });
 const scoped = new WeakMap<RunScope, GuardState>();
 let unscoped = newState();
@@ -259,6 +262,19 @@ export function gateVerification(command: string): VerificationGate {
 const BROAD_EXPLORE_REGEX =
   /(?:^|[;&|]\s*)(?:ls\s+[^\n]*-[a-zA-Z]*R|find\s+(?:\.|\S+)\b|(?:grep|rg)\s+[^\n]*-[a-zA-Z]*[rR]|tree\b)/;
 
+function recordRefusal(baseReason: string, env: NodeJS.ProcessEnv = process.env): string {
+  const s = state();
+  s.consecutiveRefusals += 1;
+  const breakerLimit = limit('PIPELINE_REFUSAL_CIRCUIT_LIMIT', 2, env);
+  if (breakerLimit > 0 && s.consecutiveRefusals >= breakerLimit) {
+    return (
+      `REFUSAL CIRCUIT BREAKER (${s.consecutiveRefusals} consecutive tool refusals): ${baseReason} ` +
+      `STOP retrying tool variations immediately. Summarize your current findings from context, apply your concrete edit, or call escalate_to_frontier / report the blocker.`
+    );
+  }
+  return baseReason;
+}
+
 /**
  * Caps identical repeated `run_bash` commands and excessive broad `ls -R` / `find` / `grep -r`
  * loops within a single run. Returns a refusal message or null when allowed.
@@ -270,9 +286,10 @@ export function gateBashCommand(command: string, env: NodeJS.ProcessEnv = proces
   if (repeatMax > 0) {
     const count = s.commandCounts.get(normalized) ?? 0;
     if (count >= repeatMax) {
-      return (
+      return recordRefusal(
         `Command refused: you already ran "${normalized.slice(0, 120)}" ${count} times in this run. ` +
-        `Use the earlier output instead of repeating the same command, or try a targeted read/edit.`
+          `Use the earlier output instead of repeating the same command, or try a targeted read/edit.`,
+        env
       );
     }
     s.commandCounts.set(normalized, count + 1);
@@ -281,14 +298,16 @@ export function gateBashCommand(command: string, env: NodeJS.ProcessEnv = proces
   const exploreMax = limit('PIPELINE_EXPLORE_LIMIT', 8, env);
   if (exploreMax > 0 && BROAD_EXPLORE_REGEX.test(normalized)) {
     if (s.explorationCalls >= exploreMax) {
-      return (
+      return recordRefusal(
         `Command refused: broad directory/search exploration limit (${exploreMax}) reached for this run. ` +
-        `Use read_workspace_file / list_workspace_directory on specific paths, or report the missing file as a blocker.`
+          `Use read_workspace_file / list_workspace_directory on specific paths, or report the missing file as a blocker.`,
+        env
       );
     }
     s.explorationCalls += 1;
   }
 
+  s.consecutiveRefusals = 0;
   return null;
 }
 
@@ -306,19 +325,23 @@ export function gateFileRead(filePath: string, offset = 0, env: NodeJS.ProcessEn
   const key = `${normalizeGuardPath(filePath)}::${Math.max(0, Math.floor(offset))}`;
   const count = s.readCounts.get(key) ?? 0;
   if (count >= max) {
-    return (
+    return recordRefusal(
       `Read refused: '${filePath}' at offset ${offset} was already read ${count} times in this run with no intervening edits. ` +
-      `Use the content already in context, advance the offset, or proceed to editing.`
+        `Use the content already in context, advance the offset, or proceed to editing.`,
+      env
     );
   }
   s.readCounts.set(key, count + 1);
+  s.consecutiveRefusals = 0;
   return null;
 }
 
 /** Clears cached read counts for a file after it is written so re-reading reflects the new contents. */
 export function invalidateFileRead(filePath: string): void {
   const prefix = `${normalizeGuardPath(filePath)}::`;
-  const reads = state().readCounts;
+  const s = state();
+  s.consecutiveRefusals = 0;
+  const reads = s.readCounts;
   for (const key of reads.keys()) {
     if (key.startsWith(prefix)) reads.delete(key);
   }

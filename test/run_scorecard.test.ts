@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { computeRunScorecard, formatRunScorecardLog } from '../src/core/telemetry/scorecard.js';
-import type { RunTrace } from '../src/core/telemetry/trace_store.js';
+import { RunTraceCollector, type RunTrace } from '../src/core/telemetry/trace_store.js';
 
 describe('Wave 4: 3-metric run scorecard & archetype telemetry', () => {
   it('returns null percentages and empty byArchetype on empty inputs without NaN', () => {
@@ -82,5 +82,20 @@ describe('Wave 4: 3-metric run scorecard & archetype telemetry', () => {
     expect(logLine).toContain('[Scorecard] gate=PASS archetype=CODE_CHANGE attempts=2 dur=42500ms');
     expect(logLine).toContain('1/4 fail, 1 repeats (50%)');
     expect(logLine).toContain('cache_hits=1/2');
+  });
+
+  it('reconciles PromptCache cache_read hits onto agent spans in RunScorecard', () => {
+    const collector = new RunTraceCollector(() => 1000);
+    collector.startTrace('init-pc-1', 'godlion', 'Prompt cache test');
+    collector.recordServerEvent('init-pc-1', { type: 'node', name: 'SoftwareEngineerAgent', kind: 'agent', status: 'started' });
+    collector.recordPromptCacheRead('init-pc-1', 2048);
+    collector.recordServerEvent('init-pc-1', { type: 'node', name: 'SoftwareEngineerAgent', kind: 'agent', status: 'completed' });
+    collector.finishTrace('init-pc-1', 'completed');
+
+    const trace = collector.getTrace('init-pc-1')!;
+    const sc = computeRunScorecard([trace], [{ status: 'EXECUTED_SUCCESSFULLY', gatePassed: true, attempts: 1 }]);
+    expect(sc.promptEfficiency.cachedNodes).toBe(1);
+    expect(sc.promptEfficiency.totalNodes).toBe(1);
+    expect(sc.promptEfficiency.cacheHitPct).toBe(100);
   });
 });
