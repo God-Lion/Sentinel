@@ -68,6 +68,10 @@ def main() -> int:
 
     stop_existing()
 
+    ssh_script = root / "deploy" / "colab" / "setup_github_ssh.sh"
+    if ssh_script.is_file():
+        subprocess.run(["bash", str(ssh_script), "--restore-only"], cwd=str(root), check=False)
+
     env = os.environ.copy()
     env["PIPELINE_UI_HOST"] = "0.0.0.0"
     env["PIPELINE_UI_PORT"] = str(args.port)

@@ -228,5 +228,6 @@ if [ -z "$(git config user.email 2>/dev/null || true)" ]; then
   git config user.email "synthetic-brain@users.noreply.github.com"
 fi
 git config push.autoSetupRemote true
+bash "${SCRIPT_DIR}/setup_github_ssh.sh" --restore-only || true
 
 echo "✔ Colab setup complete. Run: python3 deploy/colab/start.py --tunnel"
