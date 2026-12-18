@@ -157,15 +157,22 @@ export type AIOrbFaceProps = {
 };
 
 /**
- * The two stops feed Orb's palette rather than a two-stop gradient, and a
- * palette needs range. A pair within eight points of lightness of each other
- * gives the marbled interior nothing to marble between and reads as a flat
- * fill. Saturated against near-white is what makes the flow visible.
+ * State-driven orb palettes: deep, eye-comfortable violet/indigo gradients with
+ * crisp dark pill eyes and zero interior smudges.
  */
 const DEFAULT_COLORS = {
-  body: 'oklch(72% 0.21 322)',
-  bodyEdge: 'oklch(97% 0.02 322)',
-  feature: 'oklch(24% 0.03 280)',
+  body: '#6347d9',
+  bodyEdge: '#b7a6ff',
+  feature: '#141126',
+};
+
+const STATE_PALETTE: Partial<Record<AIState, { body: string; bodyEdge: string }>> = {
+  idle: { body: '#5a45cc', bodyEdge: '#a799f7' },
+  listening: { body: '#4c5bd4', bodyEdge: '#93b4ff' },
+  thinking: { body: '#6347d9', bodyEdge: '#b7a6ff' },
+  streaming: { body: '#6b4de0', bodyEdge: '#99d6ea' },
+  done: { body: '#4a6fd1', bodyEdge: '#8ae3c8' },
+  error: { body: '#9b3d63', bodyEdge: '#f3a4be' },
 };
 
 /**
@@ -181,7 +188,8 @@ const AIOrbFace = ({ 'aria-label': ariaLabel, amplitude, className, colors, gaze
   const shouldReduceMotion = useReducedMotion();
   const amplitudeValue = useAmplitudeValue(amplitude);
   const stateMotion = getAIStateMotion(state);
-  const finalColors = { ...DEFAULT_COLORS, ...colors };
+  const statePalette = STATE_PALETTE[state];
+  const finalColors = { ...DEFAULT_COLORS, ...statePalette, ...colors };
 
   // Gradient ids must be unique per instance, or a second face on the page
   // silently repaints the first one's body.
@@ -460,36 +468,22 @@ const AIOrbFace = ({ 'aria-label': ariaLabel, amplitude, className, colors, gaze
           position: 'absolute',
           top: `${bodyInset}%`,
           width: `${bodySpan}%`,
+          zIndex: 1,
         }}
       >
-        {/* Painted understudy for the shader: the canvas Orb below redraws on
-            every resize observer tick, and if it is ever briefly empty (first
-            paint, a dropped frame) this circle sits exactly under the sphere
-            so the body never shows as a pair of floating eyes. */}
-        <div
-          aria-hidden
-          style={{
-            background: `radial-gradient(circle at 34% 30%, ${finalColors.bodyEdge}, ${finalColors.body} 72%)`,
-            borderRadius: '50%',
-            inset: `${(1 - ORB_SPHERE_FRACTION) * 50}%`,
-            position: 'absolute',
-          }}
-        />
         <Orb
           colors={[finalColors.body, finalColors.bodyEdge]}
-          // Speaking stirs the interior, so the character looks like it is
-          // doing something inside rather than only changing size.
           flow={0.6 + energy * 0.36}
-          // The halo would spill past the silhouette the features sit against.
-          glow={0}
+          glow={state === 'listening' || state === 'streaming' ? 0.22 : 0.14}
           size='100%'
-          turbulence={0.4 + energy * 0.32}
+          turbulence={0.2 + energy * 0.2}
         />
       </motion.div>
       <motion.svg
         animate={bodyControls}
         aria-hidden={ariaLabel ? undefined : true}
         aria-label={ariaLabel}
+        data-testid='voice-orb-face-plane'
         ref={svgRef}
         role={ariaLabel ? 'img' : undefined}
         style={{
@@ -499,6 +493,7 @@ const AIOrbFace = ({ 'aria-label': ariaLabel, amplitude, className, colors, gaze
           overflow: 'visible',
           position: 'absolute',
           width: '100%',
+          zIndex: 2,
         }}
         viewBox={`0 0 ${VIEWBOX} ${VIEWBOX}`}
       >

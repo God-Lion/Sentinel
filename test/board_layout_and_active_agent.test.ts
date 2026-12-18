@@ -289,4 +289,18 @@ describe('BoardScreen horizontal Kanban rail & active-agent layout contracts', (
     expect(app).toContain('top: 0');
     expect(app).toContain("aria-label='Open live logs'");
   });
+
+  it('renders a clean smudge-free voice orb with an isolated face plane above the outer halo', () => {
+    const orb = readUi('components/smoothui/smoothui/components/orb.tsx');
+    const face = readUi('components/smoothui/components/ai-orb-face.tsx');
+
+    expect(orb).not.toContain('BLOBS');
+    expect(orb).not.toContain('filter: `blur(');
+    expect(orb).toContain("pointerEvents: 'none'");
+    expect(orb).toContain('useReducedMotion');
+
+    expect(face).toContain('STATE_PALETTE');
+    expect(face).toContain("data-testid='voice-orb-face-plane'");
+    expect(face).toContain('zIndex: 2');
+  });
 });
