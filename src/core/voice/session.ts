@@ -523,11 +523,7 @@ export class VoiceSession {
 
   /** Whether what was heard is something to act on: words, not a hesitation, not a nod (unless the last answer asked something). */
   private understood(text: string, confidence: number | undefined): boolean {
-    return !isTranscriptNoise(text, {
-      confidence,
-      minConfidence: this.minConfidence,
-      allowBackchannel: Boolean(this.held || this.lastAskedQuestion),
-    });
+    return !isTranscriptNoise(text, { confidence, minConfidence: this.minConfidence, allowBackchannel: Boolean(this.held || this.lastAskedQuestion) });
   }
 
   /** The answer for what was said: the question is shown as heard, then a turn is begun. */

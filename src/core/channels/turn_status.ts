@@ -6,7 +6,7 @@
  * announced if the turn is still going after `delayMs`, so a reflex reply is not preceded by a flash of "Reading your message...".
  */
 
-export type ChatStage = 'understanding' | 'checking' | 'thinking';
+export type ChatStage = 'understanding' | 'checking' | 'thinking' | 'route:chat' | 'route:clarify' | 'route:board' | 'route:command';
 
 export interface ChatStatus {
   stage: ChatStage;
@@ -17,6 +17,10 @@ export const STAGE_TEXT: Record<ChatStage, string> = {
   understanding: 'Reading your message…',
   checking: 'Checking the system…',
   thinking: 'Thinking it through…',
+  'route:chat': 'Replying…',
+  'route:clarify': 'Clarifying scope…',
+  'route:board': 'Queuing on board…',
+  'route:command': 'Running command…',
 };
 
 /** The longest a turn keeps announcing stages (the web channel gives up on a turn long before this). */
