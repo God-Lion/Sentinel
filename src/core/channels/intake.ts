@@ -34,6 +34,7 @@ import {
   parseIntakeConfirmation,
 } from './intake_assessment.js';
 import { tryHandleDraftAction } from './intake_actions.js';
+import { findDuplicateBoardTask, parseExecutionRequest, rememberThreadTask, replyWithImmediateLaunch, replyWithReusedTask } from './execution_commands.js';
 import {
   intakeKeyOf,
   type IntakeArtifactRef,
@@ -184,13 +185,21 @@ async function commitDraftToBoard(
   draft: IntakeDraft,
   msg: InboundMessage | undefined,
   reply: IntakeReply,
-  options: { rawDescription?: string } = {}
+  options: { rawDescription?: string; executeNow?: boolean } = {}
 ): Promise<void> {
   const targetApp = draft.targetProfile ?? deps.defaultApp ?? (deps.launcher ? deps.launcher.defaultApp() : 'assistant');
   const description = options.rawDescription ?? buildNormalizedDescription(draft);
 
   if (deps.board) {
     try {
+      const dup = findDuplicateBoardTask(deps.board, draft.title, targetApp, { now: deps.clock() });
+      if (dup) {
+        deps.intakeStore.delete(draft.key);
+        rememberThreadTask(draft.key, dup.task.id, dup.task.title, deps.clock());
+        await replyWithReusedTask(deps.board, dup.task, Boolean(options.executeNow), reply);
+        return;
+      }
+
       const guest = msg ? deps.guestOf(msg) : [];
       const assignee = resolveBoardAssignee(deps, draft, targetApp);
       const isConvert = draft.source === 'convert_to_task';
@@ -213,6 +222,11 @@ async function commitDraftToBoard(
       );
 
       deps.intakeStore.delete(draft.key);
+      rememberThreadTask(draft.key, task.id, task.title, deps.clock());
+      if (options.executeNow) {
+        await replyWithImmediateLaunch(deps.board, task, reply);
+        return;
+      }
       const msgOut = isConvert
         ? formatConvertedConfirmation(task, targetApp, deps.defaultApp, draft.isHighImpact)
         : sensoryResponder.formatInitiativeConfirmation(task.id, task.title);
@@ -640,7 +654,8 @@ async function promoteConfirmedDraft(
   draft: IntakeDraft,
   msg: InboundMessage,
   reply: IntakeReply,
-  targetProfile?: string
+  targetProfile?: string,
+  executeNow = false
 ): Promise<{ handled: boolean; created: boolean }> {
   if (targetProfile) {
     draft.targetProfile = targetProfile;
@@ -654,7 +669,7 @@ async function promoteConfirmedDraft(
     await reply(prompt.text, prompt.markdown);
     return { handled: true, created: false };
   }
-  await commitDraftToBoard(deps, draft, msg, reply);
+  await commitDraftToBoard(deps, draft, msg, reply, { executeNow });
   return { handled: true, created: true };
 }
 
@@ -691,6 +706,11 @@ export async function handlePendingDraftReply(
   );
   if (handledAction) {
     return { handled: true, created: false };
+  }
+
+  const execReq = parseExecutionRequest(text);
+  if (execReq?.kind === 'execute_latest') {
+    return promoteConfirmedDraft(deps, draft, msg, reply, undefined, true);
   }
 
   const confirmation = parseIntakeConfirmation(text, knownProfiles);

@@ -14,6 +14,15 @@ export * from './slm_dispatcher.js';
 export * from './intake_store.js';
 export * from './intake_enrichment.js';
 export { formatDraftPreview, parseDraftAction, type DraftAction } from './intake_actions.js';
+export {
+  clearThreadTasks,
+  findDuplicateBoardTask,
+  handleExecutionRequest,
+  parseExecutionRequest,
+  rememberThreadTask,
+  taskFingerprint,
+  type ExecutionRequest,
+} from './execution_commands.js';
 export * from './intake_context.js';
 export * from './intake_assessment.js';
 export * from './intake.js';

@@ -1,0 +1,287 @@
+/**
+ * Deterministic execution & backlog commands, thread-scoped task tracking, and semantic task deduplication.
+ *
+ * Prevents three failure modes in chat/voice:
+ *  1. "execute it" / "run what's in the backlog" falling into free-form chat and hallucinating a start.
+ *  2. Losing track of the task just created in the current thread when the user says "execute it".
+ *  3. Spawning duplicate board tasks for repeated requests like "analyse your own codebase".
+ */
+import type { BoardService } from '../board/service.js';
+import type { BoardTask } from '../board/types.js';
+
+export type ExecutionRequest =
+  | { kind: 'run_task'; taskId: string }
+  | { kind: 'run_backlog'; pickFirst: boolean }
+  | { kind: 'execute_latest' };
+
+const RUN_TASK_ID_REGEX =
+  /^(?:please\s+)?(?:execute|run|start|launch|kick\s*off)\s+(?:task\s+)?(TASK-[A-Z0-9]{3,})\b/i;
+
+const RUN_BACKLOG_REGEX =
+  /^(?:please\s+)?(?:execute|run|start|launch|kick\s*off|process|work\s+on)\s+(?:(?:what(?:'s|\s+is)\s+in|everything\s+in|all\s+in|the\s+item\s+in|the\s+task\s+in|the\s+top|the\s+first|the\s+next|top|first|next)?\s*(?:the\s+)?backlog(?:\s+(?:item|task|items|tasks))?)\W*$/i;
+
+const PICK_FIRST_BACKLOG_REGEX = /\b(?:top|first|next)\b/i;
+
+const EXECUTE_LATEST_REGEX =
+  /^(?:(?:please|ok(?:ay)?|yes|yeah|yep|go\s+ahead(?:\s+and)?|started?,?\s+i\s+mean)\s+)*(?:executed?|run|started?|launch(?:ed)?|kick\s*off)(?:\s+(?:it|that|this|the\s+task|that\s+task|the\s+last\s+task))?(?:\s+(?:now|immediately|right\s+now|please))?\W*$/i;
+
+/** Parses explicit natural-language execution commands (`execute it`, `run what's in the backlog`, `run TASK-...`). */
+export function parseExecutionRequest(text: string): ExecutionRequest | undefined {
+  const trimmed = (text || '').trim();
+  if (!trimmed || trimmed.startsWith('/')) return undefined;
+
+  const idMatch = RUN_TASK_ID_REGEX.exec(trimmed);
+  if (idMatch) return { kind: 'run_task', taskId: idMatch[1].toUpperCase() };
+
+  if (RUN_BACKLOG_REGEX.test(trimmed)) {
+    return { kind: 'run_backlog', pickFirst: PICK_FIRST_BACKLOG_REGEX.test(trimmed) };
+  }
+
+  if (EXECUTE_LATEST_REGEX.test(trimmed)) {
+    return { kind: 'execute_latest' };
+  }
+
+  return undefined;
+}
+
+// ---- Thread-scoped recent task tracking ----
+
+const RECENT_TASK_TTL_MS = 30 * 60 * 1000;
+const recentTasks = new Map<string, { taskId: string; title: string; at: number }>();
+
+/** Remembers the most recently created or reused board task for a chat thread/session. */
+export function rememberThreadTask(threadKey: string, taskId: string, title: string, now = Date.now()): void {
+  recentTasks.set(threadKey, { taskId, title, at: now });
+}
+
+/** Returns the most recently created/reused task in this thread if still within TTL. */
+export function getRecentThreadTask(threadKey: string, now = Date.now()): { taskId: string; title: string } | undefined {
+  const entry = recentTasks.get(threadKey);
+  if (!entry) return undefined;
+  if (now - entry.at > RECENT_TASK_TTL_MS) {
+    recentTasks.delete(threadKey);
+    return undefined;
+  }
+  return { taskId: entry.taskId, title: entry.title };
+}
+
+export function clearThreadTasks(): void {
+  recentTasks.clear();
+}
+
+// ---- Semantic / fingerprint task deduplication ----
+
+const POLITE_LEAD = /^(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+)?(?:help\s+me\s+)?/i;
+const STOP_WORDS = new Set(['the', 'a', 'an', 'your', 'our', 'my', 'own', 'this', 'that', 'please', 'for', 'of', 'to', 'in', 'on']);
+
+/** Normalizes a task title into a stable comparison fingerprint (handling UK/US spelling & polite prefixes). */
+export function taskFingerprint(title: string): string {
+  const cleaned = (title || '')
+    .toLowerCase()
+    .replace(POLITE_LEAD, '')
+    .replace(/\banalyse\b/g, 'analyze')
+    .replace(/\bsummarise\b/g, 'summarize')
+    .replace(/\boptimise\b/g, 'optimize')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length > 1 && !STOP_WORDS.has(w));
+  return cleaned.join(' ');
+}
+
+const OPEN_STATUSES = new Set(['backlog', 'todo', 'running', 'awaiting_approval']);
+const DEFAULT_DONE_COOLDOWN_MS = 10 * 60 * 1000;
+
+/**
+ * Finds an existing open task (or very recently completed task within cooldown) matching the same
+ * semantic fingerprint so repeated chat/voice requests reuse it instead of spawning duplicates.
+ */
+export function findDuplicateBoardTask(
+  board: Pick<BoardService, 'snapshot'>,
+  title: string,
+  targetApp?: string,
+  options: { now?: number; doneCooldownMs?: number } = {}
+): { task: BoardTask; reason: 'open' | 'recent_done' } | undefined {
+  const fp = taskFingerprint(title);
+  if (!fp || fp.length < 6) return undefined;
+
+  const now = options.now ?? Date.now();
+  const cooldownMs = options.doneCooldownMs ?? DEFAULT_DONE_COOLDOWN_MS;
+  const tasks = board.snapshot().tasks;
+
+  // 1. Prefer an open task with matching fingerprint
+  const open = tasks.find((t) => {
+    if (!OPEN_STATUSES.has(t.status)) return false;
+    if (targetApp && t.app !== targetApp) return false;
+    return taskFingerprint(t.title) === fp;
+  });
+  if (open) return { task: open, reason: 'open' };
+
+  // 2. Otherwise check recently completed tasks within cooldown window
+  if (cooldownMs > 0) {
+    const recentDone = tasks.find((t) => {
+      if (t.status !== 'done') return false;
+      if (targetApp && t.app !== targetApp) return false;
+      const finishedMs = t.finishedAt ? Date.parse(t.finishedAt) : 0;
+      return finishedMs > 0 && now - finishedMs <= cooldownMs && taskFingerprint(t.title) === fp;
+    });
+    if (recentDone) return { task: recentDone, reason: 'recent_done' };
+  }
+
+  return undefined;
+}
+
+// ---- Truthful execution launcher ----
+
+const CLAIMABLE_STATUSES = new Set(['backlog', 'todo']);
+
+function formatBacklogList(tasks: BoardTask[]): { text: string; markdown: string } {
+  const lines = tasks.slice(0, 8).map((t) => `- ${t.id} (${t.app}): ${t.title}`);
+  const mdLines = tasks.slice(0, 8).map((t) => `- \`${t.id}\` (${t.app}): **${t.title}**`);
+  const text = `There are ${tasks.length} backlog tasks:\n${lines.join('\n')}\nReply "run <TASK-ID>" or "run top backlog item" to start one.`;
+  const markdown = `📋 **Backlog (${tasks.length})**\n${mdLines.join('\n')}\n\nReply **run \`<TASK-ID>\`** or **run top backlog item** to start one.`;
+  return { text, markdown };
+}
+
+function tryLaunchTask(
+  board: Pick<BoardService, 'run'>,
+  task: BoardTask
+): { ok: true; initiativeId: string; text: string; markdown: string } | { ok: false; text: string } {
+  try {
+    const { initiativeId } = board.run(task.id, 'human');
+    const text = `Started "${task.title}" (${task.id}, run ${initiativeId}, profile: ${task.app}).`;
+    const markdown = `🚀 **Started** \`${task.id}\` — **${task.title}**\n- **Run ID:** \`${initiativeId}\`\n- **Profile:** \`${task.app}\``;
+    return { ok: true, initiativeId, text, markdown };
+  } catch (err: any) {
+    return { ok: false, text: `Could not start ${task.id} ("${task.title}"): ${err?.message ?? err}` };
+  }
+}
+
+export interface ExecuteRequestOptions {
+  req: ExecutionRequest;
+  board?: Pick<BoardService, 'get' | 'snapshot' | 'run'>;
+  threadKey: string;
+  reply: (text: string, markdown?: string) => Promise<void>;
+  now?: number;
+}
+
+/**
+ * Executes an explicit user execution/backlog command truthfully: never claims work started
+ * unless `board.run()` actually returns an `initiativeId`.
+ */
+export async function handleExecutionRequest(options: ExecuteRequestOptions): Promise<{ launched: boolean; taskId?: string; initiativeId?: string }> {
+  const { req, board, threadKey, reply } = options;
+  if (!board) {
+    await reply('The task board is not enabled on this server, so there is nothing to execute.');
+    return { launched: false };
+  }
+
+  if (req.kind === 'run_task') {
+    let task: BoardTask;
+    try {
+      task = board.get(req.taskId);
+    } catch {
+      await reply(`Could not find task ${req.taskId} on the board.`);
+      return { launched: false };
+    }
+    const res = tryLaunchTask(board, task);
+    await reply(res.text, res.ok ? res.markdown : undefined);
+    return res.ok ? { launched: true, taskId: task.id, initiativeId: res.initiativeId } : { launched: false, taskId: task.id };
+  }
+
+  const allTasks = board.snapshot().tasks;
+  const backlog = allTasks.filter((t) => t.status === 'backlog');
+  const todo = allTasks.filter((t) => t.status === 'todo');
+
+  if (req.kind === 'run_backlog') {
+    if (backlog.length === 0) {
+      if (todo.length === 1) {
+        await reply(`The backlog is empty, but there is 1 task in To Do: ${todo[0].id} ("${todo[0].title}"). Say "run ${todo[0].id}" to start it.`);
+      } else {
+        await reply('There are no tasks in the backlog right now.');
+      }
+      return { launched: false };
+    }
+    if (backlog.length === 1 || req.pickFirst) {
+      const target = backlog[0];
+      rememberThreadTask(threadKey, target.id, target.title, options.now);
+      const res = tryLaunchTask(board, target);
+      await reply(res.text, res.ok ? res.markdown : undefined);
+      return res.ok ? { launched: true, taskId: target.id, initiativeId: res.initiativeId } : { launched: false, taskId: target.id };
+    }
+    const view = formatBacklogList(backlog);
+    await reply(view.text, view.markdown);
+    return { launched: false };
+  }
+
+  // execute_latest: check thread's most recently created/reused task first
+  const recent = getRecentThreadTask(threadKey, options.now);
+  if (recent) {
+    try {
+      const task = board.get(recent.taskId);
+      if (CLAIMABLE_STATUSES.has(task.status)) {
+        const res = tryLaunchTask(board, task);
+        await reply(res.text, res.ok ? res.markdown : undefined);
+        return res.ok ? { launched: true, taskId: task.id, initiativeId: res.initiativeId } : { launched: false, taskId: task.id };
+      }
+      await reply(`Task ${task.id} ("${task.title}") is currently ${task.status} and cannot be started again.`);
+      return { launched: false, taskId: task.id };
+    } catch {
+      // Task no longer exists; fall through to board lookup
+    }
+  }
+
+  // Fall back to a single claimable task on the board
+  const claimable = [...todo, ...backlog];
+  if (claimable.length === 1) {
+    const target = claimable[0];
+    rememberThreadTask(threadKey, target.id, target.title, options.now);
+    const res = tryLaunchTask(board, target);
+    await reply(res.text, res.ok ? res.markdown : undefined);
+    return res.ok ? { launched: true, taskId: target.id, initiativeId: res.initiativeId } : { launched: false, taskId: target.id };
+  }
+  if (claimable.length > 1) {
+    const view = formatBacklogList(claimable);
+    await reply(view.text, view.markdown);
+    return { launched: false };
+  }
+
+  await reply('There are no queued or backlog tasks ready to execute right now.');
+  return { launched: false };
+}
+
+/** Handles reusing an existing duplicate board task (optionally launching it immediately). */
+export async function replyWithReusedTask(
+  board: Pick<BoardService, 'run'>,
+  task: BoardTask,
+  executeNow: boolean,
+  reply: (text: string, markdown?: string) => Promise<void>
+): Promise<void> {
+  const canStart = CLAIMABLE_STATUSES.has(task.status);
+  if (executeNow && canStart) {
+    const res = tryLaunchTask(board, task);
+    await reply(res.ok ? `Reused existing task "${task.title}" (${task.id}) and started run ${res.initiativeId}.` : res.text, res.ok ? res.markdown : undefined);
+    return;
+  }
+  const hint = canStart ? ' Say "execute it" to start it now.' : '';
+  await reply(
+    `Reusing existing task "${task.title}" (${task.id}, status: ${task.status}) instead of creating a duplicate.${hint}`,
+    `♻️ **Existing Task Reused:** \`${task.id}\` — **${task.title}** (\`${task.status}\`).${hint}`
+  );
+}
+
+/** Launches a newly created board task immediately and reports the real run ID (or exact error). */
+export async function replyWithImmediateLaunch(
+  board: Pick<BoardService, 'run'>,
+  task: BoardTask,
+  reply: (text: string, markdown?: string) => Promise<void>
+): Promise<void> {
+  const res = tryLaunchTask(board, task);
+  if (res.ok) {
+    await reply(
+      `Created and started "${task.title}" (${task.id}, run ${res.initiativeId}, profile: ${task.app}).`,
+      `🚀 **Created & Started** \`${task.id}\` — **${task.title}**\n- **Run ID:** \`${res.initiativeId}\`\n- **Profile:** \`${task.app}\``
+    );
+    return;
+  }
+  await reply(`Created "${task.title}" (${task.id}), but ${res.text.charAt(0).toLowerCase()}${res.text.slice(1)}`);
+}

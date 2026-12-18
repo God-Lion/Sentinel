@@ -35,6 +35,7 @@ import { decisionReply, guestOf, trustCommand, trustReply } from './trust_chat.j
 import { approvalMessage, type ApprovalBrief } from './approval_card.js';
 import { formatAlertOutbound, revisionReply } from './approval_dispatch.js';
 import { clearDraftForMessage, intakeKeyOf, PersistentIntakeDraftStore, type IntakeDraftStore } from './intake_store.js';
+import { handleExecutionRequest, parseExecutionRequest, rememberThreadTask } from './execution_commands.js';
 import { hasRecentArtifactOrRunContext, mergePersistedHistory } from './intake_context.js';
 import { ANAPHORIC_EDIT_FOLLOWUP_REGEX } from './patterns.js';
 import { isTranscriptNoise } from '../voice/speech.js';
@@ -347,6 +348,19 @@ export class ChannelGateway {
       return;
     }
 
+    const execReq = parseExecutionRequest(trimmedText);
+    if (execReq) {
+      status.set('route:board');
+      await handleExecutionRequest({
+        req: execReq,
+        board: this.board,
+        threadKey: intakeKeyOf(msg),
+        reply: (text, markdown) => replyToTarget({ channel: msg.channel, threadId: msg.threadId, replyTo: msg.replyTo }, text, markdown),
+        now: this.clock(),
+      });
+      return;
+    }
+
     const prefetchPromise = msg.text && !msg.text.trimStart().startsWith('/')
       ? speculativePrefetch(msg.text.trim(), (msg as { deadlineAt?: number }).deadlineAt, isVoice)
       : undefined;
@@ -564,13 +578,18 @@ export class ChannelGateway {
         if (t.status in counts) (counts as any)[t.status]++;
       }
     }
+    const backlogItems = snapshot?.tasks.filter((t) => t.status === 'backlog').slice(0, 3) ?? [];
+    const backlogPreview = backlogItems.length
+      ? `\nBacklog: ${backlogItems.map((t) => `${t.id} ("${t.title}")`).join(', ')}`
+      : '';
     const sensoryStatus = await sensoryResponder.handleCommand('status', args);
-    const text = `Status: ${activeRuns} active run(s). Board: ${counts.todo} to-do, ${counts.running} running, ${counts.done} done.\n\n${sensoryStatus}`;
+    const text = `Status: ${activeRuns} active run(s). Board: ${counts.todo} to-do, ${counts.backlog} backlog, ${counts.running} running, ${counts.done} done.${backlogPreview}\n\n${sensoryStatus}`;
     const md = [
       '📊 *Agent Pipeline Status*',
       '',
       `• *Active Runs*: ${activeRuns}`,
       snapshot ? `• *Board*: ${counts.running} running, ${counts.todo} to do, ${counts.backlog} backlog, ${counts.done} done, ${counts.failed} failed` : '',
+      ...(backlogItems.length ? [`• *Backlog items*: ${backlogItems.map((t) => `\`${t.id}\` (${t.title})`).join(', ')}`] : []),
       '',
       sensoryStatus,
     ].filter(Boolean).join('\n');
@@ -603,6 +622,7 @@ export class ChannelGateway {
         createdBy: `chat:${msg.userName ?? msg.userId ?? 'operator'}`,
       }, ...this.guest(msg));
       const assigneeName = task.assignee?.kind === 'agent' ? task.assignee.agentId : 'team';
+      rememberThreadTask(intakeKeyOf(msg), task.id, task.title, this.clock());
       const replyText = `✅ Created Task \`${task.id}\` on the Board (To Do: Assigned to ${assigneeName})${placed.routed ? ` · profile: ${targetApp}` : ''}`;
       const md = [
         '📋 **Task Created on Board**',
