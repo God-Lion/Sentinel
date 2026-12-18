@@ -150,6 +150,7 @@ ensure_env_default SOFTWARE_ENGINEERING_ALLOWED_ROOTS "${REPO_ROOT}"
 ensure_env_default IMPROVER_ALLOWED_ROOTS "${REPO_ROOT}"
 ensure_env_default PIPELINE_GRAPH_LIVE_REFRESH 1
 ensure_env_default PIPELINE_SELF_IMPROVEMENT 1
+ensure_env_default PIPELINE_IDLE_AUTO_EXECUTE 0
 ensure_env_default VOICE_SLM_PROVIDER primary
 ensure_env_default CLASSIFY_SLM_PROVIDER secondary
 ensure_env_default PIPELINE_CHAT_THINKING auto

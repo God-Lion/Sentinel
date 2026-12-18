@@ -21,6 +21,8 @@ import {
   findActiveRun,
   findRelatedTasks,
 } from './intake_enrichment.js';
+import { assembleIntakeContext, type IntakeContextPacket } from './intake_context.js';
+import { ANAPHORIC_EDIT_FOLLOWUP_REGEX } from './patterns.js';
 import {
   assessIntakeReadiness,
   buildClarifyingQuestions,
@@ -29,12 +31,15 @@ import {
   formatClarifyingReply,
   isIntakeCancel,
   isIntakeConfirm,
+  parseIntakeConfirmation,
 } from './intake_assessment.js';
 import {
   intakeKeyOf,
+  type IntakeArtifactRef,
   type IntakeDraft,
   type IntakeDraftStore,
   type IntakeEnrichment,
+  type IntakeMemoryRef,
   type IntakeMissingField,
 } from './intake_store.js';
 import type { InboundMessage } from './types.js';
@@ -48,9 +53,34 @@ export interface IntakeDeps {
   launcher?: BoardLauncher;
   defaultApp?: string;
   intakeStore: IntakeDraftStore;
+  history?: ConversationTurn[];
+  referenceArtifactIds?: string[];
   clock: () => number;
   log: (level: 'info' | 'warn' | 'error', message: string) => void;
   guestOf: (msg: InboundMessage) => [] | [{ origin: 'agent' | 'human'; createdBy: string }];
+}
+
+function mergeArtifactRefs(a: readonly IntakeArtifactRef[] = [], b: readonly IntakeArtifactRef[] = []): IntakeArtifactRef[] {
+  const byId = new Map<string, IntakeArtifactRef>();
+  for (const item of [...a, ...b]) byId.set(item.artifactId, item);
+  return [...byId.values()].slice(0, 4);
+}
+
+function mergeMemoryRefs(a: readonly IntakeMemoryRef[] = [], b: readonly IntakeMemoryRef[] = []): IntakeMemoryRef[] {
+  const byId = new Map<string, IntakeMemoryRef>();
+  for (const item of [...a, ...b]) byId.set(item.id, item);
+  return [...byId.values()].slice(0, 4);
+}
+
+function collectKnownProfiles(draft: IntakeDraft, deps: IntakeDeps): string[] {
+  const set = new Set<string>(draft.candidateProfiles ?? []);
+  try {
+    for (const entry of getA2ARuntime()?.registry().list() ?? []) set.add(entry.id);
+  } catch {
+    // Optional A2A runtime
+  }
+  if (deps.defaultApp) set.add(deps.defaultApp);
+  return [...set];
 }
 
 function syntheticMessage(initiative: Record<string, unknown>, text: string): InboundMessage {
@@ -176,6 +206,7 @@ async function commitDraftToBoard(
             : { requestedBy: draft.requestedBy }),
           ...(draft.isHighImpact && { highImpact: true }),
           ...(draft.priority !== undefined && { priority: draft.priority }),
+          ...(draft.referencedArtifacts?.length && { referenceArtifactIds: draft.referencedArtifacts.map((a) => a.artifactId) }),
         },
         ...guest
       );
@@ -270,6 +301,7 @@ function buildInitiativeDraft(args: {
   domain: CerebralHemisphere;
   placed: { app: string; placement: Placement; strippedTitle?: string; strippedDescription?: string };
   enrichment: IntakeEnrichment;
+  packet?: IntakeContextPacket;
   escalatedToFrontier: boolean;
   now: number;
 }): { draft: IntakeDraft; ready: boolean } {
@@ -315,6 +347,9 @@ function buildInitiativeDraft(args: {
     missing: assessment.missing,
     clarifyingQuestions: [],
     enrichment: args.enrichment,
+    ...(args.packet?.artifacts.length && { referencedArtifacts: args.packet.artifacts }),
+    ...(args.packet?.memories.length && { memoryRefs: args.packet.memories }),
+    ...(args.packet?.summary && { contextSummary: args.packet.summary }),
     turns: 1,
     createdAt: args.now,
     updatedAt: args.now,
@@ -357,9 +392,11 @@ export async function processInitiativeIntake(
 
   let placed: { app: string; placement: Placement; strippedTitle?: string; strippedDescription?: string };
   let enrichment: IntakeEnrichment;
+  let packet: IntakeContextPacket | undefined;
   let escalatedToFrontier = false;
+  const isAnaphoricEdit = ANAPHORIC_EDIT_FOLLOWUP_REGEX.test(rawText.trim());
 
-  if (!needsRouter && quickAssessment.ready) {
+  if (!needsRouter && quickAssessment.ready && !isAnaphoricEdit) {
     placed = { app: baseApp, placement: { kind: 'none', text: rawText, reason: 'Direct profile' } };
     enrichment = fastDirectEnrichment(deps, rawText, quickAssessment.structured.targetFiles);
     try {
@@ -372,11 +409,18 @@ export async function processInitiativeIntake(
       escalatedToFrontier = false;
     }
   } else {
-    [placed, enrichment, escalatedToFrontier] = await Promise.all([
+    [placed, packet, escalatedToFrontier] = await Promise.all([
       resolvePlacement(rawText, app, deps.defaultApp, domain),
-      gatherIntakeEnrichment(rawText, { board: deps.board }),
+      assembleIntakeContext({
+        queryText: rawText,
+        msg: effectiveMsg,
+        history: deps.history,
+        referenceArtifactIds: deps.referenceArtifactIds,
+        board: deps.board,
+      }),
       computeLoadEscalation(title, description, files),
     ]);
+    enrichment = packet.enrichment;
   }
 
   const { draft, ready } = buildInitiativeDraft({
@@ -388,6 +432,7 @@ export async function processInitiativeIntake(
     domain,
     placed,
     enrichment,
+    packet,
     escalatedToFrontier,
     now,
   });
@@ -431,10 +476,17 @@ export async function processConvertToTaskIntake(
   const combinedHistoryText = substantiveHistory.map((t) => t.content).join('\n').trim();
   const analysisText = combinedHistoryText || taskDraft.description || msg.text || '';
 
-  const [placed, enrichment] = await Promise.all([
+  const [placed, packet] = await Promise.all([
     resolvePlacement(`${taskDraft.title}. ${taskDraft.description}`, undefined, deps.defaultApp),
-    gatherIntakeEnrichment(analysisText, { board: deps.board }),
+    assembleIntakeContext({
+      queryText: analysisText,
+      msg,
+      history,
+      referenceArtifactIds: deps.referenceArtifactIds,
+      board: deps.board,
+    }),
   ]);
+  const enrichment = packet.enrichment;
 
   const assessment = assessIntakeReadiness({
     text: combinedHistoryText || taskDraft.title,
@@ -474,6 +526,9 @@ export async function processConvertToTaskIntake(
     missing: assessment.missing,
     clarifyingQuestions: [],
     enrichment,
+    ...(packet.artifacts.length && { referencedArtifacts: packet.artifacts }),
+    ...(packet.memories.length && { memoryRefs: packet.memories }),
+    ...(packet.summary && { contextSummary: packet.summary }),
     turns: 1,
     createdAt: now,
     updatedAt: now,
@@ -509,19 +564,27 @@ function resolveProfileReply(text: string, candidates: readonly string[] | undef
 async function mergeFollowUpDraft(
   deps: IntakeDeps,
   draft: IntakeDraft,
-  text: string
+  text: string,
+  msg?: InboundMessage
 ): Promise<{ updated: IntakeDraft; readyToPromote: boolean }> {
   const mergedRequests = [...draft.rawRequests, text];
   const mergedText = mergedRequests.join('\n');
   const domain = draft.domain ?? classifyOperationalDomain(mergedText).domain;
 
-  const [placed, enrichment, escalatedToFrontier] = await Promise.all([
+  const [placed, packet, escalatedToFrontier] = await Promise.all([
     draft.targetProfile
       ? Promise.resolve({ app: draft.targetProfile, placement: { kind: 'placed', app: draft.targetProfile, text: mergedText, explicit: true, reason: 'Resolved profile' } as Placement })
       : resolvePlacement(mergedText, undefined, deps.defaultApp, domain),
-    gatherIntakeEnrichment(mergedText, { board: deps.board }),
+    assembleIntakeContext({
+      queryText: mergedText,
+      msg,
+      history: deps.history,
+      referenceArtifactIds: deps.referenceArtifactIds,
+      board: deps.board,
+    }),
     computeLoadEscalation(draft.title, mergedText, extractExplicitPaths(mergedText)),
   ]);
+  const enrichment = packet.enrichment;
 
   const assessment = assessIntakeReadiness({
     text: mergedText,
@@ -534,6 +597,8 @@ async function mergeFollowUpDraft(
 
   const resolvedProfile = draft.targetProfile ?? (placed.placement.kind !== 'ask' ? placed.app : undefined);
   const impact = detectHighImpact(mergedText, resolvedProfile, draft.isHighImpact || escalatedToFrontier);
+  const referencedArtifacts = mergeArtifactRefs(draft.referencedArtifacts, packet.artifacts);
+  const memoryRefs = mergeMemoryRefs(draft.memoryRefs, packet.memories);
   const updated: IntakeDraft = {
     ...draft,
     rawRequests: mergedRequests,
@@ -553,6 +618,9 @@ async function mergeFollowUpDraft(
     ...(escalatedToFrontier && { priority: 2 }),
     missing: assessment.missing,
     enrichment,
+    ...(referencedArtifacts.length && { referencedArtifacts }),
+    ...(memoryRefs.length && { memoryRefs }),
+    ...(packet.summary && { contextSummary: packet.summary }),
     turns: draft.turns + 1,
     updatedAt: deps.clock(),
   };
@@ -564,6 +632,29 @@ async function mergeFollowUpDraft(
     updated.title = titleFromDraftText(`${updated.title} (${assessment.structured.targetFiles[0]})`, updated.title);
   }
   return { updated, readyToPromote };
+}
+
+async function promoteConfirmedDraft(
+  deps: IntakeDeps,
+  draft: IntakeDraft,
+  msg: InboundMessage,
+  reply: IntakeReply,
+  targetProfile?: string
+): Promise<{ handled: boolean; created: boolean }> {
+  if (targetProfile) {
+    draft.targetProfile = targetProfile;
+    draft.missing = draft.missing.filter((m) => m !== 'target_profile');
+    const impact = detectHighImpact(draft.rawRequests.join('\n'), targetProfile, draft.isHighImpact);
+    draft.isHighImpact = impact.isHighImpact;
+    draft.highImpactReasons = impact.reasons;
+  }
+  if (draft.missing.includes('target_profile')) {
+    const prompt = formatClarifyingReply(draft);
+    await reply(prompt.text, prompt.markdown);
+    return { handled: true, created: false };
+  }
+  await commitDraftToBoard(deps, draft, msg, reply);
+  return { handled: true, created: true };
 }
 
 /**
@@ -583,15 +674,20 @@ export async function handlePendingDraftReply(
   const draft = deps.intakeStore.get(key);
   if (!draft) return { handled: false, created: false };
 
-  const ruleIntent = classifyByRules(text);
-  if (ruleIntent?.intent === 'command' || ruleIntent?.intent === 'convert_to_task') {
-    return { handled: false, created: false };
-  }
-
   if (isIntakeCancel(text)) {
     deps.intakeStore.delete(key);
     await reply(`Cancelled pending task draft "${draft.title}". Nothing was added to the board.`);
     return { handled: true, created: false };
+  }
+
+  const confirmation = parseIntakeConfirmation(text, collectKnownProfiles(draft, deps));
+  if (confirmation.confirmed || isIntakeConfirm(text)) {
+    return promoteConfirmedDraft(deps, draft, msg, reply, confirmation.targetProfile);
+  }
+
+  const ruleIntent = classifyByRules(text);
+  if (ruleIntent?.intent === 'command' || ruleIntent?.intent === 'convert_to_task') {
+    return { handled: false, created: false };
   }
 
   const chosenProfile = draft.missing.includes('target_profile') ? resolveProfileReply(text, draft.candidateProfiles) : undefined;
@@ -599,18 +695,11 @@ export async function handlePendingDraftReply(
     draft.targetProfile = chosenProfile;
     draft.missing = draft.missing.filter((m) => m !== 'target_profile');
   }
-
-  if (isIntakeConfirm(text) || (chosenProfile && draft.missing.length === 0)) {
-    if (draft.missing.includes('target_profile')) {
-      const prompt = formatClarifyingReply(draft);
-      await reply(prompt.text, prompt.markdown);
-      return { handled: true, created: false };
-    }
-    await commitDraftToBoard(deps, draft, msg, reply);
-    return { handled: true, created: true };
+  if (chosenProfile && draft.missing.length === 0) {
+    return promoteConfirmedDraft(deps, draft, msg, reply, chosenProfile);
   }
 
-  const { updated, readyToPromote } = await mergeFollowUpDraft(deps, draft, text);
+  const { updated, readyToPromote } = await mergeFollowUpDraft(deps, draft, text, msg);
   if (!readyToPromote) {
     updated.clarifyingQuestions = buildClarifyingQuestions(updated);
     deps.intakeStore.upsert(updated);

@@ -6,10 +6,17 @@ import { getA2ARuntime } from '../a2a/state.js';
 import type { Placement } from '../a2a/task_placement.js';
 import { calculateEntropyScore } from '../config/bascule.js';
 import { extractExplicitPaths } from './intake_enrichment.js';
+import { ANAPHORIC_EDIT_FOLLOWUP_REGEX } from './patterns.js';
 import type { IntakeDraft, IntakeMissingField } from './intake_store.js';
 
 const CANCEL_REGEX = /^(?:cancel|never\s*mind|forget\s+it|discard|abort|drop\s+it|no\s+thanks|stop\s+draft)\W*$/i;
-const CONFIRM_REGEX = /^(?:confirm|yes|yep|yeah|go\s+ahead|proceed|create\s+(?:it|task)|looks\s+good|ship\s+it|do\s+it|sounds\s+good|ok\s+create|approved)\W*$/i;
+const CONFIRM_REGEX =
+  /^(?:confirm|yes|yep|yeah|go\s+ahead|proceed|create\s+(?:it|task)|queue\s+(?:it|this|task)|add\s+(?:it|this)\s+to\s+(?:the\s+)?board|looks\s+good|ship\s+it|do\s+it|sounds\s+good|ok(?:ay)?(?:\s+create|\s+queue\s+it)?|approved)\W*$/i;
+const CONFIRM_FOR_PROFILE_REGEX =
+  /^(?:(?:ok(?:ay)?|yes|yep|yeah|sure|confirm(?:ed)?|go\s+ahead|proceed|approved?|looks\s+good|sounds\s+good|ship\s+it)[\s,!]+)+(?:and\s+)?(?:(?:create|queue|send|assign|route|put|add|do|run|confirm)\s+(?:it|this|that|the\s+task)?\s*(?:on\s+(?:the\s+)?board\s+)?)?(?:for|to|under)\s+@?([a-z][a-z0-9_-]{1,39})[.!\s]*$/i;
+const QUEUE_FOR_PROFILE_REGEX =
+  /^(?:please\s+)?(?:create|queue|send|assign|route|confirm)\s+(?:it|this|that|the\s+task)\s+(?:on\s+(?:the\s+)?board\s+)?(?:for|to|under)\s+@?([a-z][a-z0-9_-]{1,39})[.!\s]*$/i;
+const NON_PROFILE_TARGET_WORDS = new Set(['now', 'me', 'us', 'today', 'later', 'review', 'board', 'todo', 'backlog']);
 
 const HIGH_IMPACT_REGEX =
   /\b(?:auth(?:entication|orization)?|jwt|oauth|pkce|token|session|security|cryptograph\w*|key\s+rotation|access\s+control|zsp|zero-?trust|permissions?|compliance|soc2|hipaa|pci|billing|payment|ledger|migration|drop\s+table|production\s+deploy|delete\s+all)\b/i;
@@ -31,6 +38,32 @@ export function isIntakeCancel(text: string): boolean {
 /** Returns true when a follow-up message explicitly confirms creating the pending draft. */
 export function isIntakeConfirm(text: string): boolean {
   return CONFIRM_REGEX.test(text.trim());
+}
+
+/**
+ * Parses a confirmation message that may optionally specify a target profile
+ * (e.g. `"okay, queue it for godlion"` or `"yes, send it to software-engineering"`).
+ */
+export function parseIntakeConfirmation(
+  text: string,
+  knownProfiles?: readonly string[]
+): { confirmed: boolean; targetProfile?: string } {
+  const trimmed = text.trim();
+  if (CONFIRM_REGEX.test(trimmed)) {
+    return { confirmed: true };
+  }
+  const match = CONFIRM_FOR_PROFILE_REGEX.exec(trimmed) ?? QUEUE_FOR_PROFILE_REGEX.exec(trimmed);
+  if (!match) return { confirmed: false };
+  const rawProfile = match[1].trim();
+  if (NON_PROFILE_TARGET_WORDS.has(rawProfile.toLowerCase())) {
+    return { confirmed: false };
+  }
+  if (knownProfiles && knownProfiles.length > 0) {
+    const found = knownProfiles.find((p) => p.toLowerCase() === rawProfile.toLowerCase());
+    if (!found) return { confirmed: false };
+    return { confirmed: true, targetProfile: found };
+  }
+  return { confirmed: true, targetProfile: rawProfile.toLowerCase() };
 }
 
 /** Detects whether a scoped request touches high-impact domains or a sensitive profile. */
@@ -107,6 +140,31 @@ export function extractStructuredFields(
   return { targetFiles, targetDirectory, acceptanceCriteria, constraints };
 }
 
+function hasExplicitTarget(
+  structured: ReturnType<typeof extractStructuredFields>,
+  combined: string,
+  targetDirectory?: string
+): boolean {
+  return (
+    structured.targetFiles.length > 0 ||
+    Boolean(targetDirectory && targetDirectory !== 'src') ||
+    /`[a-zA-Z0-9_./-]+\.[a-z0-9]+`/.test(combined)
+  );
+}
+
+function hasExpectedOutcome(
+  structured: ReturnType<typeof extractStructuredFields>,
+  combined: string,
+  description: string,
+  synthesized?: boolean
+): boolean {
+  return (
+    structured.acceptanceCriteria.length > 0 ||
+    OUTCOME_DELIVERABLE_REGEX.test(combined) ||
+    (synthesized === true && description.trim().split(/\s+/).length >= 6)
+  );
+}
+
 /** Assesses whether a request has enough scope and clarity to create a board task immediately. */
 export function assessIntakeReadiness(input: {
   text: string;
@@ -127,26 +185,21 @@ export function assessIntakeReadiness(input: {
   const words = combined.split(/\s+/).filter(Boolean);
   const entropy = calculateEntropyScore(input.text);
 
-  const hasExplicitFileOrPath =
-    structured.targetFiles.length > 0 ||
-    Boolean(input.targetDirectory && input.targetDirectory !== 'src') ||
-    /`[a-zA-Z0-9_./-]+\.[a-z0-9]+`/.test(combined);
-  const hasAcceptanceOrOutcome =
-    structured.acceptanceCriteria.length > 0 ||
-    OUTCOME_DELIVERABLE_REGEX.test(combined) ||
-    (input.synthesized === true && input.description.trim().split(/\s+/).length >= 6);
+  const hasExplicitFileOrPath = hasExplicitTarget(structured, combined, input.targetDirectory);
+  const hasAcceptanceOrOutcome = hasExpectedOutcome(structured, combined, input.description, input.synthesized);
 
-  const isVagueDefect = VAGUE_DEFECT_REGEX.test(input.text) && !hasExplicitFileOrPath && !hasAcceptanceOrOutcome;
-  const isShortVague =
-    words.length <= 6 && !hasExplicitFileOrPath && !hasAcceptanceOrOutcome && SHORT_VAGUE_VERB_REGEX.test(input.text.trim());
-  const isHighEntropy = entropy >= 0.65 && !hasExplicitFileOrPath && structured.acceptanceCriteria.length === 0;
-  const isThinConvert = input.source === 'convert_to_task' && words.length < 4 && !hasExplicitFileOrPath && !hasAcceptanceOrOutcome;
+  const isUnderspecified =
+    (VAGUE_DEFECT_REGEX.test(input.text) && !hasExplicitFileOrPath && !hasAcceptanceOrOutcome) ||
+    (words.length <= 6 && !hasExplicitFileOrPath && !hasAcceptanceOrOutcome && SHORT_VAGUE_VERB_REGEX.test(input.text.trim())) ||
+    (ANAPHORIC_EDIT_FOLLOWUP_REGEX.test(input.text.trim()) && !hasAcceptanceOrOutcome) ||
+    (entropy >= 0.65 && !hasExplicitFileOrPath && structured.acceptanceCriteria.length === 0) ||
+    (input.source === 'convert_to_task' && words.length < 4 && !hasExplicitFileOrPath && !hasAcceptanceOrOutcome);
 
   const missing: IntakeMissingField[] = [];
   if (input.placement.kind === 'ask') {
     missing.push('target_profile');
   }
-  if (isVagueDefect || isShortVague || isHighEntropy || isThinConvert) {
+  if (isUnderspecified) {
     if (!hasExplicitFileOrPath) missing.push('target_files');
     if (!hasAcceptanceOrOutcome) missing.push('acceptance_criteria');
   }
@@ -154,9 +207,12 @@ export function assessIntakeReadiness(input: {
   return { ready: missing.length === 0, missing, structured };
 }
 
-/** Builds targeted clarifying questions grounded in workspace/graph enrichment and risk. */
+/** Builds targeted clarifying questions grounded in workspace/graph/artifact/memory context and risk. */
 export function buildClarifyingQuestions(
-  draft: Pick<IntakeDraft, 'missing' | 'profileQuestion' | 'candidateProfiles' | 'enrichment' | 'isHighImpact' | 'highImpactReasons'>
+  draft: Pick<
+    IntakeDraft,
+    'missing' | 'profileQuestion' | 'candidateProfiles' | 'enrichment' | 'referencedArtifacts' | 'memoryRefs' | 'isHighImpact' | 'highImpactReasons'
+  >
 ): string[] {
   const questions: string[] = [];
 
@@ -170,13 +226,14 @@ export function buildClarifyingQuestions(
     const hints = [
       ...draft.enrichment.workspaceFiles.slice(0, 3),
       ...draft.enrichment.graphHits.map((g) => (g.file ? `${g.label} (${g.file})` : g.label)).slice(0, 2),
+      ...(draft.referencedArtifacts ?? []).map((a) => `${a.title} [${a.artifactId}]`).slice(0, 2),
     ];
     const hintText = hints.length > 0 ? ` Relevant candidates found: ${hints.join(', ')}.` : '';
-    questions.push(`Which file(s), module, or flow should this target?${hintText}`);
+    questions.push(`Which file(s), module, or artifact section should this target?${hintText}`);
   }
 
   if (draft.missing.includes('acceptance_criteria')) {
-    questions.push('What specific behavior is failing or desired, and what acceptance criteria define "done" (e.g. expected output or tests)?');
+    questions.push('What specific behavior or section should change, and what acceptance criteria define "done" (e.g. expected output or tests)?');
   }
 
   if (draft.isHighImpact && questions.length < 3) {
@@ -194,6 +251,18 @@ export function formatClarifyingReply(draft: IntakeDraft): { text: string; markd
     ...draft.clarifyingQuestions.map((q, idx) => `${idx + 1}. ${q}`),
   ];
 
+  if (draft.referencedArtifacts && draft.referencedArtifacts.length > 0) {
+    lines.push('', 'Referenced artifacts:');
+    for (const a of draft.referencedArtifacts.slice(0, 3)) {
+      lines.push(`- \`${a.artifactId}\`: ${a.title}`);
+    }
+  }
+  if (draft.memoryRefs && draft.memoryRefs.length > 0) {
+    lines.push('', 'Relevant memory context:');
+    for (const m of draft.memoryRefs.slice(0, 2)) {
+      lines.push(`- ${m.summary}`);
+    }
+  }
   if (draft.enrichment.relatedTasks.length > 0) {
     lines.push('', 'Related board tasks:');
     for (const t of draft.enrichment.relatedTasks) {
@@ -204,7 +273,7 @@ export function formatClarifyingReply(draft: IntakeDraft): { text: string; markd
     lines.push('', `Active run: "${draft.enrichment.activeRun.title}"${draft.enrichment.activeRun.taskId ? ` [${draft.enrichment.activeRun.taskId}]` : ''}`);
   }
 
-  lines.push('', 'Reply with those details to scope and queue the task, say `confirm` to create it as-is, or `cancel` to discard.');
+  lines.push('', 'Reply with those details to scope and queue the task, say `confirm` (or `queue it for <profile>`) to create it as-is, or `cancel` to discard.');
   const markdown = lines.join('\n');
   const text = markdown.replace(/\*\*/g, '');
   return { text, markdown };
@@ -215,7 +284,7 @@ export function buildNormalizedDescription(draft: IntakeDraft): string {
   const parts: string[] = [draft.description.trim() || draft.title];
   const lower = parts[0].toLowerCase();
 
-  if ((draft.targetFiles.length > 0 || draft.targetDirectory !== 'src') && !lower.includes('## scope')) {
+  if ((draft.targetFiles.length > 0 || draft.targetDirectory !== 'src' || draft.targetProfile) && !lower.includes('## scope')) {
     const scopeLines = [
       '## Scope & Target',
       `- Target Directory: ${draft.targetDirectory}`,
@@ -237,6 +306,20 @@ export function buildNormalizedDescription(draft: IntakeDraft): string {
       ...draft.constraints.map((c) => `- Constraint: ${c}`),
     ];
     parts.push(riskLines.join('\n'));
+  }
+
+  if (draft.referencedArtifacts && draft.referencedArtifacts.length > 0 && !lower.includes('## referenced artifacts')) {
+    parts.push([
+      '## Referenced Artifacts',
+      ...draft.referencedArtifacts.map((a) => `- \`${a.artifactId}\`: ${a.title}`),
+    ].join('\n'));
+  }
+
+  if (draft.memoryRefs && draft.memoryRefs.length > 0 && !lower.includes('## relevant memory context')) {
+    parts.push([
+      '## Relevant Memory Context',
+      ...draft.memoryRefs.map((m) => `- [${m.source}] ${m.summary}`),
+    ].join('\n'));
   }
 
   if ((draft.enrichment.graphHits.length > 0 || draft.enrichment.workspaceFiles.length > 0) && !lower.includes('## codebase context')) {

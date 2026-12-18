@@ -13,10 +13,15 @@ import {
   LocalSlmClassifier,
   WebAdapter,
   WebhookAdapter,
+  assembleIntakeContext,
+  classifyByRules,
   gatherIntakeEnrichment,
   parseIntent,
+  resolveIntakeContextBudget,
   type IntentClassifier,
 } from '../src/core/channels/index.js';
+import { sensoryResponder } from '../src/core/channels/sensory_responder.js';
+import { mnemoryClient } from '../src/core/memory/mnemory/client.js';
 import { useA2ARuntime } from '../src/core/a2a/state.js';
 import { BUILTIN_PROFILES_DIR, REPO_ROOT } from '../src/core/app/profile.js';
 import { loadRegistry, SemanticRouter, LexicalScorer } from '../src/core/a2a/index.js';
@@ -417,5 +422,217 @@ describe('Chat Intake Gate (Analyze -> Clarify -> Scope -> Board Task)', () => {
     expect(tasks).toHaveLength(1);
     expect(reply.text).toContain(tasks[0].id);
     await gateway.stop();
+  });
+
+  it('keeps casual run follow-ups like "hey, how did that run go?" in chat with prior history and zero board rows', async () => {
+    expect(classifyByRules('hey, how did that run go?')).toEqual({ intent: 'chat', via: 'rules' });
+
+    const conv = chatStore.create({ id: 'conv-run-followup', userId: 'alice', title: 'Run check' });
+    chatStore.append(conv.id, {
+      role: 'user',
+      content: 'Run the codebase analysis on src/',
+      status: 'complete',
+    });
+    chatStore.append(conv.id, {
+      role: 'assistant',
+      content: 'Completed analysis of src/core and produced PRD art-run-1.',
+      status: 'complete',
+    });
+
+    const spy = vi.spyOn(sensoryResponder, 'generateReply').mockImplementation(async (ctx) => {
+      const prior = (ctx.history ?? []).map((h) => h.content).join(' | ');
+      return `The last run finished cleanly (${prior}).`;
+    });
+
+    try {
+      const web = new WebAdapter({ timeoutMs: 10000 });
+      const gateway = new ChannelGateway({
+        adapters: [web],
+        board,
+        launcher,
+        defaultApp: 'godlion',
+        log: () => {},
+      });
+      await gateway.start();
+
+      const reply = await web.dispatch('hey, how did that run go?', 'alice', { threadId: conv.id });
+      expect(boardStore.list()).toHaveLength(0);
+      expect(chatStore.getIntakeDraft(`web:${conv.id}`)).toBeUndefined();
+      expect(reply.text).toContain('art-run-1');
+      await gateway.stop();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('clarifies "tighten that up" with artifact + memory references and promotes on "okay, queue it for godlion"', async () => {
+    mnemoryClient.clearAll();
+    const artifact = await mnemoryClient.storeArtifact({
+      artifactId: 'art-prd-intake',
+      title: 'PRD: Codebase Intelligence Integration',
+      content: '# PRD: Codebase Intelligence\nMap src/core/channels/ and tighten clarification thresholds.',
+      tags: ['prd', 'architecture'],
+      agentId: 'product-manager',
+    });
+    await mnemoryClient.remember({
+      content: 'Keep Codebase Intelligence PRD context strictly bounded under 4000 chars for local L4 KV slots.',
+      category: 'architectural_decision',
+      agentId: 'system-architect',
+    });
+
+    try {
+      const web = new WebAdapter({ timeoutMs: 10000 });
+      const gateway = new ChannelGateway({
+        adapters: [web],
+        board,
+        launcher,
+        defaultApp: 'godlion',
+        log: () => {},
+      });
+      await gateway.start();
+
+      const clarifyReply = await web.dispatch('tighten that up', 'alice', { threadId: 'conv-tighten' });
+      expect(boardStore.list()).toHaveLength(0);
+      expect(clarifyReply.text).toContain(artifact.artifactId);
+      expect(clarifyReply.text).toContain('PRD: Codebase Intelligence Integration');
+
+      const draftRow = chatStore.getIntakeDraft('web:conv-tighten');
+      expect(draftRow).toBeDefined();
+      const savedDraft = JSON.parse(draftRow!.payload);
+      expect(savedDraft.referencedArtifacts?.some((a: any) => a.artifactId === artifact.artifactId)).toBe(true);
+      expect(savedDraft.memoryRefs?.length).toBeGreaterThanOrEqual(1);
+
+      const confirmReply = await web.dispatch('okay, queue it for godlion', 'alice', { threadId: 'conv-tighten' });
+      const tasks = boardStore.list();
+      expect(tasks).toHaveLength(1);
+      expect(tasks[0].app).toBe('godlion');
+      expect(tasks[0].referenceArtifactIds).toContain(artifact.artifactId);
+      expect(tasks[0].description).toContain('## Referenced Artifacts');
+      expect(confirmReply.text).toContain(tasks[0].id);
+      expect(chatStore.getIntakeDraft('web:conv-tighten')).toBeUndefined();
+
+      await gateway.stop();
+    } finally {
+      mnemoryClient.clearAll();
+    }
+  });
+
+  it('merges follow-up refinement details into the existing artifact draft without duplicating', async () => {
+    mnemoryClient.clearAll();
+    const artifact = await mnemoryClient.storeArtifact({
+      artifactId: 'art-auth-prd',
+      title: 'PRD: Auth Middleware Hardening',
+      content: '# PRD: Auth Middleware\nEnforce strict JWT validation.',
+      tags: ['auth', 'prd'],
+      agentId: 'product-manager',
+    });
+
+    try {
+      const web = new WebAdapter({ timeoutMs: 10000 });
+      const gateway = new ChannelGateway({
+        adapters: [web],
+        board,
+        launcher,
+        defaultApp: 'godlion',
+        log: () => {},
+      });
+      await gateway.start();
+
+      await web.dispatch('tighten that up', 'alice', { threadId: 'conv-refine' });
+      expect(boardStore.list()).toHaveLength(0);
+
+      const followUp = await web.dispatch(
+        'no, just check the auth middleware in src/auth/middleware.ts and return 401 on expired tokens',
+        'alice',
+        { threadId: 'conv-refine' }
+      );
+      const tasks = boardStore.list();
+      expect(tasks).toHaveLength(1);
+      expect(tasks[0].targetDirectory).toBe('src/auth');
+      expect(tasks[0].highImpact).toBe(true);
+      expect(tasks[0].referenceArtifactIds).toContain(artifact.artifactId);
+      expect(followUp.text).toContain(tasks[0].id);
+      await gateway.stop();
+    } finally {
+      mnemoryClient.clearAll();
+    }
+  });
+
+  it('enforces bounded char budget in assembleIntakeContext from PIPELINE_CHAT_CONTEXT_CHARS and PIPELINE_MAX_READ_CHARS', async () => {
+    mnemoryClient.clearAll();
+    await mnemoryClient.storeArtifact({
+      artifactId: 'art-huge',
+      title: 'Huge Analysis Artifact',
+      content: 'X'.repeat(5000),
+      tags: ['analysis'],
+      agentId: 'workspace-analyst',
+    });
+
+    try {
+      const budget = resolveIntakeContextBudget({
+        PIPELINE_CHAT_CONTEXT_CHARS: '2800',
+        PIPELINE_MAX_READ_CHARS: '4000',
+      });
+      expect(budget).toBe(700);
+
+      const packet = await assembleIntakeContext({
+        queryText: 'tighten that up',
+        history: Array.from({ length: 10 }, (_, i) => ({
+          role: i % 2 === 0 ? 'user' : 'assistant',
+          content: `Turn ${i}: ` + 'Y'.repeat(500),
+        })),
+        workspaceRoot: REPO_ROOT,
+        budgetChars: budget,
+      });
+
+      expect(packet.budgetChars).toBe(budget);
+      expect(packet.summary.length).toBeLessThanOrEqual(budget);
+      expect(packet.artifacts[0]?.artifactId).toBe('art-huge');
+    } finally {
+      mnemoryClient.clearAll();
+    }
+  });
+
+  it('trips secondary SLM health circuit breaker after 3 failures and skips secondary without stalling', async () => {
+    let secondaryCalls = 0;
+    let primaryCalls = 0;
+    const savedSecModel = process.env.SECONDARY_SLM_MODEL;
+    const savedClassify = process.env.CLASSIFY_SLM_PROVIDER;
+    process.env.SECONDARY_SLM_MODEL = 'qwen3:8b';
+    process.env.CLASSIFY_SLM_PROVIDER = 'secondary';
+
+    try {
+      const classifier = new LocalSlmClassifier({
+        baseUrl: 'http://primary.test/v1',
+        model: 'gemma4:12b',
+        breakerMs: 60_000,
+        log: () => {},
+        fetch: (async (url: string) => {
+          if (url.includes('11434')) {
+            secondaryCalls++;
+            return new Response('overloaded', { status: 503 });
+          }
+          primaryCalls++;
+          return new Response(JSON.stringify({ choices: [{ message: { content: '{"intent":"chat","command":null}' } }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }) as any,
+      });
+
+      await classifier.classify('Compare two caching strategies for redis');
+      await classifier.classify('Evaluate tradeoffs of indexing strategies');
+      await classifier.classify('Review queue partitioning patterns');
+      // 4th distinct message should bypass unhealthy secondary immediately (secondaryCalls remains 3)
+      const fourth = await classifier.classify('Discuss modular architecture options');
+      expect(secondaryCalls).toBe(3);
+      expect(primaryCalls).toBe(4);
+      expect(fourth?.intent).toBe('chat');
+    } finally {
+      if (savedSecModel === undefined) delete process.env.SECONDARY_SLM_MODEL;
+      else process.env.SECONDARY_SLM_MODEL = savedSecModel;
+      if (savedClassify === undefined) delete process.env.CLASSIFY_SLM_PROVIDER;
+      else process.env.CLASSIFY_SLM_PROVIDER = savedClassify;
+    }
   });
 });

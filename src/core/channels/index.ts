@@ -13,5 +13,6 @@ export * from './gateway.js';
 export * from './slm_dispatcher.js';
 export * from './intake_store.js';
 export * from './intake_enrichment.js';
+export * from './intake_context.js';
 export * from './intake_assessment.js';
 export * from './intake.js';

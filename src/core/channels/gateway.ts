@@ -35,6 +35,8 @@ import { decisionReply, guestOf, trustCommand, trustReply } from './trust_chat.j
 import { approvalMessage, type ApprovalBrief } from './approval_card.js';
 import { formatAlertOutbound, revisionReply } from './approval_dispatch.js';
 import { clearDraftForMessage, intakeKeyOf, PersistentIntakeDraftStore, type IntakeDraftStore } from './intake_store.js';
+import { hasRecentArtifactOrRunContext, mergePersistedHistory } from './intake_context.js';
+import { ANAPHORIC_EDIT_FOLLOWUP_REGEX } from './patterns.js';
 import { handlePendingDraftReply, processConvertToTaskIntake, processInitiativeIntake, type IntakeDeps } from './intake.js';
 
 /** Sends a reply to the chat a message came from, with a richer version for channels that render markdown. */
@@ -282,7 +284,7 @@ export class ChannelGateway {
     msg: InboundMessage,
     reply: (text: string, markdown?: string) => Promise<void>
   ): Promise<boolean> {
-    const draftResult = await handlePendingDraftReply(this.intakeDeps(), msg, msg.text!, reply);
+    const draftResult = await handlePendingDraftReply(this.intakeDeps(msg), msg, msg.text!, reply);
     if (!draftResult.handled) return false;
     if (draftResult.created) {
       recordChatTier('deliberation', this.clock() - (typeof msg.timestamp === 'number' ? msg.timestamp : this.clock()));
@@ -374,13 +376,32 @@ export class ChannelGateway {
         break;
       }
       case 'reply': {
+        const history = this.historyOf(msg);
+        if (ANAPHORIC_EDIT_FOLLOWUP_REGEX.test(action.text.trim()) && (await hasRecentArtifactOrRunContext(msg, history, this.board))) {
+          const res = await this.handleInitiative(
+            {
+              title: action.text.trim(),
+              description: action.text.trim(),
+              requestedBy: `${msg.channel}:${msg.userName ?? msg.userId}`,
+              source: msg.channel,
+              sourceThreadId: msg.threadId,
+            },
+            this.defaultApp,
+            reply,
+            msg
+          );
+          if (res?.created) {
+            recordChatTier('deliberation', this.clock() - (typeof msg.timestamp === 'number' ? msg.timestamp : this.clock()));
+          }
+          break;
+        }
         const sensoryReply = await timeChatStage('reply:total', () => sensoryResponder.generateReply(sensoryReplyOptions({
           msg,
           text: action.text,
           turnOpts,
           signal,
           onStatus: status.set,
-          history: this.historyOf(msg),
+          history,
           prefetchPromise,
           webAdapter: this.webAdapter,
           clock: this.clock,
@@ -402,7 +423,8 @@ export class ChannelGateway {
   private historyOf(msg: InboundMessage): Array<{ role: 'user' | 'assistant'; content: string }> {
     const byThread = this.getSessionHistory(msg.threadId);
     const byPerson = msg.userId && !ownsThread(msg) ? this.getSessionHistory(msg.userId) : [];
-    return byPerson.length > byThread.length ? byPerson : byThread;
+    const inMem = byPerson.length > byThread.length ? byPerson : byThread;
+    return mergePersistedHistory(msg, inMem, 12);
   }
 
   /** Formats and distributes an alert to chat channels */
@@ -708,15 +730,16 @@ export class ChannelGateway {
     await this.send(channelId, threadId, approvalMessage(brief));
   }
 
-  private intakeDeps(): IntakeDeps {
+  private intakeDeps(msg?: InboundMessage): IntakeDeps {
     return {
       board: this.board,
       launcher: this.launcher,
       defaultApp: this.defaultApp,
       intakeStore: this.intakeStore,
+      ...(msg && { history: this.historyOf(msg) }),
       clock: this.clock,
       log: this.log,
-      guestOf: (msg) => this.guest(msg),
+      guestOf: (m) => this.guest(m),
     };
   }
 
@@ -726,7 +749,7 @@ export class ChannelGateway {
     reply: (text: string, markdown?: string) => Promise<void>,
     msg?: InboundMessage
   ): Promise<{ created: boolean }> {
-    return processInitiativeIntake(this.intakeDeps(), initiative, app, reply, msg);
+    return processInitiativeIntake(this.intakeDeps(msg), initiative, app, reply, msg);
   }
 
   /**
@@ -760,7 +783,7 @@ export class ChannelGateway {
     if (history.length === 0 && msg.text) {
       history = [{ role: 'user', content: msg.text, timestamp: this.clock() }];
     }
-    await processConvertToTaskIntake(this.intakeDeps(), msg, history, reply);
+    await processConvertToTaskIntake(this.intakeDeps(msg), msg, history, reply);
   }
 }
 

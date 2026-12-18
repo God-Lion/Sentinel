@@ -26,9 +26,17 @@ export const REQUEST_PHRASE_REGEX =
 export const CASUAL_CHAT_REGEX =
   /^(?:(?:hey|hi|hello|yo|howdy)[,!.\s]+)*(?:what(?:'s|\s+is)\s+up|wassup|sup|how(?:'s|\s+is)\s+(?:it\s+going|everything|your\s+day|life|things)|how\s+(?:are\s+you|r\s+u|have\s+you\s+been)|just\s+(?:checking\s+in|saying\s+hi|hanging\s+out|chilling|thinking\s+out\s+loud)|i(?:'m|\s+am|\s+feel)\s+(?:tired|exhausted|sleepy|bored|good|great|fine|okay|ok|busy|stressed|happy|sad)(?:\s+(?:today|now|lately|right\s+now))?|(?:i\s+)?had\s+a\s+(?:long|rough|tough|great|good|busy)\s+day)[?!.\s]*$/i;
 
+/** Read-only conversational follow-ups asking how a recent run, build, or analysis went. */
+export const READ_ONLY_FOLLOWUP_REGEX =
+  /^(?:(?:hey|hi|hello|yo|so|and|btw)[,!.\s]+)*(?:how\s+(?:did|was)\s+(?:that|the\s+last|the\s+recent|it)(?:\s+(?:run|build|job|task|analysis|test|check|deploy))?(?:\s+go)?|did\s+(?:that|the\s+last|it)(?:\s+(?:run|build|analysis|test|check|job))?\s+(?:finish|pass|fail|complete|succeed|work)|what\s+did\s+(?:that|the\s+last)(?:\s+(?:run|build|analysis|agent))?\s+(?:produce|output|find|say|return))[?!.\s]*$/i;
+
+/** Short underspecified edit follow-ups referencing prior work ("tighten that up", "polish this"). */
+export const ANAPHORIC_EDIT_FOLLOWUP_REGEX =
+  /^(?:please\s+)?(?:(?:tighten|clean|polish|refine|rework|revise|flesh|expand|simplify|trim)(?:\s+on)?\s+(?:that|this|it|those|these)(?:\s+(?:up|out|down|a\s+bit|more))?|make\s+(?:that|this|it)\s+(?:tighter|cleaner|shorter|clearer|better|sharper))[.!?\s]*$/i;
+
 /** Additional domain/specialist work verbs beyond WORK_VERB_REGEX and ACTION_VERB_REGEX. */
 export const EXTENDED_WORK_VERB_REGEX =
-  /\b(?:draft|research|prepare|summari[sz]e|compile|compare|find|plan|audit|inspect|review|scan|reconcile|estimate|storyboard|provision|grant|design|debug|optimi[sz]e|improve|clean|export|proofread|break|assess|verify|test|upgrade|heal|conduct|perform|evaluate|write|migrate)\b/i;
+  /\b(?:draft|research|prepare|summari[sz]e|compile|compare|find|plan|audit|inspect|review|scan|reconcile|estimate|storyboard|provision|grant|design|debug|optimi[sz]e|improve|clean|export|proofread|break|assess|verify|test|upgrade|heal|conduct|perform|evaluate|write|migrate|tighten|polish|refine|rework|revise|trim|simplify)\b/i;
 
 /** True when a message carries an actionable work signal (verb, request phrase, Goal:, or @profile). */
 export function hasActionableWorkSignal(text: string): boolean {

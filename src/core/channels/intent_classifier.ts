@@ -18,6 +18,7 @@ import {
   ACTION_VERB_REGEX,
   CASUAL_CHAT_REGEX,
   PLEASANTRY_REGEX,
+  READ_ONLY_FOLLOWUP_REGEX,
   REQUEST_PHRASE_REGEX,
   WORK_VERB_REGEX,
   hasActionableWorkSignal,
@@ -156,6 +157,7 @@ export function classifyByRules(text: string): IntentClassification | undefined 
   if (isExplicitConvertToTask(input)) return { intent: 'convert_to_task', via: 'rules' };
   if (STATUS_QUERY_REGEX.test(input)) return { intent: 'command', command: 'status', via: 'rules' };
   if (input.length <= 48 && PLEASANTRY_REGEX.test(input)) return { intent: 'chat', via: 'rules' };
+  if (READ_ONLY_FOLLOWUP_REGEX.test(input)) return { intent: 'chat', via: 'rules' };
   if (
     input.length <= 120 &&
     !WORK_VERB_REGEX.test(input) &&
@@ -257,6 +259,9 @@ export class LocalSlmClassifier implements IntentClassifier {
   /** Timeouts of the main model in a row; two in a row and it is left alone for a while (`INTENT_CLASSIFIER_BREAKER_MS`, default 60 s), so a busy model costs one wait, not one per message. */
   private primaryStrikes = 0;
   private primarySkipUntil = 0;
+  /** Consecutive secondary SLM failures/timeouts; trips a short cooldown so classification falls back cleanly without stalling. */
+  private secondaryStrikes = 0;
+  private secondarySkipUntil = 0;
   private readonly lruCache = new Map<string, { result: IntentClassification | undefined; expiresAt: number }>();
   private readonly maxCacheSize = 512;
   private readonly cacheTtlMs = 300_000;
@@ -271,11 +276,30 @@ export class LocalSlmClassifier implements IntentClassifier {
     this.log = opts.log ?? ((level, msg) => (level === 'info' ? console.log : console.warn)(`[IntentClassifier] ${msg}`));
   }
 
+  private secondaryHealthy(): boolean {
+    return this.breakerMs <= 0 || Date.now() >= this.secondarySkipUntil;
+  }
+
+  private noteSecondaryFailure(): void {
+    if (++this.secondaryStrikes < 3 || this.breakerMs <= 0) return;
+    this.secondarySkipUntil = Date.now() + this.breakerMs;
+    this.secondaryStrikes = 0;
+    this.log('warn', `the small model failed three times in a row; skipping it for ${Math.round(this.breakerMs / 1000)} s`);
+  }
+
+  private resetSecondaryHealth(): void {
+    this.secondaryStrikes = 0;
+    this.secondarySkipUntil = 0;
+  }
+
   private async classifyWithSecondary(input: string, signal?: AbortSignal): Promise<IntentClassification | undefined> {
     const secModel = process.env.SECONDARY_SLM_MODEL || SECONDARY_SLM_MODEL;
-    if (!secModel || /^(off|false|0|none)$/i.test(secModel) || signal?.aborted) return undefined;
+    if (!secModel || /^(off|false|0|none)$/i.test(secModel) || signal?.aborted || !this.secondaryHealthy()) return undefined;
     const admission = await getSlmScheduler().acquire('secondary', 'decision', { queue: true, maxWaitMs: Math.min(this.timeoutMs, 5000), ...(signal && { signal }) });
-    if (!admission.ok) return undefined;
+    if (!admission.ok) {
+      this.noteSecondaryFailure();
+      return undefined;
+    }
     const { lease } = admission;
     const secBase = (process.env.SECONDARY_SLM_BASE_URL || SECONDARY_SLM_BASE_URL).replace(/\/+$/, '');
     const timeoutSignal = AbortSignal.timeout(Math.min(this.timeoutMs, 5000));
@@ -310,10 +334,14 @@ export class LocalSlmClassifier implements IntentClassifier {
       if (secRes.ok) {
         const secData: any = await secRes.json();
         const parsed = parseClassification(secData?.choices?.[0]?.message?.content, input);
-        if (parsed) return parsed;
+        if (parsed) {
+          this.resetSecondaryHealth();
+          return parsed;
+        }
       }
+      this.noteSecondaryFailure();
     } catch {
-      // Fall back to regex
+      this.noteSecondaryFailure();
     } finally {
       lease.release();
     }
@@ -381,7 +409,7 @@ export class LocalSlmClassifier implements IntentClassifier {
     // classify to the small model to spare the reply model's KV-cache (see classifyPrefersSecondary), but DOES fall back to
     // the primary if the small model fails, since a typed turn can afford the wait.
     const voicePrefersSecondary = Boolean(voice && !voiceUsesPrimary());
-    const secondaryPreferredForClassify = classifyPrefersSecondary();
+    const secondaryPreferredForClassify = classifyPrefersSecondary() && this.secondaryHealthy();
     const resting = this.primaryResting();
     const noPrimaryFallback = voicePrefersSecondary || resting;
     const secondaryFirst = voicePrefersSecondary || secondaryPreferredForClassify || resting;

@@ -11,6 +11,20 @@ import type { ChannelId, InboundMessage } from './types.js';
 
 export type IntakeMissingField = 'target_files' | 'acceptance_criteria' | 'target_profile' | 'constraints';
 
+export interface IntakeArtifactRef {
+  artifactId: string;
+  title: string;
+  version?: number;
+  agentId?: string;
+  summary?: string;
+}
+
+export interface IntakeMemoryRef {
+  id: string;
+  summary: string;
+  source: 'memory' | 'lesson';
+}
+
 export interface IntakeEnrichment {
   relatedTasks: Array<{ id: string; title: string; status: string }>;
   activeRun?: { taskId?: string; title: string };
@@ -44,6 +58,9 @@ export interface IntakeDraft {
   missing: IntakeMissingField[];
   clarifyingQuestions: string[];
   enrichment: IntakeEnrichment;
+  referencedArtifacts?: IntakeArtifactRef[];
+  memoryRefs?: IntakeMemoryRef[];
+  contextSummary?: string;
   turns: number;
   createdAt: number;
   updatedAt: number;
@@ -161,4 +178,33 @@ export function clearDraftForMessage(
   store.delete(intakeKeyOf(msg));
   store.delete(`${msg.channel}:${msg.threadId}`);
   if (msg.userId) store.delete(`${msg.channel}:${msg.userId}`);
+}
+
+/** Reads a pending intake draft for a conversation/thread key. */
+export function getPendingDraft(store: IntakeDraftStore, key: string): IntakeDraft | undefined {
+  return store.get(key);
+}
+
+/** Merges a partial patch into an existing draft (or `patch.base`) and persists it. */
+export function upsertPendingDraft(
+  store: IntakeDraftStore,
+  key: string,
+  patch: Partial<IntakeDraft> & { base?: IntakeDraft }
+): IntakeDraft | undefined {
+  const existing = store.get(key) ?? patch.base;
+  if (!existing) return undefined;
+  const { base: _base, ...rest } = patch;
+  const next: IntakeDraft = {
+    ...existing,
+    ...rest,
+    key,
+    updatedAt: rest.updatedAt ?? Date.now(),
+  };
+  store.upsert(next);
+  return next;
+}
+
+/** Deletes a pending intake draft by key. */
+export function clearPendingDraft(store: IntakeDraftStore, key: string): void {
+  store.delete(key);
 }
