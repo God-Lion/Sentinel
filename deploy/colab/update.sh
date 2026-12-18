@@ -18,6 +18,7 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 cd "${REPO_ROOT}"
+ORIG_ARGS=("$@")
 
 BRANCH=""
 FORCE_INSTALL=0
@@ -134,6 +135,10 @@ if [ "${OLD_HEAD}" = "${NEW_HEAD}" ]; then
   echo "✔ Already up to date at $(git log -1 --oneline)"
 else
   echo "✔ Updated: ${OLD_HEAD:0:7} -> $(git log -1 --oneline)"
+  if [ -z "${COLAB_UPDATE_REEXEC:-}" ] && git diff --name-only "${OLD_HEAD}" "${NEW_HEAD}" | grep -qx 'deploy/colab/update.sh'; then
+    echo "↻ Reloading updated deploy/colab/update.sh..."
+    exec env COLAB_UPDATE_REEXEC=1 bash "${SCRIPT_DIR}/update.sh" "${ORIG_ARGS[@]}"
+  fi
 fi
 
 MANIFEST_CHANGED=0
@@ -157,7 +162,7 @@ if [ "${FORCE_INSTALL}" -eq 1 ] || [ "${MANIFEST_CHANGED}" -eq 1 ] || [ "${DEPS_
   else
     echo "▶ Installing dependencies with pnpm..."
   fi
-  pnpm install --frozen-lockfile || pnpm install
+  CI=true pnpm install --frozen-lockfile || CI=true pnpm install
 fi
 
 ensure_env_default() {
@@ -390,9 +395,16 @@ find_new_api_pids() {
 
 HEALTH_BODY=""
 NEW_PIDS=""
-DEADLINE=$(( $(date +%s) + TIMEOUT_SEC ))
+FALLBACK_STARTED=0
+WAIT_START="$(date +%s)"
+DEADLINE=$(( WAIT_START + TIMEOUT_SEC ))
 while [ "$(date +%s)" -lt "${DEADLINE}" ]; do
   NEW_PIDS="$(find_new_api_pids)"
+  if [ -z "${NEW_PIDS}" ] && [ "${START_MJS_RUNNING}" -eq 1 ] && [ "${FALLBACK_STARTED}" -eq 0 ] && [ $(( $(date +%s) - WAIT_START )) -ge 12 ]; then
+    echo "⚠ scripts/start.mjs did not respawn the API server within 12s; starting it directly..."
+    nohup pnpm exec tsx src/server/index.ts >> "${LOG_FILE}" 2>&1 &
+    FALLBACK_STARTED=1
+  fi
   if [ -n "${NEW_PIDS}" ]; then
     RESP="$(curl -sS --max-time 2 "${CURL_AUTH_ARGS[@]}" -w $'\n%{http_code}' "http://127.0.0.1:${API_PORT}/api/health" 2>/dev/null || true)"
     CODE="${RESP##*$'\n'}"
