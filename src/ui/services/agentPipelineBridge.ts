@@ -454,7 +454,8 @@ export class AgentPipelineBridge {
     // A task assigned to one agent runs on a workflow of its own: its stages are not the team's, so a step of the pipeline
     // view is part of the run only if something in it ran
     const assignedRun = plan?.archetype === 'ASSIGNED';
-    const ran = (nodeId: string) => Object.values(useAgentPipelineStore.getState().agentRuns).some((r) => r.dagId === nodeId);
+    const ran = (nodeId: string) =>
+      Object.values(useAgentPipelineStore.getState().agentRuns as Record<string, { dagId?: string }>).some((r) => r.dagId === nodeId);
 
     // What a finished stage produced, in the words the board uses; a stage not listed keeps what its own events said
     const doneSummary = (stageId: string): string | undefined => {

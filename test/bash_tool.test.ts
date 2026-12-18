@@ -35,6 +35,10 @@ describe('run_bash: command guard', () => {
     ['echo x > .git/config', /git internals/],
     ['cat server.key', /private keys/],
     ['powershell -c ls', /other shell/],
+    ['pnpm install', /package-manager installs/],
+    ['pnpm add lodash', /package-manager installs/],
+    ['cd sub && npm ci', /package-manager installs/],
+    ['yarn remove jose', /package-manager installs/],
   ])('refuses %s', (command, reason) => {
     expect(() => assertBashCommandAllowed(command)).toThrow(reason);
   });

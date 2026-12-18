@@ -134,6 +134,7 @@ const GUARD_RULES: Array<{ test: RegExp; reason: string }> = [
   { test: /\b(curl|wget)\b[^\n|]*\|\s*(sudo\s+)?(ba|z|da)?sh\b/, reason: 'piping a download into a shell is not allowed' },
   { test: /\bgit\s+(push|remote|config|credential|reset\s+--hard|clean\b[^\n]*-[a-z]*[fdx])/, reason: 'git history and remotes are changed by people, not by agents (git status, diff, log, add and commit stay available)' },
   { test: /(^|[\s;&|()<>"'=:])\.env(\.(?!example\b|sample\b|template\b|defaults\b)[\w.-]+)?($|[\s;&|)"'<>])/, reason: 'environment files hold credentials and are off limits to the shell' },
+  { test: /(^|[;&|]\s*)(pnpm|npm|yarn|bun)\s+(install|i|add|remove|rm|uninstall|update|up|upgrade|prune|ci|dedupe)(\s|$|[;&|])/i, reason: 'package-manager installs and dependency mutations are not allowed by agents (worktrees share a linked node_modules with the live server); use already-installed dependencies' },
 ];
 
 /** Splits the command into the words that could be file paths. */
