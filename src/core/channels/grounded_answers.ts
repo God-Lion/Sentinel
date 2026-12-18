@@ -18,6 +18,9 @@ import { getWorkspaceRoot } from '../runtime/tools.js';
 import { exportSessionBundle, type SessionBundleResult } from '../utils/session_export.js';
 import { getRecentThreadTask } from './execution_commands.js';
 import { ASSISTANT_NAME } from './identity.js';
+import { dispatchPrompt } from './slm_dispatcher.js';
+import { getSlmScheduler } from '../models/slm_lanes.js';
+import { getLastModelAttribution } from './model_attribution.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -32,7 +35,7 @@ const EXPLICIT_TASK_DETAIL_REGEX =
   /\b(?:what\s+(?:was|is|did)|summari[sz]e|details?\s+(?:of|on|for|about)|read\s+(?:me\s+)?(?:the\s+)?details?|tell\s+me\s+(?:what|about)|output\s+of|result\s+of)\b.*\b(TASK-[A-Z0-9]{3,})\b/i;
 
 const LAST_TASK_OUTCOME_REGEX =
-  /\b(?:summari[sz]e\s+(?:what\s+)?(?:the\s+|that\s+)?(?:last|latest|recent|completed|running|current|active)?\s*task|what\s+(?:was|is)\s+(?:the\s+|that\s+)?(?:last|latest|recent|completed|running|current|active)?\s*(?:task|run|job)\s+about|what\s+(?:is|was)\s+(?:currently\s+)?(?:running|processing|executing)\s+(?:about|for|on)|what\s+did\s+(?:the\s+|that\s+)?(?:last|latest|recent)\s+(?:completed\s+)?task\s+(?:do|produce|find|output|say)|last\s+completed\s+task)\b/i;
+  /\b(?:summari[sz]e\s+(?:what\s+)?(?:the\s+|that\s+)?(?:last|latest|recent|completed|running|current|active|ideation)?\s*(?:task|run|job)|what\s+(?:was|is)\s+(?:the\s+|that\s+)?(?:last|latest|recent|completed|running|current|active|ideation)?\s*(?:task|run|job|ideation)\s+about|what\s+(?:is|was)\s+(?:currently\s+)?(?:running|processing|executing)\s+(?:about|for|on)|explain\s+(?:the\s+|that\s+)?(?:running|current|active|ideation)\s*(?:task|run|job)|what\s+did\s+(?:the\s+|that\s+)?(?:last|latest|recent)\s+(?:completed\s+)?task\s+(?:do|produce|find|output|say)|last\s+completed\s+task)\b/i;
 
 const DETAILS_FOLLOWUP_REGEX =
   /^(?:(?:no|yes|yeah|yep|ok(?:ay)?|well|so|please)[,!.\s]+)*(?:read\s+me\s+the\s+details|give\s+me\s+the\s+details|show\s+(?:me\s+)?the\s+details|(?:that'?s\s+what\s+i\s+want[.!\s]+)?(?:so\s+)?tell\s+me\s+what\s+(?:it|that)(?:'s|\s+is|\s+was)?\s+about|what(?:'s|\s+is|\s+was)\s+(?:it|that|this|the\s+running\s+task)\s+about|about\s+what)\W*$/i;
@@ -91,6 +94,93 @@ export function readBacklogBrief(options: {
   if (backlog.length > 0) {
     mdLines.push('', `**Backlog (${backlog.length}):**`, ...backlog.map(formatEntry));
   }
+  const markdown = mdLines.join('\n');
+  return { text: markdown.replace(/\*\*/g, '').replace(/`/g, ''), markdown };
+}
+
+const BACKLOG_SUMMARY_SYSTEM =
+  'You are preparing a crisp, plain-English briefing of the task board backlog for the owner. ' +
+  'Group the items into clear buckets (e.g. TypeScript / Config Blockers, Code / Type Fixes, Ideation Proposals). ' +
+  'For each item, cite its exact TASK-... ID, explain in plain English what it is, why it matters, and end with 1-2 recommended next actions. ' +
+  'Use ONLY the task data given — never invent IDs, files, or claims that anything was started or queued.';
+
+/**
+ * Produces a plain-English grouped backlog briefing using the secondary SLM (`qwen3:8b`, read-only)
+ * when available, falling back cleanly to the deterministic `readBacklogBrief` formatter.
+ */
+export async function summarizeBacklogBrief(options: {
+  text: string;
+  board?: Pick<BoardService, 'get' | 'snapshot'>;
+}): Promise<{ text: string; markdown: string }> {
+  const deterministic = readBacklogBrief(options);
+  const { text, board } = options;
+  const wantsSummary = /\b(?:summari[sz]e|briefing|plain|explain|group|overview)\b/i.test(text);
+  const secModel = (process.env.SECONDARY_SLM_MODEL || '').trim();
+  const hasSecondary = Boolean(secModel && !/^(off|false|0|none)$/i.test(secModel));
+  if (!board || !wantsSummary || !hasSecondary || process.env.VITEST) {
+    return deterministic;
+  }
+
+  const tasks = board.snapshot().tasks;
+  const backlog = tasks.filter((t) => t.status === 'backlog');
+  const todo = tasks.filter((t) => t.status === 'todo');
+  if (backlog.length === 0 && todo.length === 0) return deterministic;
+
+  const rawItems = [...todo, ...backlog]
+    .slice(0, 20)
+    .map((t) => `[${t.status.toUpperCase()}] ${t.id} (${t.app}) — ${t.title}\n${(t.description || '').replace(/\s+/g, ' ').trim().slice(0, 500)}`)
+    .join('\n\n');
+
+  try {
+    const res = await dispatchPrompt(
+      `Owner request: ${text}\n\nBoard items (${todo.length} to do, ${backlog.length} backlog):\n\n${rawItems}`,
+      {
+        lane: 'decision',
+        preferSecondary: true,
+        systemPrompt: BACKLOG_SUMMARY_SYSTEM,
+        directResponse: true,
+        temperature: 0.25,
+        maxTokens: 700,
+        timeoutMs: 12_000,
+      }
+    );
+    const body = res.content.trim();
+    if (body) {
+      const footer = `\n\n_Briefing generated via \`${res.model}\` (${res.routedToSecondary ? 'secondary' : 'primary'}). Say \`run TASK-...\` or \`/task <title>\` to queue one._`;
+      const markdown = `${body}${footer}`;
+      return { text: markdown.replace(/\*\*/g, '').replace(/`/g, '').replace(/_/g, ''), markdown };
+    }
+  } catch {
+    // Fall back cleanly to deterministic briefing
+  }
+  return deterministic;
+}
+
+// ---- 4. Direct verifiable model attribution queries ----
+
+const MODEL_ATTRIBUTION_QUERY_REGEX =
+  /\b(?:which\s+model\s+(?:answered|responded|are\s+you\s+using|is\s+answering)|what\s+model\s+(?:answered|responded|are\s+you\s+using)|are\s+you\s+using\s+(?:the\s+)?(?:secondary|primary|small|local)\s+(?:model|slm)|prove\s+(?:you(?:'re|\s+are)\s+using\s+)?(?:the\s+)?(?:secondary|primary)\s+(?:model|slm))\b/i;
+
+export function isModelAttributionQuery(text: string): boolean {
+  const trimmed = (text || '').trim();
+  if (!trimmed || trimmed.startsWith('/')) return false;
+  return MODEL_ATTRIBUTION_QUERY_REGEX.test(trimmed);
+}
+
+export function readModelAttributionBrief(threadKey?: string): { text: string; markdown: string } {
+  const last = getLastModelAttribution(threadKey);
+  const telemetry = getSlmScheduler().modelTelemetry();
+  const p = telemetry.models.primary;
+  const s = telemetry.models.secondary;
+  const lastLine = last
+    ? `- **Last model turn:** \`${last.model}\` (**${last.provider}**, lane \`${last.lane}\`, ${Math.round(last.latencyMs)} ms)`
+    : '- **Last model turn:** No model turn recorded yet in this session (only fast local reflexes have run).';
+  const mdLines = [
+    '**Live Local SLM Attribution**',
+    lastLine,
+    `- **Primary (P):** \`${p.model}\` — ${p.state} (inflight ${p.inflight}/${p.slots}${p.loadedInVram ? ', VRAM warm' : ''})`,
+    `- **Secondary (S):** \`${s.model}\` — ${s.state} (inflight ${s.inflight}/${s.slots}${s.loadedInVram ? ', VRAM warm' : ''})`,
+  ];
   const markdown = mdLines.join('\n');
   return { text: markdown.replace(/\*\*/g, '').replace(/`/g, ''), markdown };
 }
@@ -368,6 +458,13 @@ export async function tryHandleGroundedAnswer(options: {
     return true;
   }
 
+  if (isModelAttributionQuery(trimmedText)) {
+    onRouteChat();
+    const res = readModelAttributionBrief(threadKey);
+    await reply(res.text, res.markdown);
+    return true;
+  }
+
   if (isTaskOutcomeQuery(trimmedText)) {
     onRouteChat();
     const res = readTaskOutcomeBrief({ text: trimmedText, board, threadKey });
@@ -377,7 +474,7 @@ export async function tryHandleGroundedAnswer(options: {
 
   if (isBacklogBriefingQuery(trimmedText)) {
     onRouteChat();
-    const res = readBacklogBrief({ text: trimmedText, board });
+    const res = await summarizeBacklogBrief({ text: trimmedText, board });
     await reply(res.text, res.markdown);
     return true;
   }

@@ -21,6 +21,11 @@ const BUILT_IN: Array<[RegExp, string]> = [
   [/\b(?:type\s+script)\b/gi, 'TypeScript'],
   [/\b(?:o\s*llama|oh\s+llama|olama)\b/gi, 'Ollama'],
   [/\b(?:l\.?\s*m\.?\s+studio|elm\s+studio)\b/gi, 'LM Studio'],
+  [/\bas\s+a\s+lamb\b/gi, 'SLM'],
+  [/\bsega\s+room\s+one\b/gi, 'secondary one'],
+  [/\bsega\s+room\b/gi, 'secondary'],
+  [/\b(?:adiation|ideation\s+proposols?)\b/gi, 'ideation'],
+  [/\bwhat\s+is\s+king\s+(?:currently\s+)?running\b/gi, 'what is currently running'],
 ];
 
 let extra: Array<[RegExp, string]> | undefined;

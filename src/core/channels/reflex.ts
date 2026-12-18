@@ -13,7 +13,7 @@
  */
 import { isStateLookup } from './data_first.js';
 import { isCodebaseUpdateQuery, isMemorySynthesisQuery } from './repo_delta_reader.js';
-import { isAuthorshipQuery, isBacklogBriefingQuery, isTaskOutcomeQuery, parseReplyFooterCommand } from './grounded_answers.js';
+import { isAuthorshipQuery, isBacklogBriefingQuery, isModelAttributionQuery, isTaskOutcomeQuery, parseReplyFooterCommand } from './grounded_answers.js';
 import type { IntentClassification } from './intent_classifier.js';
 import { ACTION_VERB_REGEX, REQUEST_PHRASE_REGEX, WORK_VERB_REGEX } from './patterns.js';
 import { detectTopics } from './system_snapshot.js';
@@ -47,7 +47,7 @@ export function classifyReflex(text: string): IntentClassification | undefined {
   if (!input || input.length > MAX_CHARS) return undefined;
 
   // Grounded codebase changelog, task outcomes, backlog briefings, authorship, reply footer prefs, and memory synthesis never spawn board tasks
-  if (isCodebaseUpdateQuery(input) || isMemorySynthesisQuery(input) || isTaskOutcomeQuery(input) || isBacklogBriefingQuery(input) || isAuthorshipQuery(input) || parseReplyFooterCommand(input)) {
+  if (isCodebaseUpdateQuery(input) || isMemorySynthesisQuery(input) || isTaskOutcomeQuery(input) || isBacklogBriefingQuery(input) || isModelAttributionQuery(input) || isAuthorshipQuery(input) || parseReplyFooterCommand(input)) {
     return { intent: 'chat', via: 'rules' };
   }
 

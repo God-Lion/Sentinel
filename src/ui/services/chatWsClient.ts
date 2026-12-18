@@ -279,6 +279,9 @@ export class ChatWsClient {
       turn.resolve({
         reply: String(msg.reply ?? ''),
         ...(typeof msg.markdown === 'string' ? { markdown: msg.markdown } : {}),
+        ...(typeof msg.model === 'string' ? { model: msg.model } : {}),
+        ...(msg.provider === 'primary' || msg.provider === 'secondary' || msg.provider === 'reflex' ? { provider: msg.provider } : {}),
+        ...(typeof msg.latencyMs === 'number' ? { latencyMs: msg.latencyMs } : {}),
         ...(typeof msg.conversationId === 'string' ? { conversationId: msg.conversationId } : {}),
         ...(typeof msg.title === 'string' ? { title: msg.title } : {}),
         ...(typeof msg.userMessageId === 'string' ? { userMessageId: msg.userMessageId } : {}),

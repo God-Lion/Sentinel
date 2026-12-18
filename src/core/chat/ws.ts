@@ -21,6 +21,7 @@ import { cleanReferenceIds, resolveReferences, withReferences } from '../server/
 import { mnemoryClient } from '../memory/mnemory/client.js';
 import { getChatStore } from './store.js';
 import { ChatError, openTurn, type SessionSync } from './turn.js';
+import { getLastModelAttribution } from '../channels/model_attribution.js';
 
 export const CHAT_WS_PATH = '/api/chat/ws';
 export const CHAT_WS_PROTOCOL = 1;
@@ -89,6 +90,8 @@ export type ChatWsTurnEvent =
       markdown?: string;
       card?: unknown;
       model: string;
+      provider?: 'primary' | 'secondary' | 'reflex';
+      latencyMs?: number;
       fallback: boolean;
     }
   | {
@@ -265,6 +268,8 @@ export function attachChatSocket(server: http.Server, options: ChatSocketOptions
             onReply: saved.onReply,
           });
 
+          const attr = getLastModelAttribution(saved.sessionId);
+          const recentAttr = attr && Date.now() - attr.at < 15_000 ? attr : undefined;
           fanOut({
             type: 'turn.done',
             seq: nextSeq(),
@@ -275,7 +280,9 @@ export function attachChatSocket(server: http.Server, options: ChatSocketOptions
             reply: outbound.text,
             ...(outbound.markdown !== undefined ? { markdown: outbound.markdown } : {}),
             ...(outbound.card !== undefined ? { card: outbound.card } : {}),
-            model: String((outbound as any).model ?? 'channel-gateway'),
+            model: String((outbound as any).model ?? recentAttr?.model ?? 'channel-gateway'),
+            provider: recentAttr ? recentAttr.provider : 'reflex',
+            ...(recentAttr ? { latencyMs: Math.round(recentAttr.latencyMs) } : {}),
             fallback: Boolean((outbound as any).fallback ?? false),
           });
           return;

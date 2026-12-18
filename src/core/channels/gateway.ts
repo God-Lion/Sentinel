@@ -396,10 +396,33 @@ export class ChannelGateway {
   ): Promise<void> {
     const reply = (text: string, markdown?: string) => replyToTarget(replyTarget, text, markdown);
     switch (action.kind) {
-      case 'command':
+      case 'command': {
+        const trimmed = (msg.text ?? '').trim();
+        const isExplicitSlash = trimmed.startsWith('/');
+        const isDetailFollowUp = /\b(?:about\s+what|what(?:'s|\s+is|\s+was)\s+.*\s+about|summari[sz]e|explain|details?|briefing|describe|tell\s+me\s+more)\b/i.test(trimmed);
+        const prevAssistant = [...this.historyOf(msg)].reverse().find((t) => t.role === 'assistant')?.content ?? '';
+        const prevWasStatusBlock = /Agent Pipeline Status|Status:\s*\d+\s+active\s+run/i.test(prevAssistant);
+        if (action.command === 'status' && !isExplicitSlash && (isDetailFollowUp || prevWasStatusBlock)) {
+          status.set('route:chat');
+          const history = this.historyOf(msg);
+          const sensoryReply = await timeChatStage('reply:total', () => sensoryResponder.generateReply(sensoryReplyOptions({
+            msg,
+            text: trimmed,
+            turnOpts,
+            signal,
+            onStatus: status.set,
+            history,
+            prefetchPromise,
+            webAdapter: this.webAdapter,
+            clock: this.clock,
+          })));
+          await reply(sensoryReply);
+          break;
+        }
         status.set('route:command');
         await this.handleCommand(msg, action.command, action.args, reply);
         break;
+      }
       case 'convert_to_task':
         status.set('route:board');
         await this.handleConvertToTask(msg, reply);

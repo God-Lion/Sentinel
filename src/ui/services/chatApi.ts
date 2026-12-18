@@ -16,6 +16,9 @@ export interface ChatMeta {
 export interface ChatReply extends Partial<ChatMeta> {
   reply: string;
   markdown?: string;
+  model?: string;
+  provider?: 'primary' | 'secondary' | 'reflex';
+  latencyMs?: number;
 }
 
 export interface SendOptions {

@@ -111,8 +111,11 @@ export function statusReply(turn: ChatTurn): string {
  * (e.g., "I'm initiating these steps now", "I have queued/started the sync") without
  * actual tool or board backing.
  */
+import { recordModelAttribution, getLastModelAttribution, type ModelAttributionRecord } from './model_attribution.js';
+export { recordModelAttribution, getLastModelAttribution, type ModelAttributionRecord };
+
 const UNBACKED_EXECUTION_CLAIM =
-  /\b(?:(?:i'?m|i\s+am|we'?re|we\s+are)\s+(?:initiating|starting|kicking\s+off|launching|executing|running|triggering|dispatching|moving|promoting|filtering|queuing|queueing)\s+(?:these|those|the|this|a\s+|high[- ]impact\s+)?[\w\s-]{0,40}?\b(?:now|right\s+now|immediately|into\s+the\s+(?:active\s+)?queue|to\s+(?:to-?do|backlog|in\s+progress))|(?:i\s+will|i'?ll|we\s+will|we'?ll)\s+(?:filter|triage|move|promote|prioritize|queue|enqueue)\s+(?:the\s+|these\s+|those\s+|high[- ]impact\s+)?[\w\s-]{0,40}?\b(?:proposals?|tasks?|items?|backlog|queue)|(?:i\s+have|i'?ve|we\s+have|we'?ve)\s+(?:initiated|started|launched|executed|triggered|dispatched|queued|created|moved|promoted|filtered)\s+(?:these|those|the|this|a\s+)?(?:[\w-]+\s+){0,2}(?:steps|tasks?|proposals?|sweep|sync|protocol|workflow|pipeline|run|initiative)|(?:initiating|executing)\s+(?:these|those|the)\s+(?:steps|tasks?)\s+now)\b/i;
+  /\b(?:(?:i'?m|i\s+am|we'?re|we\s+are)\s+(?:currently\s+)?(?:initiating|starting|kicking\s+off|launching|executing|running|triggering|dispatching|moving|promoting|filtering|queuing|queueing|getting\s+to\s+work\s+on)\s+(?:these|those|the|this|a\s+|high[- ]impact\s+)?[\w\s-]{0,40}?\b(?:now|right\s+now|immediately|into\s+the\s+(?:active\s+)?queue|to\s+(?:to-?do|backlog|in\s+progress)|proposals?|tasks?|items?|backlog|queue)|(?:i\s+will|i'?ll|we\s+will|we'?ll)\s+(?:analy[sz]e|filter|triage|move|promote|prioritize|queue|enqueue|get\s+to\s+work\s+on)\s+(?:the\s+|these\s+|those\s+|high[- ]impact\s+|ideation\s+)?[\w\s-]{0,50}?\b(?:proposals?|tasks?|items?|backlog|queue|now|immediately)|(?:i\s+have|i'?ve|we\s+have|we'?ve)\s+(?:initiated|started|launched|executed|triggered|dispatched|queued|created|moved|promoted|filtered)\s+(?:these|those|the|this|a\s+)?(?:[\w-]+\s+){0,2}(?:steps|tasks?|proposals?|sweep|sync|protocol|workflow|pipeline|run|initiative)|(?:initiating|executing)\s+(?:these|those|the)\s+(?:steps|tasks?)\s+now)\b/i;
 
 const BACKED_ID_REGEX = /\b(?:TASK-[A-Z0-9]{6,}|run:[a-z0-9-]{4,})\b/gi;
 
@@ -136,7 +139,7 @@ export function guardUnbackedExecutionClaim(
     if (hasBackedTask) return content;
   }
 
-  return `${content}\n\n⚠️ Note: No board task or workflow run was actually queued or started by this chat reply (Active Runs: ${runningCount}). To execute work on the board, use \`/task <title>\` or explicitly ask to queue a task.`;
+  return `${content}\n\n⚠️ Note: Nothing was queued or started by this chat reply (Active Runs: ${runningCount}). Say \`run TASK-...\` or \`/task <title>\` to move one to To Do.`;
 }
 
 /**
@@ -395,6 +398,16 @@ export async function replyFromModel(
 
     const modelElapsedMs = performance.now() - modelStartedAt;
     recordChatStage(result.routedToSecondary ? 'reply:fallback' : 'reply:model', modelElapsedMs);
+    recordModelAttribution(
+      {
+        model: result.model,
+        provider: result.routedToSecondary ? 'secondary' : 'primary',
+        lane: 'decision',
+        latencyMs: modelElapsedMs,
+        at: Date.now(),
+      },
+      (ctx as { threadId?: string }).threadId
+    );
     if (!result.content) {
       recordChatOutcome({
         escalated: false,
