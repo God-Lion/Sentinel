@@ -44,6 +44,13 @@ export class CostCapExceededError extends Error {
   }
 }
 
+export class EnvironmentBlockedError extends Error {
+  override readonly name = 'EnvironmentBlockedError';
+  constructor(message: string) {
+    super(message);
+  }
+}
+
 const ROLLBACK_FILES_SHOWN = 8;
 
 export function describeRollback(rollback: RollbackReport): ServerEvent {
