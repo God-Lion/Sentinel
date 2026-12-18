@@ -585,7 +585,10 @@ export function createServer(target: InitiativeService | HostedApps | AppDirecto
           res.setHeader('X-RateLimit-Reset', rl.resetSeconds);
           if (!rl.allowed) {
             res.setHeader('Retry-After', rl.resetSeconds);
-            return sendJson(res, 429, { error: 'Too Many Requests: Rate limit exceeded' });
+            return sendJson(res, 429, {
+              error: 'Too Many Requests: Rate limit exceeded',
+              retryAfterSeconds: rl.resetSeconds,
+            });
           }
         }
 

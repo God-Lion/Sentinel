@@ -159,6 +159,14 @@ export class ChatWsClient {
 
   private connect(): void {
     if (this.closed) return;
+    // Single-flight guard: never open a second socket while one is already connecting or open
+    if (this.socket && (this.socket.readyState === WebSocket.CONNECTING || this.socket.readyState === WebSocket.OPEN)) {
+      return;
+    }
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = undefined;
+    }
     if (typeof WebSocket === 'undefined' || typeof window === 'undefined') {
       this.setState('fallback');
       this.resolveWaiters(false);

@@ -44,7 +44,7 @@ export class DistributedRateLimiter {
 
   constructor(options: RateLimiterOptions = {}) {
     this.windowSeconds = options.windowSeconds ?? envInt('PIPELINE_RATE_LIMIT_WINDOW', 60);
-    this.maxRequests = options.maxRequests ?? envInt('PIPELINE_RATE_LIMIT_MAX', 120);
+    this.maxRequests = options.maxRequests ?? envInt('PIPELINE_RATE_LIMIT_MAX', 600);
   }
 
   async check(tenantId: string, userIdOrIp: string): Promise<RateLimitResult> {

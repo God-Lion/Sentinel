@@ -3,6 +3,8 @@ let API_BASE = '/api';
 /** Points the UI at another backend (tests, or a non-proxied deployment). */
 export function setApiBase(base: string): void {
   API_BASE = base.replace(/\/$/, '');
+  pollCooldownUntil = 0;
+  inFlightGets.clear();
 }
 
 /** Full URL of an API path under the current base. */
@@ -49,8 +51,36 @@ export class ApiError extends Error {
 
 export type ApiMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
+/** Shared cooldown window for read-only GET polling after a 429 / 502 / 503 response. */
+let pollCooldownUntil = 0;
+let pollCooldownStatus = 429;
+/** Single-flight map for identical concurrent GET requests (prevents multi-hook polling stampedes). */
+const inFlightGets = new Map<string, Promise<unknown>>();
+
+function noteRetryBackoff(status: number, retryAfterHeader: string | null): void {
+  if (status !== 429 && status !== 502 && status !== 503) return;
+  const parsedSec = retryAfterHeader ? Number(retryAfterHeader) : NaN;
+  const baseMs = Number.isFinite(parsedSec) && parsedSec > 0
+    ? Math.min(30_000, parsedSec * 1000)
+    : status === 429
+      ? 3_000
+      : 1_500;
+  const jitterMs = Math.round(baseMs * (0.85 + Math.random() * 0.3));
+  pollCooldownUntil = Math.max(pollCooldownUntil, Date.now() + jitterMs);
+  pollCooldownStatus = status;
+}
+
 /** `profile` addresses the request to that profile instead of the active one (a screen that works on one profile while another is open). */
 export async function apiFetch(path: string, body?: unknown, method: ApiMethod = 'POST', profile?: string): Promise<Response> {
+  if (method === 'GET' && pollCooldownUntil > Date.now()) {
+    const waitSec = Math.max(1, Math.ceil((pollCooldownUntil - Date.now()) / 1000));
+    throw new ApiError(
+      pollCooldownStatus === 429
+        ? `Rate limited — retrying in ${waitSec}s`
+        : `Backend restarting (${pollCooldownStatus}) — retrying in ${waitSec}s`,
+      pollCooldownStatus
+    );
+  }
   let res: Response;
   try {
     res = await fetch(`${API_BASE}${path}`, {
@@ -62,6 +92,7 @@ export async function apiFetch(path: string, body?: unknown, method: ApiMethod =
     throw new ApiError('Backend not reachable. Start it with "pnpm run server" (or "pnpm start").', 0);
   }
   if (!res.ok) {
+    noteRetryBackoff(res.status, res.headers?.get?.('retry-after') ?? null);
     let message = `Backend responded ${res.status}`;
     let details: Record<string, unknown> | undefined;
     try {
@@ -76,6 +107,16 @@ export async function apiFetch(path: string, body?: unknown, method: ApiMethod =
 }
 
 export async function apiJson<T>(path: string, body?: unknown, method: ApiMethod = 'POST', profile?: string): Promise<T> {
+  if (method === 'GET') {
+    const key = `${profile ?? activeProfile ?? ''}::${path}`;
+    const existing = inFlightGets.get(key);
+    if (existing) return existing as Promise<T>;
+    const req = (async () => (await (await apiFetch(path, body, method, profile)).json()) as T)().finally(() => {
+      inFlightGets.delete(key);
+    });
+    inFlightGets.set(key, req);
+    return req;
+  }
   return (await (await apiFetch(path, body, method, profile)).json()) as T;
 }
 
