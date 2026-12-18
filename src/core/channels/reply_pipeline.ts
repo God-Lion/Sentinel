@@ -85,9 +85,91 @@ export function historyMessages(
     }));
 }
 
+/**
+ * Builds a concise 2-3 sentence factual spoken briefing (active task, last outcome, main blocker)
+ * with no markdown, slash commands, or raw task IDs.
+ */
+export function buildVoiceBriefing(
+  board?: ReturnType<typeof getBoardService>,
+  vitals?: ReturnType<ReturnType<typeof getEntity>['getVitals']>
+): string {
+  const tasks = board?.snapshot().tasks ?? [];
+  const runningTasks = tasks.filter((t) => t.status === 'running');
+  const isRoutineFocus = Boolean(vitals?.currentFocus?.taskId?.startsWith('routine-'));
+  const runningTitle =
+    runningTasks[0]?.title ?? (!board || isRoutineFocus ? vitals?.currentFocus?.title : undefined);
+
+  const sentence1 = runningTitle
+    ? `Currently running ${runningTitle}.`
+    : 'Nothing is actively running right now.';
+
+  const doneTask = tasks.find((t) => t.status === 'done');
+  const todoCount = tasks.filter((t) => t.status === 'todo').length;
+  const backlogCount = tasks.filter((t) => t.status === 'backlog').length;
+  const sentence2 = doneTask
+    ? `The last completed task was ${doneTask.title}.`
+    : todoCount > 0
+      ? `There ${todoCount === 1 ? 'is 1 task' : `are ${todoCount} tasks`} queued in to-do.`
+      : backlogCount > 0
+        ? `There ${backlogCount === 1 ? 'is 1 item' : `are ${backlogCount} items`} in the backlog.`
+        : 'There are no completed or queued tasks on the board yet.';
+
+  const failedTask = tasks.find((t) => t.status === 'failed');
+  const approvalTask = tasks.find((t) => t.status === 'awaiting_approval');
+  const sentence3 = failedTask
+    ? `The main blocker is a failed task: ${failedTask.title}.`
+    : approvalTask
+      ? `${approvalTask.title} is waiting for your approval.`
+      : 'There are no active blockers—tell me what you want to check or run next.';
+
+  return `${sentence1} ${sentence2} ${sentence3}`;
+}
+
+const VOICE_HELP_DUMP_REGEX =
+  /(?:(?:^|\n)\s*[•*-]\s*`?\/(?:help|status|slm|task|tasks|clear|board|schedule|run)\b|available commands\s*:|prints registered commands|send\s+`?\/help`?\s+to\s+see)/i;
+
+const VOICE_SLASH_COMMAND_TOKEN_REGEX = /(?:^|\s)`?\/(?:help|status|slm|task|tasks|clear|board|schedule|run)`?\b/gi;
+
+const VOICE_FILLER_CLICHE_REGEX =
+  /\b(?:executive partner|ready to jump on a call|jump on a call|i have plenty of data|awaiting your instructions|ready and awaiting|send me a (?:prompt|request) or \/help|use \/status or \/tasks|use \/tasks or \/status)\b/i;
+
+/**
+ * Narrow post-generation guard scoped strictly to `ctx.voice` replies:
+ * - Replaces raw `/help` command menus with a concise factual voice briefing.
+ * - Strips generic "executive partner" / filler clichés while preserving grounded technical sentences.
+ */
+export function sanitizeVoiceReply(
+  content: string,
+  board?: ReturnType<typeof getBoardService>,
+  vitals?: ReturnType<ReturnType<typeof getEntity>['getVitals']>
+): string {
+  const trimmed = content.trim();
+  if (!trimmed) return buildVoiceBriefing(board, vitals);
+
+  const slashMatches = trimmed.match(VOICE_SLASH_COMMAND_TOKEN_REGEX) ?? [];
+  if (VOICE_HELP_DUMP_REGEX.test(trimmed) || slashMatches.length >= 2) {
+    return buildVoiceBriefing(board, vitals);
+  }
+
+  if (!VOICE_FILLER_CLICHE_REGEX.test(trimmed)) {
+    return trimmed;
+  }
+
+  const sentences = trimmed
+    .split(/(?<=[.!?])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const kept = sentences.filter((s) => !VOICE_FILLER_CLICHE_REGEX.test(s));
+  if (kept.length > 0) {
+    return kept.join(' ');
+  }
+  return buildVoiceBriefing(board, vitals);
+}
+
 /** The answer to "what are you doing?": the task in focus, if any, and what the snapshot has on it. */
-export function statusReply(turn: ChatTurn): string {
+export function statusReply(turn: ChatTurn, voice = false): string {
   const { vitals, board, fromSnapshot } = turn;
+  if (voice) return buildVoiceBriefing(board, vitals);
   const runningTasks = board?.snapshot().tasks.filter((t) => t.status === 'running') ?? [];
   const isRoutineFocus = Boolean(vitals.currentFocus?.taskId?.startsWith('routine-'));
   const running =
@@ -505,7 +587,8 @@ async function acceptModelReply(
     if (direct) return direct;
   }
   recordChatOutcome({ escalated: false, success: true, durationMs: modelDurationMs });
-  return guardUnbackedExecutionClaim(content, turn.board);
+  const guarded = guardUnbackedExecutionClaim(content, turn.board);
+  return ctx.voice ? sanitizeVoiceReply(guarded, turn.board, turn.vitals) : guarded;
 }
 
 /** Stage 4: Deterministic fallback when model produces no output */
@@ -571,9 +654,13 @@ export async function replyWithoutModel(
       : `I've recorded that preference into my memory notes and will respect it for you.`;
   }
 
-  if (isAskingStatus) return statusReply(turn);
+  if (isAskingStatus) return statusReply(turn, Boolean(ctx.voice));
 
   if (primarySnapshot.topics.length > 0 && fromSnapshot) return fromSnapshot;
+
+  if (ctx.voice) {
+    return buildVoiceBriefing(board, vitals);
+  }
 
   if (running) {
     const energyInfo = vitals.metabolism.frontierEnabled

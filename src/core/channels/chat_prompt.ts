@@ -190,7 +190,7 @@ export function buildFocus(args: {
 
 /** Added to the owner's turn (not to the system message, which must stay the same for the model's cache) when the answer will be spoken. */
 export const VOICE_NOTE =
-  'Your answer will be spoken aloud: reply naturally and incisively in 2 to 4 crisp sentences of plain speech, with no markdown, lists, links, or raw IDs, and no robotic filler. If a short spoken phrase sounds garbled or oddly out of place (a likely speech-to-text mishearing, e.g. "tell me a drug"), ask a brief one-sentence clarification ("Did you mean tell me a joke?") instead of issuing a stiff refusal.';
+  'Your answer will be spoken aloud: reply naturally and incisively in 2 to 3 crisp sentences of plain speech, with no markdown, bullet lists, slash-command menus (/help, /status, /tasks), links, or raw IDs, and no generic filler ("executive partner", "jump on a call", "I have plenty of data"). For open-ended check-ins or briefings, state the active task, the last completed result, and the main blocker factually. If a short spoken phrase sounds garbled or oddly out of place (a likely speech-to-text mishearing, e.g. "tell me a drug"), ask a brief one-sentence clarification ("Did you mean tell me a joke?") instead of issuing a stiff refusal.';
 
 const ANALYTICAL_QUESTION_REGEX =
   /\b(why|how\s+(?:do|does|did|can|could|should|would|to)|explain|analy[sz]e|compare|design|plan|improve|optimize|review|critique|recommend|suggest|difference|pros|cons|build|implement|fix)\b/i;

@@ -23,6 +23,7 @@ import type { WebAdapter } from './adapters/web.js';
 import { ownsThread } from './adapters/web.js';
 import { ActivityWatcher } from './activity.js';
 import { sensoryResponder } from './sensory_responder.js';
+import { buildVoiceBriefing } from './reply_pipeline.js';
 import { speculativePrefetch } from './prefetch.js';
 import { recordChatTier, timeChatStage } from './chat_metrics.js';
 import { TurnStatus } from './turn_status.js';
@@ -593,8 +594,13 @@ export class ChannelGateway {
     await handler(this, msg, command, args, reply);
   }
 
-  /** `/help` and `/slm`: the responder's own answer, sent as it is. */
-  private async cmdPlain(_msg: InboundMessage, command: string, args: Record<string, unknown>, reply: Reply): Promise<void> {
+  /** `/help` and `/slm`: the responder's own answer, sent as it is (voice `help` swaps to a factual spoken briefing). */
+  private async cmdPlain(msg: InboundMessage, command: string, args: Record<string, unknown>, reply: Reply): Promise<void> {
+    if (command === 'help' && this.isVoice(msg)) {
+      const briefing = buildVoiceBriefing(this.board, getEntity().getVitals());
+      await reply(briefing, briefing);
+      return;
+    }
     const text = await sensoryResponder.handleCommand(command, args);
     await reply(text, text);
   }

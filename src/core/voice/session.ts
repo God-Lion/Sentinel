@@ -112,6 +112,12 @@ export interface VoiceSessionOptions {
    * comes back if they stop without saying anything. 0 stops it the moment they start. Default 850 (`VOICE_BARGE_CONFIRM_MS`).
    */
   bargeConfirmMs?: number;
+  /**
+   * Minimum speech duration in ms required for a VAD `speech_end` event to interrupt or replace an active
+   * `thinking` or `speaking` turn. Shorter blips (coughs, breath pauses, brief clicks) are ignored and restore
+   * ducked audio without cutting off the turn. Default 350 (`VOICE_MIN_INTERRUPT_SPEECH_MS`).
+   */
+  minInterruptSpeechMs?: number;
 }
 
 interface Turn {
@@ -164,6 +170,7 @@ export class VoiceSession {
   private readonly transcriptAccumulator = new TranscriptAggregator();
   private readonly continuationMs: number;
   private readonly fillerAfterMs: number;
+  private readonly minInterruptSpeechMs: number;
   /** The most audio sent to the page ahead of what it has played: past that, the next sentence is not made yet. */
   private readonly audioLeadMs: number;
   /** What was heard that sounds unfinished, kept until the rest comes or the wait ends. */
@@ -190,6 +197,7 @@ export class VoiceSession {
     this.spokenChars = options.spokenChars ?? fromEnv('VOICE_SPOKEN_CHARS', 220);
     this.continuationMs = options.continuationMs ?? fromEnv('VOICE_CONTINUATION_MS', 1500);
     this.fillerAfterMs = options.fillerAfterMs ?? fromEnv('VOICE_FILLER_MS', 2500);
+    this.minInterruptSpeechMs = options.minInterruptSpeechMs ?? fromEnv('VOICE_MIN_INTERRUPT_SPEECH_MS', 350);
     this.audioLeadMs = options.audioLeadMs ?? fromEnv('VOICE_AUDIO_LEAD_MS', 3000);
     this.floor = new Floor(() => this.userHasFloor(), this.clock);
     this.duck = new Duck({
@@ -304,6 +312,13 @@ export class VoiceSession {
         this.options.send({ type: 'vad', speaking: true, level: this.vad.level });
         if (this.state === 'speaking') this.duck.start();
       } else if (event.type === 'speech_end') {
+        if ((this.state === 'thinking' || this.state === 'speaking') && event.speechMs < this.minInterruptSpeechMs) {
+          // Ignore very short VAD blips while thinking/speaking so brief coughs or pauses don't cut off an active turn.
+          this.options.send({ type: 'vad', speaking: false, level: this.vad.level });
+          this.duck.end();
+          if (this.held) this.armHold();
+          continue;
+        }
         this.options.send({ type: 'vad', speaking: false, level: this.vad.level });
         this.lastSpeechEndAt = this.clock();
         // Recognition can take seconds: if it never reports back, what was held is still answered
