@@ -192,4 +192,22 @@ describe('the ephemeral worktree', () => {
 
     await removeWorktree(activeTree, { keepBranch: false });
   });
+
+  it('reaps ephemeral probe branches even when they have commits while preserving attributed task branches with commits', async () => {
+    const wtProbe = path.join(repo, '.pipeline', 'worktrees', 'run-probe-1');
+    const wtAttr = path.join(repo, '.pipeline', 'worktrees', 'run-TASK-77');
+    const probeTree = await createWorktree(repo, wtProbe, 'agent/task-probe-builtin-probe-0.99');
+    await fs.writeFile(path.join(wtProbe, 'probe.md'), 'ephemeral\n');
+    await stageChanges(probeTree);
+    await commitStaged(probeTree, 'probe commit');
+
+    const attrTree = await createWorktree(repo, wtAttr, 'agent/software-engineering/software-engineer/TASK-77');
+    await fs.writeFile(path.join(wtAttr, 'real.txt'), 'real work\n');
+    await stageChanges(attrTree);
+    await commitStaged(attrTree, 'real commit');
+
+    const reaped = await reapOrphanedWorktrees(repo);
+    expect(reaped.removedBranches).toContain('agent/task-probe-builtin-probe-0.99');
+    expect(reaped.keptBranchesWithCommits).toContain('agent/software-engineering/software-engineer/TASK-77');
+  });
 });

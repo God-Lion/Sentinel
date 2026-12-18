@@ -8,6 +8,14 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'util';
 import { commitStaged, hasStagedChanges, resolveAgentGitIdentity, stageChanges, type Worktree } from '../runtime/worktree.js';
+import {
+  formatAgentTag,
+  formatAttributedCommitMessage,
+  isEphemeralProbeId,
+  isProbeBranch,
+  isScopedAgentBranch,
+  type AgentAttribution,
+} from './git_attribution.js';
 import { classifyStagedChange } from './staged_change.js';
 import type { RunReport, ServerEvent } from './types.js';
 
@@ -22,6 +30,12 @@ export interface PublishInput {
   branch: string;
   report: RunReport;
   emit: (e: ServerEvent) => void;
+  /** Optional agent attribution metadata for commit trailers and milestone tags. */
+  attribution?: Partial<AgentAttribution>;
+  /** Override tag creation/pushing after a successful branch push. Defaults to `PIPELINE_GIT_PUSH_TAGS !== '0'`. */
+  pushTag?: boolean;
+  /** Skip invoking `gh pr create` after pushing (useful for local bare-repo tests or push-only flows). */
+  skipPrCreate?: boolean;
 }
 
 export function resolveGitHubToken(env: NodeJS.ProcessEnv = process.env): string | undefined {
@@ -44,10 +58,34 @@ export type PrCmdRunner = (cmd: string, args: string[], cwd: string) => Promise<
 const defaultPrCmd: PrCmdRunner = (cmd, args, cwd) =>
   execFileAsync(cmd, args, { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }, timeout: 120_000 });
 
+const EPHEMERAL_UNTRACKED_RE = /^(?:\.pipeline(?:\/|$)|.*\.tsbuildinfo$)/i;
+
+/**
+ * Filters `git status --porcelain` lines to only actionable dirty paths, ignoring benign untracked
+ * ephemeral artifacts (`.pipeline/`, `*.tsbuildinfo`, and linked `node_modules`).
+ */
+export function filterActionableDirtyEntries(
+  porcelain: string,
+  options: { dependenciesLinked?: boolean } = {}
+): string[] {
+  const entries: string[] = [];
+  for (const raw of porcelain.split(/\r?\n/)) {
+    if (!raw.trim()) continue;
+    const code = raw.slice(0, 2);
+    const filePath = raw.slice(3).trim().replace(/\\/g, '/');
+    if (code === '??') {
+      if (options.dependenciesLinked && /^node_modules(?:\/|$)/.test(filePath)) continue;
+      if (EPHEMERAL_UNTRACKED_RE.test(filePath)) continue;
+    }
+    entries.push(raw.trim());
+  }
+  return entries;
+}
+
 /**
  * Verifies PR_Lifecycle preconditions before pushing/opening a PR:
- * 1. Branch must be a scoped agent branch (`agent/task-...`).
- * 2. Worktree `git status --porcelain` must be clean after commit.
+ * 1. Branch must be a scoped agent branch (`agent/task-...` or `agent/<profile>/<agent>/<id>`) and never a probe branch.
+ * 2. Worktree `git status --porcelain` must have no actionable dirty entries after commit.
  * 3. When a Node/TS project with `typecheck` + `node_modules` is present, `pnpm run typecheck` must exit 0.
  */
 export async function validatePrPreconditions(input: {
@@ -55,15 +93,21 @@ export async function validatePrPreconditions(input: {
   runRoot: string;
   runCmd?: PrCmdRunner;
   skipTypecheck?: boolean;
-}): Promise<{ ok: true } | { ok: false; reason: string }> {
+  dependenciesLinked?: boolean;
+}): Promise<{ ok: true } | { ok: false; reason: string; dirtyEntries?: string[] }> {
   const { branch, runRoot, runCmd = defaultPrCmd } = input;
-  if (!/^agent\/task-/i.test(branch)) {
-    return { ok: false, reason: `refusing PR from non-scoped branch "${branch}" (expected agent/task-...)` };
+  if (isProbeBranch(branch)) {
+    return { ok: false, reason: `refusing PR from ephemeral probe/synthetic branch "${branch}"` };
+  }
+  if (!isScopedAgentBranch(branch)) {
+    return { ok: false, reason: `refusing PR from non-scoped branch "${branch}" (expected agent/task-... or agent/<profile>/<agent>/<id>)` };
   }
   try {
     const status = await runCmd('git', ['status', '--porcelain'], runRoot);
-    if (status.stdout.trim()) {
-      return { ok: false, reason: 'worktree is not clean after commit (dirty git status)' };
+    const dirty = filterActionableDirtyEntries(status.stdout, { dependenciesLinked: input.dependenciesLinked });
+    if (dirty.length > 0) {
+      const sample = dirty.slice(0, 5).join(', ') + (dirty.length > 5 ? `, +${dirty.length - 5} more` : '');
+      return { ok: false, reason: `worktree is not clean after commit (dirty git status: ${sample})`, dirtyEntries: dirty };
     }
   } catch (err: any) {
     return { ok: false, reason: `git status check failed: ${err?.message ?? err}` };
@@ -86,10 +130,35 @@ export async function validatePrPreconditions(input: {
   return { ok: true };
 }
 
+async function pushMilestoneTag(
+  runRoot: string,
+  tag: string,
+  annotation: string,
+  ghToken: string | undefined,
+  log: (level: 'info' | 'warn' | 'error', message: string) => void
+): Promise<void> {
+  const { name, email } = resolveAgentGitIdentity();
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+  try {
+    await execFileAsync('git', ['-c', `user.name=${name}`, '-c', `user.email=${email}`, 'tag', '-a', '-f', tag, '-m', annotation], { cwd: runRoot, env });
+    const pushArgs = buildGitPushArgs(`refs/tags/${tag}`, ghToken).filter((a) => a !== '-u');
+    await execFileAsync('git', pushArgs, { cwd: runRoot, env });
+    log('info', `Created and pushed milestone tag ${tag}`);
+  } catch (tagErr: any) {
+    const rawMsg = String(tagErr?.stderr || tagErr?.message || tagErr).split('\n')[0];
+    const safeMsg = ghToken ? rawMsg.replaceAll(ghToken, '***') : rawMsg;
+    log('warn', `Milestone tag ${tag} skipped: ${safeMsg}`);
+  }
+}
+
 /** Returns whether a commit was made on the branch (the caller then keeps the branch when it removes the worktree). */
 export async function publishWorktree(input: PublishInput): Promise<boolean> {
   const { id, title, worktree, runRoot, originalRoot, branch, report, emit } = input;
   const log = (level: 'info' | 'warn' | 'error', message: string) => emit({ type: 'log', level, component: 'PR_Lifecycle', message });
+  if (isEphemeralProbeId(id) || isProbeBranch(branch)) {
+    log('info', `Skipping git/PR lifecycle for ephemeral probe run ${id} (${branch}).`);
+    return false;
+  }
   let committed = false;
   try {
     log('info', `Committing changes and pushing feature branch ${branch}...`);
@@ -101,12 +170,27 @@ export async function publishWorktree(input: PublishInput): Promise<boolean> {
     const blast = await classifyStagedChange(runRoot, originalRoot, report);
     const reasons = blast.reasons.length ? ` (${blast.reasons.join('; ')})` : '';
     log('info', `Blast radius: ${blast.tier}${reasons}`);
-    await commitStaged(worktree, `Auto-generated changes for task ${id}`);
+    const { name: agentName, email: agentEmail } = resolveAgentGitIdentity();
+    const attribution: AgentAttribution = {
+      taskId: id,
+      runId: input.attribution?.runId,
+      profile: input.attribution?.profile,
+      agentRole: input.attribution?.agentRole,
+      activeAgents: input.attribution?.activeAgents,
+      reviewers: input.attribution?.reviewers,
+    };
+    const commitMsg = formatAttributedCommitMessage(title, attribution, agentEmail);
+    await commitStaged(worktree, commitMsg);
     committed = true;
-    const pre = await validatePrPreconditions({ branch, runRoot });
+    const pre = await validatePrPreconditions({ branch, runRoot, dependenciesLinked: worktree.dependenciesLinked });
     if (!pre.ok) {
-      report.pullRequest = { branch, note: `committed locally, PR gated: ${pre.reason}`, tier: blast.tier, tierReasons: blast.reasons };
-      log('warn', `Skipping push/PR for ${branch}: ${pre.reason}`);
+      report.pullRequest = {
+        branch,
+        note: `committed locally, NEEDS_REVIEW: ${pre.reason}`,
+        tier: 'review',
+        tierReasons: [...blast.reasons, pre.reason],
+      };
+      log('warn', `Skipping push/PR for ${branch} (NEEDS_REVIEW): ${pre.reason}`);
       return committed;
     }
     const ghToken = resolveGitHubToken();
@@ -123,12 +207,19 @@ export async function publishWorktree(input: PublishInput): Promise<boolean> {
       return committed;
     }
     log('info', `Pushed changes to ${branch}. Creating Pull Request...`);
+    const shouldPushTag = input.pushTag ?? process.env.PIPELINE_GIT_PUSH_TAGS !== '0';
+    if (shouldPushTag && attribution.runId) {
+      const tag = formatAgentTag({ taskId: id, agentRole: attribution.agentRole ?? attribution.activeAgents?.[0], runId: attribution.runId });
+      await pushMilestoneTag(runRoot, tag, commitMsg, ghToken, log);
+    }
     report.pullRequest = { branch, tier: blast.tier, tierReasons: blast.reasons };
+    if (input.skipPrCreate) return committed;
     try {
-      const { name: agentName } = resolveAgentGitIdentity();
       const prBody = [
         `## Automated Design Summary for Task ${id}`,
         `**Author System:** \`${agentName}\``,
+        ...(attribution.profile ? [`**Profile:** \`${attribution.profile}\``] : []),
+        ...(attribution.agentRole ? [`**Agent Role:** \`${attribution.agentRole}\``] : []),
         `**Title:** ${title || 'Unknown'}`,
         `**Status:** ${report.status}`,
         `**Review tier:** ${blast.tier}${reasons}`,
@@ -136,11 +227,11 @@ export async function publishWorktree(input: PublishInput): Promise<boolean> {
         `### Mutated Files:`,
         ...(report.mutatedFiles ?? []).map((f: string) => `- ${f}`),
       ].join('\n');
-      const ghEnv = ghToken ? { ...process.env, GH_TOKEN: ghToken } : process.env;
+      const ghEnv = { ...process.env, GH_PROMPT_DISABLED: '1', ...(ghToken ? { GH_TOKEN: ghToken } : {}) };
       const prCmd = await execFileAsync(
         'gh',
         ['pr', 'create', '--title', `[${agentName}] ${title || id}`, '--body', prBody],
-        { cwd: runRoot, env: ghEnv }
+        { cwd: runRoot, env: ghEnv, timeout: 60_000 }
       );
       log('info', `Pull Request created successfully: ${prCmd.stdout.trim()}`);
       report.pullRequest = { branch, url: prCmd.stdout.trim().split(/\s+/).pop(), tier: blast.tier, tierReasons: blast.reasons };

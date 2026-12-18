@@ -37,7 +37,13 @@ import type { LlmAgent } from '@google/adk';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import * as fs from 'fs/promises';
+import { formatAgentBranch, isEphemeralProbeId } from './git_attribution.js';
 import { publishWorktree } from './pr_lifecycle.js';
+
+const resolveAssignedAgentRole = (initiative: unknown): string => {
+  const assignee = (initiative as { assignee?: { kind?: string; agentId?: string } } | undefined)?.assignee;
+  return assignee?.kind === 'agent' && assignee.agentId ? assignee.agentId : 'team';
+};
 import { createWorktree, removeWorktree, type Worktree } from '../runtime/worktree.js';
 import { announceRunFinished } from '../presence/announce.js';
 import { getRunScope } from '../runtime/run_scope.js';
@@ -450,7 +456,9 @@ export class InitiativeService {
     let isWorktree = false;
     let worktree: Worktree | undefined;
     let committed = false;
-    let worktreeBranch = `agent/task-${id}`;
+    const isProbeRun = isEphemeralProbeId(id);
+    const assignedAgentRole = resolveAssignedAgentRole(initiative);
+    let worktreeBranch = formatAgentBranch({ taskId: id, profile: this.profile, agentRole: assignedAgentRole });
     let worktreePath = path.resolve(runRoot, '.pipeline', 'worktrees', `run-${id}`);
 
     try {
@@ -526,8 +534,9 @@ export class InitiativeService {
         }
         const runAgent = this.buildRunAgent(store, id, references.block);
 
+        const runId = `run-${id}-${Date.now()}`;
         const ctx = createServerContext({
-          runId: `run-${id}-${Date.now()}`,
+          runId,
           store,
           emit,
           runAgent,
@@ -543,8 +552,24 @@ export class InitiativeService {
         announceSpend({ initiativeId: id, profile: this.profile, status: report.status, usage: report.usage, startedAt, finishedAt: Date.now(), unattended });
 
         const isSuccessful = /^(EXECUTED_SUCCESSFULLY|COMPLETED|TASK_COMPLETED|completed)$/i.test(report.status);
-        if (!isSuspendedState(report.status) && isSuccessful && isWorktree && plan?.archetype !== 'READ_ONLY_INQUIRY') {
-          committed = await publishWorktree({ id, title: String((initiative as any).title ?? ''), worktree: worktree!, runRoot, originalRoot, branch: worktreeBranch, report, emit });
+        if (!isProbeRun && !isSuspendedState(report.status) && isSuccessful && isWorktree && plan?.archetype !== 'READ_ONLY_INQUIRY') {
+          committed = await publishWorktree({
+            id,
+            title: String((initiative as any).title ?? ''),
+            worktree: worktree!,
+            runRoot,
+            originalRoot,
+            branch: worktreeBranch,
+            report,
+            emit,
+            attribution: {
+              taskId: id,
+              runId,
+              profile: this.profile,
+              agentRole: assignedAgentRole !== 'team' ? assignedAgentRole : plan?.activeAgents?.[0] ?? 'team',
+              activeAgents: plan?.activeAgents,
+            },
+          });
         }
 
         if (!isSuspendedState(report.status)) {
@@ -593,7 +618,7 @@ export class InitiativeService {
       this.running.delete(id);
       this.controllers.delete(id);
       if (worktree) {
-        const keepBranch = committed || isSuspendedState(report?.status);
+        const keepBranch = !isProbeRun && (committed || isSuspendedState(report?.status));
         const problems = await removeWorktree(worktree, { keepBranch });
         for (const problem of problems) emit({ type: 'log', level: 'warn', component: 'Backend', message: `Could not clean up the ephemeral worktree: ${problem}` });
       }

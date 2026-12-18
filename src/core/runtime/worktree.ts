@@ -14,6 +14,7 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import { extractTaskIdFromBranch, isProbeBranch } from '../execution/git_attribution.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -181,20 +182,22 @@ export async function reapOrphanedWorktrees(
   }
 
   try {
-    const { stdout } = await git(resolvedRoot, 'branch', '--list', 'agent/task-*', '--format=%(refname:short)');
+    const { stdout } = await git(resolvedRoot, 'branch', '--list', 'agent/*', 'probe/*', '--format=%(refname:short)');
     const branches = stdout
       .split(/\r?\n/)
       .map((b) => b.trim())
       .filter(Boolean);
     for (const branch of branches) {
-      const taskId = branch.replace(/^agent\/task-/, '');
+      const taskId = extractTaskIdFromBranch(branch);
       if (active.has(taskId)) continue;
       try {
-        const { stdout: countOut } = await git(resolvedRoot, 'rev-list', '--count', `HEAD..${branch}`);
-        const ahead = Number(countOut.trim()) || 0;
-        if (ahead > 0) {
-          result.keptBranchesWithCommits.push(branch);
-          continue;
+        if (!isProbeBranch(branch)) {
+          const { stdout: countOut } = await git(resolvedRoot, 'rev-list', '--count', `HEAD..${branch}`);
+          const ahead = Number(countOut.trim()) || 0;
+          if (ahead > 0) {
+            result.keptBranchesWithCommits.push(branch);
+            continue;
+          }
         }
         await git(resolvedRoot, 'branch', '-D', branch);
         result.removedBranches.push(branch);
