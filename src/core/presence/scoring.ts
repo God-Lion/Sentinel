@@ -65,8 +65,8 @@ const SALIENCE: Table<number, [(id: string) => boolean]> = {
   // Chatter: on the bus for those who want it, no part of the picture
   'run.event': () => 0,
   'workspace.changed': () => 0,
-  // News for the picture ("Since you last spoke"), never an interruption: below any notify threshold
-  'codebase.updated': () => 0.3,
+  // Routine updates stay in "Since you last spoke" (0.3); high/critical security or trust deltas surface a compact risk notice (0.62)
+  'codebase.updated': (e) => (e.riskTier === 'critical' || e.riskTier === 'high' ? 0.62 : 0.3),
   // Held for the owner: the thing they can settle with a word
   'trust.ask': () => 0.9,
   'trust.auto': () => 0.5,
@@ -150,7 +150,7 @@ const LINE: Table<string> = {
   'run.event': (e) => `${clean(e.name, 60)} ${e.status}${e.summary ? `: ${clean(e.summary, 140)}` : ''}`,
   'workspace.changed': filesLine,
   'codebase.updated': (e) =>
-    `The code in ${e.workspace} was updated on ${clean(e.branch, 40)} (${e.baseSha.slice(0, 7)}..${e.headSha.slice(0, 7)}): ${e.commits} commit(s), ${e.files} file(s)${e.subsystems.length ? ` in ${e.subsystems.slice(0, 3).join(', ')}` : ''}${e.sample.length ? `, e.g. ${e.sample.slice(0, 3).join(', ')}` : ''}`,
+    `${e.riskTier === 'high' || e.riskTier === 'critical' ? `[${e.riskTier.toUpperCase()}${e.riskDomains?.length ? `: ${e.riskDomains.slice(0, 3).join(', ')}` : ''}] ` : ''}The code in ${e.workspace} was updated on ${clean(e.branch, 40)} (${e.baseSha.slice(0, 7)}..${e.headSha.slice(0, 7)}): ${e.commits} commit(s), ${e.files} file(s)${e.subsystems.length ? ` in ${e.subsystems.slice(0, 3).join(', ')}` : ''}${e.sample.length ? `, e.g. ${e.sample.slice(0, 3).join(', ')}` : ''}`,
   'trust.ask': (e) => `${clean(e.title, 120)}${e.detail ? `: ${clean(e.detail, 200)}` : ''}`,
   'trust.auto': (e) => `"${clean(e.title, 90)}" [${e.taskId}] went ahead under your standing permission ${e.grantId} (${e.app}, ${e.risk} risk)`,
   'trust.proposal': (e) => clean(e.line, 220),

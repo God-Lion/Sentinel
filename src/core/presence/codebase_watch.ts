@@ -17,6 +17,7 @@ import { execFile } from 'node:child_process';
 import { resolve } from 'node:path';
 import { promisify } from 'node:util';
 import type { PresenceBus } from './bus.js';
+import { triageCodebaseDelta, type DeltaRiskBrief, type DeltaTriageOptions } from './delta_triage.js';
 import { IGNORED_DIRS } from './workspace_watch.js';
 
 const execFileAsync = promisify(execFile);
@@ -50,6 +51,8 @@ export interface CodebaseDelta {
   files: number;
   changedFiles: string[];
   subsystems: string[];
+  /** Read-only blast-radius and policy risk brief for this delta. */
+  triage?: DeltaRiskBrief;
 }
 
 export type GitRunner = (root: string, args: string[]) => Promise<string>;
@@ -71,7 +74,14 @@ export function subsystemOf(path: string): string {
 const short = (sha: string) => sha.slice(0, 7);
 
 /** The digest of what changed between two commits. Undefined when nothing worth telling changed (or the base is unknown). */
-export async function computeDelta(root: string, baseSha: string, headSha: string, git: GitRunner = defaultGit, now = Date.now()): Promise<CodebaseDelta | undefined> {
+export async function computeDelta(
+  root: string,
+  baseSha: string,
+  headSha: string,
+  git: GitRunner = defaultGit,
+  now = Date.now(),
+  triageOptions?: DeltaTriageOptions
+): Promise<CodebaseDelta | undefined> {
   const run = (...args: string[]) => git(root, args);
   const branch = (await run('rev-parse', '--abbrev-ref', 'HEAD').catch(() => '')).trim() || 'HEAD';
   let rows: string[];
@@ -97,7 +107,8 @@ export async function computeDelta(root: string, baseSha: string, headSha: strin
   for (const p of paths) counts.set(subsystemOf(p), (counts.get(subsystemOf(p)) ?? 0) + 1);
   const subsystems = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, MAX_SUBSYSTEMS).map(([name]) => name);
   const commits = Number((await run('rev-list', '--count', `${baseSha}..${headSha}`).catch(() => '0')).trim()) || 0;
-  return { root, branch, baseSha, headSha, commits, at: now, added, modified, deleted, files: paths.length, changedFiles: paths.slice(0, MAX_LISTED), subsystems };
+  const triage = await triageCodebaseDelta(root, paths, triageOptions);
+  return { root, branch, baseSha, headSha, commits, at: now, added, modified, deleted, files: paths.length, changedFiles: paths.slice(0, MAX_LISTED), subsystems, triage };
 }
 
 /** One bounded paragraph about a delta, for a chat prompt or an intake packet. */
@@ -106,7 +117,8 @@ export function formatCodebaseDelta(delta: CodebaseDelta, maxChars = 360): strin
   const head = `${delta.branch} ${short(delta.baseSha)}..${short(delta.headSha)}: ${delta.commits} commit(s), ${delta.files} file(s) (${counts})`;
   const where = delta.subsystems.length ? ` in ${delta.subsystems.join(', ')}` : '';
   const more = delta.files > delta.changedFiles.length ? ', …' : '';
-  const text = `${head}${where}; e.g. ${delta.changedFiles.slice(0, 4).join(', ')}${more}`;
+  const risk = delta.triage && delta.triage.riskTier !== 'low' ? ` | risk ${delta.triage.summary}` : '';
+  const text = `${head}${where}; e.g. ${delta.changedFiles.slice(0, 4).join(', ')}${more}${risk}`;
   return text.length > maxChars ? `${text.slice(0, maxChars - 1)}…` : text;
 }
 
@@ -289,6 +301,12 @@ export class CodebaseWatcher {
       files: delta.files,
       sample: delta.changedFiles.slice(0, 5),
       subsystems: delta.subsystems,
+      ...(delta.triage && {
+        riskTier: delta.triage.riskTier,
+        riskDomains: delta.triage.riskDomains,
+        affectedNodes: delta.triage.affectedNodeCount,
+        sensitiveProfiles: delta.triage.sensitiveProfiles,
+      }),
     });
     return delta;
   }

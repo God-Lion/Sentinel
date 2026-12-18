@@ -88,6 +88,10 @@ export type PresenceEvent =
       files: number;
       sample: string[];
       subsystems: string[];
+      riskTier?: 'low' | 'medium' | 'high' | 'critical';
+      riskDomains?: string[];
+      affectedNodes?: number;
+      sensitiveProfiles?: string[];
     }
   | {
       /** Files in a watched workspace changed (debounced: one event per burst). */

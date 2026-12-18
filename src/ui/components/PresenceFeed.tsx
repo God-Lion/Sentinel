@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, Box, Button, Collapse, Typography } from '@mui/material';
+import { Alert, Box, Button, Chip, Collapse, Typography } from '@mui/material';
 import { followNotices, getPresence, markNoticesRead, noticeKey, type Notice } from '../services/presenceApi.js';
 
 /** How many unread notices show before the rest fold away. */
@@ -49,22 +49,40 @@ export const PresenceFeed: React.FC = () => {
   const head = newestFirst.slice(0, SHOWN);
   const rest = newestFirst.slice(SHOWN);
 
-  const row = (notice: Notice) => (
-    <Alert
-      key={noticeKey(notice)}
-      severity={notice.severity === 'critical' ? 'error' : notice.severity}
-      variant='outlined'
-      onClose={() => dismiss([notice.id])}
-      sx={{ borderRadius: 2, '& .MuiAlert-message': { minWidth: 0, flexGrow: 1 } }}
-    >
-      <Typography variant='body2' sx={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
-        {notice.text}
-      </Typography>
-      <Typography variant='caption' color='text.secondary'>
-        {ago(notice.at)}
-      </Typography>
-    </Alert>
-  );
+  const riskBadgeFor = (notice: Notice): { label: string; color: 'error' | 'warning' | 'info' } | undefined => {
+    const match = notice.items.find((i) => i.kind === 'codebase.updated') as
+      | { kind: 'codebase.updated'; riskTier?: 'low' | 'medium' | 'high' | 'critical'; riskDomains?: string[] }
+      | undefined;
+    if (!match?.riskTier || match.riskTier === 'low') return undefined;
+    const domains = match.riskDomains?.length ? ` · ${match.riskDomains.slice(0, 3).join(', ')}` : '';
+    const color = match.riskTier === 'critical' ? 'error' : match.riskTier === 'high' ? 'warning' : 'info';
+    return { label: `Blast radius: ${match.riskTier.toUpperCase()}${domains}`, color };
+  };
+
+  const row = (notice: Notice) => {
+    const riskBadge = riskBadgeFor(notice);
+    return (
+      <Alert
+        key={noticeKey(notice)}
+        severity={notice.severity === 'critical' ? 'error' : notice.severity}
+        variant='outlined'
+        onClose={() => dismiss([notice.id])}
+        sx={{ borderRadius: 2, '& .MuiAlert-message': { minWidth: 0, flexGrow: 1 } }}
+      >
+        {riskBadge && (
+          <Box sx={{ mb: 0.5 }}>
+            <Chip size='small' label={riskBadge.label} color={riskBadge.color} variant='outlined' />
+          </Box>
+        )}
+        <Typography variant='body2' sx={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+          {notice.text}
+        </Typography>
+        <Typography variant='caption' color='text.secondary'>
+          {ago(notice.at)}
+        </Typography>
+      </Alert>
+    );
+  };
 
   return (
     <Box component='section' aria-label='Seraph notices' sx={{ display: 'flex', flexDirection: 'column', gap: 1, flexShrink: 0, maxHeight: '40%', overflowY: 'auto' }}>
