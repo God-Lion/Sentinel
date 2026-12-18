@@ -24,6 +24,54 @@ import { shouldDeferBackgroundWork } from './vram_policy.js';
 export type SlmEngine = 'primary' | 'secondary';
 export type SlmLane = 'decision' | 'agent' | 'background';
 export type SlmRefusal = 'spill' | 'shed' | 'timeout' | 'aborted';
+export type SlmModelState = 'stopped' | 'idle' | 'running' | 'degraded';
+
+export interface SlmModelTelemetry {
+  id: SlmEngine;
+  model: string;
+  baseUrl: string;
+  state: SlmModelState;
+  inflight: number;
+  slots: number;
+  queueDepth: number;
+  activeLanes: SlmLane[];
+  lastLatencyMs?: number;
+  lastError?: string;
+  seq: number;
+  updatedAt: number;
+}
+
+export interface SlmDispatchRecord {
+  id: string;
+  lane: SlmLane;
+  target: SlmEngine;
+  fallbackFrom?: SlmEngine;
+  ts: number;
+}
+
+export type SlmTelemetryEvent =
+  | {
+      kind: 'slm.model_state';
+      modelId: SlmEngine;
+      model: string;
+      state: SlmModelState;
+      inflight: number;
+      queueDepth: number;
+      activeLanes: SlmLane[];
+      latencyMs?: number;
+      errorCode?: string;
+      updatedAt: number;
+    }
+  | {
+      kind: 'slm.dispatch';
+      id: string;
+      lane: SlmLane;
+      target: SlmEngine;
+      fallbackFrom?: SlmEngine;
+      ts: number;
+    };
+
+export type SlmTelemetryListener = (event: SlmTelemetryEvent) => void;
 
 const RANK: Record<SlmLane, number> = { decision: 0, agent: 1, background: 2 };
 const LANES: SlmLane[] = ['decision', 'agent', 'background'];
@@ -192,6 +240,14 @@ export class SlmScheduler {
   };
   private holderSeq = 0;
   private waiterSeq = 0;
+  private telemetrySeq = 0;
+  private dispatchSeq = 0;
+  private readonly listeners = new Set<SlmTelemetryListener>();
+  private readonly lastEmitAt = new Map<string, number>();
+  private readonly lastErrorByEngine: Partial<Record<SlmEngine, { code: string; at: number }>> = {};
+  private readonly lastLatencyByEngine: Partial<Record<SlmEngine, number>> = {};
+  private readonly recentDispatches: SlmDispatchRecord[] = [];
+  private readonly throttleMs = 300;
 
   constructor(options: SlmSchedulerOptions = {}) {
     this.enabled = options.enabled ?? true;
@@ -277,6 +333,129 @@ export class SlmScheduler {
     };
   }
 
+  /** Subscribes to throttled real-time `slm.model_state` and `slm.dispatch` telemetry events. */
+  subscribeTelemetry(listener: SlmTelemetryListener): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  /** Records a degraded error code (e.g. `timeout`, `ctx-400`, `500`) or fallback route for an engine. */
+  recordEngineOutcome(engine: SlmEngine, opts: { errorCode?: string; latencyMs?: number; fallbackFrom?: SlmEngine; lane?: SlmLane }): void {
+    const now = this.clock();
+    if (opts.latencyMs !== undefined) this.lastLatencyByEngine[engine] = Math.round(opts.latencyMs);
+    if (opts.errorCode) {
+      this.lastErrorByEngine[engine] = { code: opts.errorCode, at: now };
+    } else if (opts.latencyMs !== undefined) {
+      delete this.lastErrorByEngine[engine];
+    }
+    if (opts.fallbackFrom && opts.lane) {
+      this.emitDispatch(engine, opts.lane, opts.fallbackFrom);
+    }
+    this.emitModelState(engine, true);
+  }
+
+  /** Normalized dual-model snapshot for `/api/slm-lanes` hydration. */
+  modelTelemetry(env: NodeJS.ProcessEnv = process.env): {
+    models: Record<SlmEngine, SlmModelTelemetry>;
+    recentDispatches: SlmDispatchRecord[];
+  } {
+    this.reap();
+    const now = this.clock();
+    const build = (engine: SlmEngine): SlmModelTelemetry => {
+      const model =
+        engine === 'primary'
+          ? (env.PRIMARY_SLM_MODEL || env.LOCAL_LLM_MODEL || '').trim()
+          : (env.SECONDARY_SLM_MODEL || '').trim();
+      const baseUrl =
+        engine === 'primary'
+          ? (env.PRIMARY_SLM_BASE_URL || env.LOCAL_LLM_BASE_URL || 'http://127.0.0.1:11434/v1').trim()
+          : (env.SECONDARY_SLM_BASE_URL || 'http://127.0.0.1:11434/v1').trim();
+      const disabled = !model || /^(off|false|0|none)$/i.test(model);
+      const holders = this.holdersOf(engine);
+      const queueDepth = this.queue.filter((w) => w.engine === engine).length;
+      const err = this.lastErrorByEngine[engine];
+      // Treat an error as active degradation for 60s unless cleared by a healthy completion
+      const degraded = Boolean(err && now - err.at < 60_000);
+      const state: SlmModelState = disabled
+        ? 'stopped'
+        : holders.length > 0
+          ? 'running'
+          : degraded
+            ? 'degraded'
+            : 'idle';
+      return {
+        id: engine,
+        model: disabled ? 'unconfigured' : model,
+        baseUrl,
+        state,
+        inflight: holders.length,
+        slots: this.slots[engine],
+        queueDepth,
+        activeLanes: [...new Set(holders.map((h) => h.lane))],
+        ...(this.lastLatencyByEngine[engine] !== undefined ? { lastLatencyMs: this.lastLatencyByEngine[engine] } : {}),
+        ...(degraded && err ? { lastError: err.code } : {}),
+        seq: this.telemetrySeq,
+        updatedAt: now,
+      };
+    };
+    return {
+      models: { primary: build('primary'), secondary: build('secondary') },
+      recentDispatches: this.recentDispatches.slice(-10),
+    };
+  }
+
+  private emitDispatch(target: SlmEngine, lane: SlmLane, fallbackFrom?: SlmEngine): void {
+    const now = this.clock();
+    const record: SlmDispatchRecord = {
+      id: `slm-${++this.dispatchSeq}`,
+      lane,
+      target,
+      ...(fallbackFrom ? { fallbackFrom } : {}),
+      ts: now,
+    };
+    this.recentDispatches.push(record);
+    if (this.recentDispatches.length > 20) this.recentDispatches.shift();
+    const throttleKey = `dispatch:${target}:${lane}`;
+    const prev = this.lastEmitAt.get(throttleKey) ?? 0;
+    if (!fallbackFrom && now - prev < this.throttleMs) return;
+    this.lastEmitAt.set(throttleKey, now);
+    this.broadcast({ kind: 'slm.dispatch', ...record });
+  }
+
+  private emitModelState(engine: SlmEngine, force = false): void {
+    const now = this.clock();
+    const throttleKey = `state:${engine}`;
+    const prev = this.lastEmitAt.get(throttleKey) ?? 0;
+    if (!force && now - prev < this.throttleMs) return;
+    this.lastEmitAt.set(throttleKey, now);
+    this.telemetrySeq++;
+    const snap = this.modelTelemetry().models[engine];
+    this.broadcast({
+      kind: 'slm.model_state',
+      modelId: engine,
+      model: snap.model,
+      state: snap.state,
+      inflight: snap.inflight,
+      queueDepth: snap.queueDepth,
+      activeLanes: snap.activeLanes,
+      ...(snap.lastLatencyMs !== undefined ? { latencyMs: snap.lastLatencyMs } : {}),
+      ...(snap.lastError ? { errorCode: snap.lastError } : {}),
+      updatedAt: now,
+    });
+  }
+
+  private broadcast(event: SlmTelemetryEvent): void {
+    for (const listener of this.listeners) {
+      try {
+        listener(event);
+      } catch {
+        // Telemetry listeners never break scheduling
+      }
+    }
+  }
+
   /** Preempts any in-flight background call on `engine` (e.g. when a live voice session pins that engine). */
   preemptBackgroundOn(engine: SlmEngine): boolean {
     return this.preemptBackground(engine, 'decision');
@@ -323,6 +502,8 @@ export class SlmScheduler {
     const cutAt = this.cutOffAt.get(engine);
     const afterCutOff = lane === 'decision' && cutAt !== undefined && now - cutAt <= CUT_OFF_CLAIM_MS;
     if (lane === 'decision') this.cutOffAt.delete(engine);
+    this.emitDispatch(engine, lane);
+    this.emitModelState(engine);
     let released = false;
     return {
       engine,
@@ -335,6 +516,7 @@ export class SlmScheduler {
         released = true;
         this.drop(holder);
         this.pump(engine);
+        this.emitModelState(engine);
       },
     };
   }
@@ -349,7 +531,11 @@ export class SlmScheduler {
     if (holder.preempted && holder.preemptedAt !== undefined) this.noteReleased(holder, Math.max(0, now - holder.preemptedAt));
     const before = this.holdEwma.get(key);
     // A call that was cut off says nothing about how long such calls take
-    if (!holder.preempted) this.holdEwma.set(key, before === undefined ? took : before + EWMA_ALPHA * (took - before));
+    if (!holder.preempted) {
+      this.holdEwma.set(key, before === undefined ? took : before + EWMA_ALPHA * (took - before));
+      this.lastLatencyByEngine[holder.engine] = took;
+      delete this.lastErrorByEngine[holder.engine];
+    }
   }
 
   /** A cut-off call let go `releaseMs` after it was told to: how long the server took to stop generating and free the slot. */

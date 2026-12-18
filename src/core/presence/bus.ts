@@ -164,12 +164,41 @@ export type PresenceEvent =
       profile: string;
       runs: number;
       line: string;
+    }
+  | {
+      /** Real-time state change for a local SLM model (primary or secondary). */
+      kind: 'slm.model_state';
+      modelId: 'primary' | 'secondary';
+      model: string;
+      state: 'stopped' | 'idle' | 'running' | 'degraded';
+      inflight: number;
+      queueDepth: number;
+      activeLanes: Array<'decision' | 'agent' | 'background'>;
+      latencyMs?: number;
+      errorCode?: string;
+      updatedAt: number;
+    }
+  | {
+      /** Throttled dispatcher routing event (lane -> primary/secondary, with optional fallback origin). */
+      kind: 'slm.dispatch';
+      id: string;
+      lane: 'decision' | 'agent' | 'background';
+      target: 'primary' | 'secondary';
+      fallbackFrom?: 'primary' | 'secondary';
+      ts: number;
     };
 
 export type PresenceKind = PresenceEvent['kind'];
 
 /** Kinds that arrive in bursts and say little each. They are kept apart, so a busy run cannot push out the events that matter. */
-export const CHATTER_KINDS: ReadonlySet<PresenceKind> = new Set<PresenceKind>(['run.event', 'workspace.changed', 'a2a.task', 'home.state']);
+export const CHATTER_KINDS: ReadonlySet<PresenceKind> = new Set<PresenceKind>([
+  'run.event',
+  'workspace.changed',
+  'a2a.task',
+  'home.state',
+  'slm.model_state',
+  'slm.dispatch',
+]);
 
 /** An event as the bus hands it on: numbered and timed. */
 export type Happening = PresenceEvent & { seq: number; at: number };

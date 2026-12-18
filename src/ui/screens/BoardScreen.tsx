@@ -32,6 +32,7 @@ import { useAgentPipelineStore } from '../hooks/useAgentPipelineStore.js';
 import { useTaskBoardStore, type BoardTask, type TaskStatus } from '../hooks/useTaskBoardStore.js';
 import { useActiveRunIndicator } from '../hooks/useActiveRunIndicator.js';
 import { ActiveAgentBadge } from '../components/ActiveAgentBadge.js';
+import { ModelDispatcherStrip } from '../components/ModelDispatcherStrip.js';
 import { TaskEditorDialog, type TaskDraft } from '../components/TaskEditorDialog.js';
 import { PipelineStepper } from '../components/PipelineStepper.js';
 import { StatusIcon, fmtMs } from '../components/StatusBits.js';
@@ -501,7 +502,8 @@ export const BoardScreen: React.FC = () => {
             Tell the studio team what to build, then watch each task move across the board. Working on <b>{connectedProjectName}</b>.
           </Typography>
         </Box>
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexShrink: 0 }}>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+          <ModelDispatcherStrip density={compactMode ? 'calm' : 'war-room'} />
           <Tooltip title={compactMode ? 'Show Goals, Backlog grooming, Quick Prompts, and status banner' : 'Hide secondary panels and status banner for a calmer board'}>
             <Button
               data-testid='board-compact-toggle'

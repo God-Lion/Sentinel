@@ -78,6 +78,8 @@ const SALIENCE: Table<number, [(id: string) => boolean]> = {
   // Not watching the house is a warning (it waits for the morning in quiet hours); having it back is a relief worth a line
   'home.link': (e) => (e.up ? 0.55 : 0.8),
   'home.result': (e) => (e.ok ? 0.3 : 0.8),
+  'slm.model_state': () => 0,
+  'slm.dispatch': () => 0,
 };
 
 /** How much the owner would want to know about an event. The order matters more than the numbers. */
@@ -158,6 +160,8 @@ const LINE: Table<string> = {
   'home.state': (e) => `${clean(e.name, 80)} is now ${clean(e.to, 40)}`,
   'home.link': homeLinkLine,
   'home.result': (e) => clean(e.summary, 200),
+  'slm.model_state': (e) => `SLM ${e.modelId} (${clean(e.model, 40)}) is ${e.state}`,
+  'slm.dispatch': (e) => `SLM dispatch ${e.lane} -> ${e.target}${e.fallbackFrom ? ` (fallback from ${e.fallbackFrom})` : ''}`,
 };
 
 /** One line about an event, for the chat prompt and for a notice. */
@@ -188,6 +192,8 @@ const REF: Table<string> = {
   'home.state': (e) => `home:${e.entityId}`,
   'home.link': () => 'home:link',
   'home.result': (e) => `home:result:${e.summary.slice(0, 40)}`,
+  'slm.model_state': (e) => `slm:model:${e.modelId}`,
+  'slm.dispatch': (e) => `slm:dispatch:${e.target}:${e.lane}`,
 };
 
 /** What an event is about: a later event about the same thing replaces it in the picture. */

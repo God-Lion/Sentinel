@@ -20,8 +20,11 @@ export const systemRoutes: ApiHandler = async (rq, deps) => {
     return sendJson(res, 200, { briefs: taskId ? briefs.filter((b) => b.taskId === taskId) : briefs });
   }
 
-  // Who holds each local model right now, what is waiting for it, and how long the lanes have been waiting
-  if (route === 'GET /api/slm-lanes') return sendJson(res, 200, getSlmScheduler().snapshot());
+  // Who holds each local model right now, what is waiting for it, and normalized dual-model telemetry
+  if (route === 'GET /api/slm-lanes') {
+    const scheduler = getSlmScheduler();
+    return sendJson(res, 200, { ...scheduler.snapshot(), ...scheduler.modelTelemetry() });
+  }
 
   if (route === 'GET /api/idle-work') {
     if (!idleWork) return sendJson(res, 404, { error: 'Idle-time work is turned off on this server (set PIPELINE_IDLE_WORK=1)' });

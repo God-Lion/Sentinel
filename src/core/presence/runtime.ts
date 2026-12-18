@@ -29,6 +29,7 @@ import { CodebaseWatcher, type CodebaseStore } from './codebase_watch.js';
 import { PresenceNotifier, parseQuietHours, renderNotice, type Notice, type QuietHours } from './notifier.js';
 import { SituationModel } from './situation.js';
 import { WorkspaceWatcher } from './workspace_watch.js';
+import { getSlmScheduler } from '../models/slm_lanes.js';
 
 export interface PresenceSettings {
   enabled: boolean;
@@ -220,6 +221,8 @@ export function startPresence(options: StartPresenceOptions = {}): PresenceRunti
     });
     void codebase.start().catch((err) => log('warn', `codebase: could not start: ${(err as Error)?.message ?? err}`));
   }
+
+  stops.push(getSlmScheduler().subscribeTelemetry((event) => bus.publish(event)));
 
   const runtime: PresenceRuntime = {
     bus,
