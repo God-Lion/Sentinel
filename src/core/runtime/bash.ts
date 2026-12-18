@@ -38,7 +38,7 @@ import { assertWritable, withProtectedTrees } from './protected_paths.js';
 import { evaluatePath } from './change_policy.js';
 import { getActiveJournal } from './workspace_journal.js';
 import { getRunScope } from './run_scope.js';
-import { gateVerification } from './run_guards.js';
+import { gateBashCommand, gateVerification } from './run_guards.js';
 import { assertEgressAllowed, parseEgressAllowlist, planProfileSandbox, resolveSandboxProfile, type SandboxProfile } from './sandbox_profile.js';
 
 const DEFAULT_TIMEOUT_MS = envInt('PIPELINE_BASH_TIMEOUT_MS', 60_000);
@@ -141,6 +141,14 @@ const GUARD_RULES: Array<{ test: RegExp; reason: string }> = [
 const pathLikeTokens = (command: string): string[] =>
   command.split(/[\s"'`;&|<>()=]+/).filter((t) => t.length > 1 && /[./\\]/.test(t));
 
+/** Heuristic check for strictly read-only shell commands (no redirection or mutating utilities). */
+const MUTATING_SHELL_REGEX =
+  /(?:>>?|\btee\b|\bsed\s+[^\n]*-i\b|\bperl\s+[^\n]*-i\b|\b(?:mv|cp|rm|chmod|chown|touch|mkdir|rmdir|truncate|dd|install|ln|patch)\b|\b(?:node|python3?|ruby|php)\s+[^\n]*-[ec]\b|\bgit\s+(?:checkout|restore|apply|rm|mv)\b)/i;
+
+export function isReadOnlyBashCommand(command: string): boolean {
+  return !MUTATING_SHELL_REGEX.test(command);
+}
+
 /**
  * Throws when the command text trips a rule. Best-effort by nature: a shell can build any path at run time, so this
  * catches the honest mistake and the obvious attempt, and the journal and the change policy deal with the rest.
@@ -156,12 +164,17 @@ export function assertBashCommandAllowed(command: string): void {
     if (rule.test.test(command)) throw new Error(`Command refused: ${rule.reason}.`);
   }
 
-  // The same never-writable paths the file tools honour (.git, keys, PIPELINE_POLICY_DENY); installed dependencies may be read
+  const readOnly = isReadOnlyBashCommand(command);
+  // The same never-writable paths the file tools honour (.git, keys, PIPELINE_POLICY_DENY);
+  // write-protected source files (readAllowed) may still be inspected by strictly read-only commands.
   for (const token of pathLikeTokens(command)) {
     const normalized = token.replace(/\\/g, '/').replace(/^\.\//, '');
     if (/(^|\/)node_modules(\/|$)/i.test(normalized)) continue;
     const verdict = evaluatePath(normalized);
-    if (verdict.decision === 'DENY') throw new Error(`Command refused: '${token}': ${verdict.reason}.`);
+    if (verdict.decision === 'DENY') {
+      if (readOnly && verdict.readAllowed) continue;
+      throw new Error(`Command refused: '${token}': ${verdict.reason}.`);
+    }
   }
 }
 
@@ -413,7 +426,9 @@ export async function runBash(params: BashParams): Promise<BashResult> {
   const stat = await fs.stat(cwd).catch(() => null);
   if (!stat?.isDirectory()) return blocked(`'${workingDir}' is not a folder under the workspace root (${root}). Paths are relative to that root.`);
 
-  // The same loop guards as run_test_or_build: a failing type-check repeated, or the whole suite after every edit
+  // Loop guards: repeated identical commands, excessive broad exploration, failing type-checks, and full suites
+  const loopRefusal = gateBashCommand(command);
+  if (loopRefusal) return blocked(loopRefusal);
   const gate = gateVerification(command);
   if (gate.refusal) return blocked(gate.refusal);
 

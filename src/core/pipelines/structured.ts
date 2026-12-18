@@ -34,7 +34,8 @@ export function formatInstruction(schema: OutputSchema): string {
 }
 
 /** A rejected reply is quoted back up to this long: every turn starts a new session, so the agent has no memory of it. */
-const QUOTED_REPLY_CHARS = 8000;
+const QUOTED_REPLY_CHARS = 2500;
+const REPAIR_PROMPT_MAX_CHARS = 6000;
 
 /** What to say to an agent whose reply was rejected. */
 export function repairInstruction(problems: string[], rejectedReply: string): string {
@@ -114,7 +115,11 @@ export async function askStructured(prompt: string, schema: OutputSchema, turn: 
     problems = read.problems;
     if (attempt < STRUCTURED_REPAIRS) {
       await turn.onRepair?.(problems);
-      next = `${prompt}\n\n${formatInstruction(schema)}\n\n${repairInstruction(problems, reply)}`;
+      const boundedPrompt =
+        prompt.length > REPAIR_PROMPT_MAX_CHARS
+          ? `${prompt.slice(0, 4000)}\n\n[...middle omitted on schema repair for context budget...]\n\n${prompt.slice(-1500)}`
+          : prompt;
+      next = `${boundedPrompt}\n\n${formatInstruction(schema)}\n\n${repairInstruction(problems, reply)}`;
     }
   }
   throw new StructuredReplyError(`${where} did not produce a valid structured reply after ${STRUCTURED_REPAIRS + 1} attempts: ${problems.join(' ')}`, problems);

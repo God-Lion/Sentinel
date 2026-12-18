@@ -103,6 +103,33 @@ const localModelOf = (): string =>
 const localBaseUrlOf = (): string =>
   env('LOCAL_LLM_BASE_URL') ?? env('PRIMARY_SLM_BASE_URL') ?? env('WORKER_SLM_BASE_URL') ?? LOCAL_LLM_BASE_URL;
 
+const DEFAULT_SECONDARY_SLM_ROLES = ['triage', 'workspace_analyst', 'workspace-analyst', 'task_planner', 'task-planner'];
+
+function roleUsesSecondarySlm(role?: string): boolean {
+  if (!role) return false;
+  const rawList = env('SECONDARY_SLM_ROLES');
+  if (rawList && /^(off|false|0|none)$/i.test(rawList)) return false;
+  const tokens = (rawList ? rawList.split(',') : DEFAULT_SECONDARY_SLM_ROLES)
+    .map((s) => s.trim().toLowerCase().replace(/[^a-z0-9]/g, ''))
+    .filter(Boolean);
+  const normRole = role.toLowerCase().replace(/agent$/i, '').replace(/[^a-z0-9]/g, '');
+  return tokens.some((tok) => normRole === tok || normRole.includes(tok));
+}
+
+export function localTargetForRole(role?: string): { model: string; baseUrl: string } {
+  if (role) {
+    const roleKey = role.toUpperCase().replace(/[^A-Z0-9]+/g, '_');
+    const explicit = env(`LOCAL_LLM_MODEL_${roleKey}`);
+    if (explicit) return { model: explicit, baseUrl: localBaseUrlOf() };
+  }
+  const secModel = env('SECONDARY_SLM_MODEL');
+  if (secModel && !/^(off|false|0|none)$/i.test(secModel) && roleUsesSecondarySlm(role)) {
+    const secBase = env('SECONDARY_SLM_BASE_URL') ?? localBaseUrlOf();
+    return { model: secModel, baseUrl: secBase };
+  }
+  return { model: localModelOf(), baseUrl: localBaseUrlOf() };
+}
+
 export function modelNameOf(provider: Provider): string {
   switch (provider) {
     case 'deepseek': return DEEPSEEK_MODEL;
@@ -118,7 +145,10 @@ export function modelNameOf(provider: Provider): string {
   }
 }
 
-const localLlm = () => new DeepSeekLlm({ provider: 'local', model: localModelOf(), baseUrl: localBaseUrlOf() });
+const localLlm = (role?: string) => {
+  const target = localTargetForRole(role);
+  return new DeepSeekLlm({ provider: 'local', model: target.model, baseUrl: target.baseUrl });
+};
 const deepseekLlm = () => new DeepSeekLlm({ model: DEEPSEEK_MODEL, apiKey: env('DEEPSEEK_API_KEY'), baseUrl: env('DEEPSEEK_BASE_URL') });
 const anthropicLlm = () => new AnthropicLlm({ model: ANTHROPIC_LLM_MODEL, apiKey: env('ANTHROPIC_API_KEY'), baseUrl: env('ANTHROPIC_BASE_URL') });
 const groqLlm = () => new DeepSeekLlm({ provider: 'groq', model: GROQ_MODEL, apiKey: env('GROQ_API_KEY'), baseUrl: GROQ_BASE_URL });
@@ -128,9 +158,9 @@ const cerebrasLlm = () => new DeepSeekLlm({ provider: 'cerebras', model: CEREBRA
 const mistralLlm = () => new DeepSeekLlm({ provider: 'mistral', model: MISTRAL_MODEL, apiKey: env('MISTRAL_API_KEY'), baseUrl: MISTRAL_BASE_URL });
 const cloudflareLlm = () => new DeepSeekLlm({ provider: 'cloudflare', model: CLOUDFLARE_MODEL, apiKey: env('CLOUDFLARE_API_KEY') ?? env('CLOUDFLARE_API_TOKEN'), baseUrl: cloudflareBaseUrl() });
 
-export function modelForProvider(provider: Provider): string | DeepSeekLlm | AnthropicLlm {
+export function modelForProvider(provider: Provider, role?: string): string | DeepSeekLlm | AnthropicLlm {
   switch (provider) {
-    case 'local': return localLlm();
+    case 'local': return localLlm(role);
     case 'deepseek': return deepseekLlm();
     case 'anthropic': return anthropicLlm();
     case 'groq': return groqLlm();
@@ -144,7 +174,7 @@ export function modelForProvider(provider: Provider): string | DeepSeekLlm | Ant
 }
 
 export function resolveModel(role?: string): string | DeepSeekLlm | AnthropicLlm {
-  return modelForProvider(resolveProvider(role));
+  return modelForProvider(resolveProvider(role), role);
 }
 
 export function resolveFallbackRing(current: Provider): FallbackModel[] {

@@ -7,8 +7,8 @@
  *   4. start the API server (live LLM)  5. start the UI dev server
  * Flags: --check (also run the test suite first, and stop if it fails), --skip-checks (skip the typecheck too), --no-ui, --watch (restart the API server when its source changes)
  */
-import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { execSync, spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -516,9 +516,42 @@ process.on('exit', () => {
 
 let crashCount = 0;
 let lastCrashTime = 0;
+let lastDepRepairTime = 0;
 const MAX_RAPID_CRASHES = 5;
 const CRASH_WINDOW_MS = 30000;
+const DEP_REPAIR_COOLDOWN_MS = 5 * 60 * 1000;
 const INSTALL_LOCK_PATH = path.join('.pipeline', 'pnpm-install.lock');
+const CRITICAL_DEPS = ['jose', 'tsx', 'better-sqlite3', 'vite', '@vitejs/plugin-react'];
+
+function missingCriticalDeps() {
+  return CRITICAL_DEPS.filter((pkg) => !existsSync(path.join('node_modules', ...pkg.split('/'))));
+}
+
+function tryRepairMissingDeps() {
+  const missing = missingCriticalDeps();
+  if (missing.length === 0) return false;
+  const now = Date.now();
+  if (now - lastDepRepairTime < DEP_REPAIR_COOLDOWN_MS) return false;
+  lastDepRepairTime = now;
+  console.warn(`\n⚠ Missing critical node_modules packages (${missing.join(', ')}). Running pnpm install to repair...`);
+  try {
+    mkdirSync('.pipeline', { recursive: true });
+    writeFileSync(INSTALL_LOCK_PATH, String(process.pid));
+    try {
+      execSync('pnpm install --frozen-lockfile', { stdio: 'inherit', env: { ...process.env, CI: 'true' } });
+    } catch {
+      execSync('pnpm install', { stdio: 'inherit', env: { ...process.env, CI: 'true' } });
+    }
+    return missingCriticalDeps().length === 0;
+  } catch (err) {
+    console.error(`✖ Dependency self-repair failed: ${err?.message ?? err}`);
+    return false;
+  } finally {
+    try {
+      rmSync(INSTALL_LOCK_PATH, { force: true });
+    } catch {}
+  }
+}
 
 function spawnApiServerWhenReady(waitAttempt = 0) {
   if (shuttingDown) return;
@@ -528,6 +561,9 @@ function spawnApiServerWhenReady(waitAttempt = 0) {
     }
     setTimeout(() => spawnApiServerWhenReady(waitAttempt + 1), 1000);
     return;
+  }
+  if (missingCriticalDeps().length > 0) {
+    tryRepairMissingDeps();
   }
   spawnApiServer();
 }
@@ -578,6 +614,11 @@ function spawnApiServer() {
 
     const oomHint = signal === 'SIGKILL' || code === 137 ? ' [likely OOM killer or SIGKILL]' : '';
     console.error(`\n⚠ API server crashed with exit code ${code}${signal ? ` (signal ${signal})` : ''}${oomHint} (crash ${crashCount}/${MAX_RAPID_CRASHES}).`);
+
+    if (missingCriticalDeps().length > 0 && tryRepairMissingDeps()) {
+      console.log('✓ Critical node_modules repaired; resetting crash counter and respawning API server.');
+      crashCount = 0;
+    }
 
     if (crashCount >= MAX_RAPID_CRASHES) {
       console.error(`✖ API server crashed ${crashCount} times within ${CRASH_WINDOW_MS / 1000}s. Halting automatic restart to prevent an infinite crash loop.`);

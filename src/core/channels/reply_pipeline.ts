@@ -390,15 +390,27 @@ export async function replyFromModel(
     const rawTemp = Number(process.env.PIPELINE_CHAT_TEMPERATURE);
     const temperature = Number.isFinite(rawTemp) ? Math.min(1.5, Math.max(0, rawTemp)) : 0.55;
     const baseChatMaxTokens = Math.max(100, Number(process.env.PIPELINE_CHAT_MAX_TOKENS) || 1200);
-    const voicePrimaryMaxTokens = Math.max(110, Number(process.env.PIPELINE_VOICE_MAX_TOKENS) || 260);
+    const voicePrimaryMaxTokens = Math.max(100, Number(process.env.PIPELINE_VOICE_MAX_TOKENS) || 160);
     const maxTokens = isVoice
-      ? (usePrimaryForVoice ? voicePrimaryMaxTokens : 110)
+      ? (usePrimaryForVoice ? voicePrimaryMaxTokens : Math.min(voicePrimaryMaxTokens, 140))
       : (thinking ? Math.max(baseChatMaxTokens, 2048) : baseChatMaxTokens);
 
-    const result = await dispatchPrompt(primaryMessages, {
+    // Keep token 0 of messages[0] byte-stable across turns (CHAT_DIRECTIVE) so SWA KV-cache checkpoints
+    // are not invalidated when thinking toggles; append thinking guidance to the tail user turn instead.
+    const dispatchMessages = thinking && primaryMessages.length > 1
+      ? [
+          ...primaryMessages.slice(0, -1),
+          {
+            ...primaryMessages[primaryMessages.length - 1],
+            content: `${CHAT_THINKING_DIRECTIVE}\n\n${primaryMessages[primaryMessages.length - 1].content}`,
+          },
+        ]
+      : primaryMessages;
+
+    const result = await dispatchPrompt(dispatchMessages, {
       ...(onToken && { onToken }),
       directResponse: !thinking,
-      directive: thinking ? CHAT_THINKING_DIRECTIVE : CHAT_DIRECTIVE,
+      directive: CHAT_DIRECTIVE,
       reasoningEffort,
       voice: isVoice,
       preferSecondary,

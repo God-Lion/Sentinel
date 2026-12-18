@@ -4,7 +4,7 @@ import type { ServerEvent } from '../server/context.js';
 import type { TaskRecord } from './store.js';
 import type { BoardLaunchResult } from './contracts.js';
 import { isProviderTrouble } from './failures.js';
-import { isEnvironmentBlocked } from './env_probe.js';
+import { isEnvironmentBlocked, isPolicyOrElevationBlocked } from './env_probe.js';
 import { STOPPED_NOTE, MAX_ACTIVITY, MAX_STEP_SUMMARY } from './limits.js';
 import { messageOf, isCancelled, clip, stringifyOutput } from './helpers.js';
 import type { TaskResult, TaskStatus } from './types.js';
@@ -17,7 +17,7 @@ export function outcomeOf(
   startedAt: number,
   now: number,
   stopped: boolean
-): { status: TaskStatus; note: string; label: string; result?: TaskResult; transient?: boolean; envBlocked?: boolean } {
+): { status: TaskStatus; note: string; label: string; result?: TaskResult; transient?: boolean; envBlocked?: boolean; policyBlocked?: boolean } {
   const waiting: TaskStatus = task.assignee ? 'todo' : 'backlog';
   if (result.error !== undefined) {
     if (stopped || isCancelled(result.error)) {
@@ -26,6 +26,10 @@ export function outcomeOf(
     const envCheck = isEnvironmentBlocked(result.error);
     if (envCheck.blocked) {
       return { status: 'blocked_by_env', note: envCheck.reason, label: 'blocked_by_env', envBlocked: true, result: buildResult(startedAt, now, undefined, result.events, envCheck.reason) };
+    }
+    const policyCheck = isPolicyOrElevationBlocked(result.error);
+    if (policyCheck.blocked) {
+      return { status: 'needs_human_elevation', note: policyCheck.reason, label: 'needs_human_elevation', policyBlocked: true, result: buildResult(startedAt, now, undefined, result.events, policyCheck.reason) };
     }
     const message = messageOf(result.error);
     return { status: 'failed', note: message, label: 'failed', transient: isProviderTrouble(result.error), result: buildResult(startedAt, now, undefined, result.events, message) };
@@ -56,10 +60,22 @@ export function outcomeOf(
       const note = role ? `Vetoed by ${role}.` : 'Vetoed by reviewer.';
       return { status: 'failed', note, label: 'rejected', result: built };
     }
+    case 'BLOCKED_BY_ENVIRONMENT': {
+      const note = String(report.summary ?? 'Blocked by missing or unhealthy local environment dependency.');
+      return { status: 'blocked_by_env', note, label: 'blocked_by_env', envBlocked: true, result: built };
+    }
+    case 'NEEDS_HUMAN_ELEVATION': {
+      const note = String(report.summary ?? 'Blocked by Zero-Trust policy; requires human elevation.');
+      return { status: 'needs_human_elevation', note, label: 'needs_human_elevation', policyBlocked: true, result: built };
+    }
     case 'FAILED_EXECUTION': {
       const envCheck = isEnvironmentBlocked(undefined, report);
       if (envCheck.blocked) {
         return { status: 'blocked_by_env', note: envCheck.reason, label: 'blocked_by_env', envBlocked: true, result: built };
+      }
+      const policyCheck = isPolicyOrElevationBlocked(undefined, report);
+      if (policyCheck.blocked) {
+        return { status: 'needs_human_elevation', note: policyCheck.reason, label: 'needs_human_elevation', policyBlocked: true, result: built };
       }
       return { status: 'failed', note: String(report.summary ?? 'The run failed.'), label: 'failed', result: built };
     }

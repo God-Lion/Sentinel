@@ -71,10 +71,14 @@ def colab_download(
     return True
 
 
+HTTP_ERROR_PATTERN = re.compile(r"(?:\bstatus[=:]?\s*|\|\s*)(400|500|502|503)\b")
+
+
 def pull_from_colab(
     raw_out: Path,
     remote_dirs: list[str],
     session: str | None,
+    skip_ollama: bool = False,
 ) -> list[tuple[Path, Path]]:
     colab_bin = find_colab_bin()
     downloaded: list[tuple[Path, Path]] = []
@@ -83,6 +87,9 @@ def pull_from_colab(
         print(f"[colab] Listing {rdir_clean} ...")
         names = colab_ls(colab_bin, rdir_clean, session)
         for name in sorted(names):
+            if skip_ollama and name.startswith("ollama"):
+                print(f"[colab] Skipping {rdir_clean}/{name} (--skip-ollama)")
+                continue
             remote_path = f"{rdir_clean}/{name}"
             # Put /content/*.log at raw/<name>, and repo logs under raw/logs/<name>
             rel = Path(name) if rdir_clean == "/content" else Path("logs") / name
@@ -93,20 +100,23 @@ def pull_from_colab(
     return downloaded
 
 
-def parse_log_file(src_file: Path) -> dict:
+def parse_log_file(src_file: Path, tail_lines: int = 0) -> dict:
     raw_text = src_file.read_text(encoding="utf-8", errors="replace")
-    lines = [clean_line(l) for l in raw_text.splitlines() if l.strip()]
+    all_lines = [clean_line(l) for l in raw_text.splitlines() if l.strip()]
+    total_lines = len(all_lines)
+    start_idx = max(0, total_lines - tail_lines) if tail_lines > 0 else 0
+    lines = all_lines[start_idx:]
 
     errors: list[dict] = []
     warnings: list[dict] = []
     model_events: list[dict] = []
     other_signals: list[dict] = []
 
-    for idx, line in enumerate(lines, start=1):
+    for idx, line in enumerate(lines, start=start_idx + 1):
         entry = {"line": idx, "text": line}
         lower = line.lower()
 
-        if "error" in lower or "err=" in lower or "failed" in lower or "400 " in line or "500 " in line:
+        if "error" in lower or "err=" in lower or "failed" in lower or HTTP_ERROR_PATTERN.search(line):
             errors.append(entry)
         elif "warn" in lower or "⚠" in line:
             warnings.append(entry)
@@ -117,7 +127,8 @@ def parse_log_file(src_file: Path) -> dict:
 
     return {
         "source": str(src_file),
-        "total_lines": len(lines),
+        "total_lines": total_lines,
+        "parsed_lines": len(lines),
         "counts": {
             "errors": len(errors),
             "warnings": len(warnings),
@@ -165,6 +176,17 @@ def main() -> int:
         help="Only download raw logs without generating summary.md / parsed_logs.json",
     )
     parser.add_argument(
+        "--skip-ollama",
+        action="store_true",
+        help="Skip downloading verbose ollama*.log files",
+    )
+    parser.add_argument(
+        "--tail-lines",
+        type=int,
+        default=0,
+        help="Only parse the last N non-empty lines per log file (0 = all lines)",
+    )
+    parser.add_argument(
         "--watch",
         type=float,
         default=0,
@@ -197,7 +219,7 @@ def main() -> int:
         else:
             remote_dirs = args.remote_dirs or list(DEFAULT_REMOTE_DIRS)
             source_label = f"colab:{args.session or 'active'} ({', '.join(remote_dirs)})"
-            pulled_files = pull_from_colab(raw_out, remote_dirs, args.session)
+            pulled_files = pull_from_colab(raw_out, remote_dirs, args.session, skip_ollama=args.skip_ollama)
 
         if args.no_parse:
             print(f"[ok] Downloaded {len(pulled_files)} file(s) -> {raw_out}")
@@ -217,7 +239,7 @@ def main() -> int:
         ]
 
         for rel, dest in pulled_files:
-            parsed = parse_log_file(dest)
+            parsed = parse_log_file(dest, tail_lines=args.tail_lines)
             summary["files"].append(parsed)
 
             md_lines.extend([

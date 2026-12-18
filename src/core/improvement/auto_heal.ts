@@ -18,6 +18,7 @@ import {
 } from './log_analyzer.js';
 import { getEntity } from '../entity/index.js';
 import { isProviderTrouble } from '../board/failures.js';
+import { isEnvironmentBlocked, isPolicyOrElevationBlocked } from '../board/env_probe.js';
 import { isContextLengthError } from '../utils/deepseek_llm.js';
 import { IMPROVER_PROFILE } from './service.js';
 
@@ -148,10 +149,17 @@ export async function triggerAutoHealAfterCrash(
     return { triggered: false, reason: 'Recursive auto-heal call prevented.' };
   }
 
-  // A provider outage (429, 503, no quota) or context-length limit is not a defect of the agent prompt:
-  // improving its prompt cannot fix it, and the improver would hit the same limit
+  // A provider outage (429, 503, no quota), context-length limit, or environment/policy block is not a defect of the agent prompt
   if (context.error !== undefined && isNonHealableModelError(context.error)) {
     return { triggered: false, reason: 'The failure is the model provider\'s (rate limit, quota, outage, or context-length limit), not the agent\'s; nothing to heal.' };
+  }
+  if (
+    context.report?.status === 'BLOCKED_BY_ENVIRONMENT' ||
+    context.report?.status === 'NEEDS_HUMAN_ELEVATION' ||
+    isEnvironmentBlocked(context.error, context.report).blocked ||
+    isPolicyOrElevationBlocked(context.error, context.report).blocked
+  ) {
+    return { triggered: false, reason: 'The failure is an environment or Zero-Trust policy/elevation block, not an agent code defect; nothing to heal.' };
   }
 
   // Check cooldown and in-flight tasks
@@ -190,8 +198,9 @@ export async function triggerAutoHealAfterCrash(
       maxLines: 250,
     });
 
-    // A failed run reports no error text, only the log does: when every error the run logged is the provider's or context-length limit, there is nothing to heal
-    if (context.source !== 'server_crash' && context.error === undefined && diagnostics.errorMessages.length > 0 && diagnostics.errorMessages.every((m) => isNonHealableModelError(m))) {
+    // A failed run (or restart crash recovery) may report no inline error text, only the log:
+    // when every logged error is a provider outage or context-length limit, there is nothing to heal.
+    if (context.error === undefined && diagnostics.errorMessages.length > 0 && diagnostics.errorMessages.every((m) => isNonHealableModelError(m))) {
       return { triggered: false, diagnostics, reason: 'Every error of the run is the model provider\'s (rate limit, quota, outage, or context-length limit); nothing to heal.' };
     }
 

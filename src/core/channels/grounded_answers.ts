@@ -16,7 +16,7 @@ import type { BoardTask } from '../board/types.js';
 import { getGlobalPreferenceStore } from '../preferences/store.js';
 import { getWorkspaceRoot } from '../runtime/tools.js';
 import { exportSessionBundle, type SessionBundleResult } from '../utils/session_export.js';
-import { getRecentThreadTask } from './execution_commands.js';
+import { getRecentThreadTask, rememberThreadTask } from './execution_commands.js';
 import { ASSISTANT_NAME } from './identity.js';
 import { dispatchPrompt } from './slm_dispatcher.js';
 import { getSlmScheduler } from '../models/slm_lanes.js';
@@ -85,6 +85,7 @@ function cleanTaskDescription(task: BoardTask): string {
 export function readBacklogBrief(options: {
   text: string;
   board?: Pick<BoardService, 'get' | 'snapshot'>;
+  threadKey?: string;
 }): { text: string; markdown: string } {
   const { text, board } = options;
   if (!board) {
@@ -139,7 +140,10 @@ export function readBacklogBrief(options: {
   }
   const recommended = todo[0] ?? backlog[0];
   if (recommended) {
-    mdLines.push('', `**Recommended next action:** Nothing was queued. Say \`run ${recommended.id}\` or \`auto-pick\` to start one.`);
+    if (options.threadKey) {
+      rememberThreadTask(options.threadKey, recommended.id, recommended.title);
+    }
+    mdLines.push('', `**Recommended next action:** Nothing was queued. Say \`run ${recommended.id}\`, \`do it\`, or \`auto-pick\` to start one.`);
   }
   const markdown = mdLines.join('\n');
   return { text: markdown.replace(/\*\*/g, '').replace(/`/g, '').replace(/\*/g, ''), markdown };

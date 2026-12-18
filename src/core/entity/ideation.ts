@@ -37,6 +37,9 @@ export function mayAutoExecute(settings: IdeationSettings, passRate: number): bo
   return settings.autoExecute && passRate >= AUTO_EXECUTE_MIN_PASS_RATE;
 }
 
+import { createHash } from 'node:crypto';
+import type { BoardTask } from '../board/types.js';
+
 /** The archetype that runs one analyst with no write tools and discards anything it changed (`READ_ONLY_INQUIRY` in a profile's routing). */
 export const READ_ONLY_ARCHETYPE = 'READ_ONLY_INQUIRY';
 
@@ -49,13 +52,85 @@ export function readOnlyIdeationBrief(profiles: string): string {
   ].join('\n');
 }
 
+/** Stable 16-char SHA-256 content hash for ideation proposals (ignores whitespace/case). */
+export function ideationFingerprint(summary: string): string {
+  const normalized = (summary || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  return createHash('sha256').update(normalized).digest('hex').slice(0, 16);
+}
+
 /** The Backlog card that holds a read-only ideation's proposals. */
 export function ideationBacklogCard(summary: string, at: Date): { title: string; description: string; status: 'backlog' } {
+  const fp = ideationFingerprint(summary);
   return {
     title: `Ideation proposals ${at.toISOString().slice(0, 16).replace('T', ' ')}`,
-    description: `Proposed by the entity's read-only ideation. Nothing here has been started: place the proposals you want, and delete the rest.\n\n${summary.trim()}`,
+    description: `Proposed by the entity's read-only ideation. Nothing here has been started: place the proposals you want, and delete the rest.\n<!-- ideation:${fp} -->\n\n${summary.trim()}`,
     status: 'backlog',
   };
+}
+
+const IDEATION_TITLE_RE = /^Ideation proposals\b/i;
+const IDEATION_STOP = new Set(['the', 'and', 'for', 'with', 'that', 'this', 'from', 'into', 'proposed', 'entity', 'read', 'only', 'ideation', 'nothing', 'here', 'started', 'place', 'proposals', 'want', 'delete', 'rest']);
+
+function ideationWords(text: string): Set<string> {
+  return new Set(
+    (text || '')
+      .toLowerCase()
+      .replace(/<!--[\s\S]*?-->/g, ' ')
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length > 2 && !IDEATION_STOP.has(w))
+  );
+}
+
+function jaccardSimilarity(a: Set<string>, b: Set<string>): number {
+  if (a.size === 0 || b.size === 0) return 0;
+  let inter = 0;
+  for (const w of a) if (b.has(w)) inter++;
+  return inter / (a.size + b.size - inter);
+}
+
+export interface IdeationDedupeResult {
+  duplicateOf?: BoardTask;
+  staleToArchive: BoardTask[];
+}
+
+/**
+ * Checks whether a new ideation summary duplicates an open ideation card (by content hash or Jaccard
+ * word overlap) and identifies oldest untouched `backlog` ideation stubs exceeding `maxOpenIdeation`.
+ */
+export function dedupeIdeationCard(
+  summary: string,
+  existingTasks: readonly BoardTask[],
+  options: { similarityThreshold?: number; maxOpenIdeation?: number } = {}
+): IdeationDedupeResult {
+  const threshold = options.similarityThreshold ?? 0.6;
+  const maxOpen = options.maxOpenIdeation ?? 3;
+  const fp = ideationFingerprint(summary);
+  const newWords = ideationWords(summary);
+
+  const openIdeation = existingTasks.filter(
+    (t) =>
+      (t.status === 'backlog' || t.status === 'todo' || t.status === 'running') &&
+      (t.createdBy === 'agent:ideation' || IDEATION_TITLE_RE.test(t.title))
+  );
+
+  for (const card of openIdeation) {
+    const desc = card.description ?? '';
+    if (desc.includes(`<!-- ideation:${fp} -->`)) {
+      return { duplicateOf: card, staleToArchive: [] };
+    }
+    if (jaccardSimilarity(newWords, ideationWords(desc)) >= threshold) {
+      return { duplicateOf: card, staleToArchive: [] };
+    }
+  }
+
+  // Only untouched backlog ideation cards (never todo/running/highImpact) are eligible for auto-archival
+  const backlogStubs = openIdeation
+    .filter((t) => t.status === 'backlog' && !(t as { highImpact?: boolean }).highImpact)
+    .sort((a, b) => Date.parse(a.createdAt || '') - Date.parse(b.createdAt || ''));
+
+  const overflow = Math.max(0, backlogStubs.length + 1 - maxOpen);
+  return { staleToArchive: backlogStubs.slice(0, overflow) };
 }
 
 export interface AutomationProposalEvidence {

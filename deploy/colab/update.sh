@@ -307,7 +307,14 @@ if [ "${RESTART_OLLAMA}" -eq 1 ]; then
     fi
   fi
 
-  echo "▶ Starting Ollama (ctx=${OLLAMA_CTX_VAL}, kv=${OLLAMA_KV_VAL}, parallel=${OLLAMA_PAR_VAL})..."
+  if [ -f "${OLLAMA_LOG}" ]; then
+    OLLAMA_LOG_BYTES="$(wc -c < "${OLLAMA_LOG}" 2>/dev/null || echo 0)"
+    if [ "${OLLAMA_LOG_BYTES}" -gt 5242880 ]; then
+      mv -f "${OLLAMA_LOG}" "${OLLAMA_LOG}.prev"
+    fi
+  fi
+
+  echo "▶ Starting Ollama (ctx=${OLLAMA_CTX_VAL}, kv=${OLLAMA_KV_VAL}, parallel=${OLLAMA_PAR_VAL}, debug=${OLLAMA_DEBUG:-WARN})..."
   CUDA_VISIBLE_DEVICES="${CUDA_DEV_VAL}" \
   OLLAMA_NUM_PARALLEL="${OLLAMA_PAR_VAL}" \
   OLLAMA_MAX_LOADED_MODELS="${OLLAMA_MAX_VAL}" \
@@ -317,6 +324,7 @@ if [ "${RESTART_OLLAMA}" -eq 1 ]; then
   OLLAMA_FLASH_ATTENTION="${OLLAMA_FLASH_ATTENTION:-1}" \
   OLLAMA_MAX_QUEUE="${OLLAMA_MAX_QUEUE:-64}" \
   OLLAMA_LOAD_TIMEOUT="${OLLAMA_LOAD_TIMEOUT:-5m}" \
+  OLLAMA_DEBUG="${OLLAMA_DEBUG:-WARN}" \
   nohup ollama serve > "${OLLAMA_LOG}" 2>&1 &
 
   for _ in $(seq 1 20); do

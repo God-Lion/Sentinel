@@ -21,7 +21,7 @@ import { MetabolismTracker } from './metabolism.js';
 import { COHERENCE_BASELINE_KEY, computeNeuralCoherence, resetNeuralCoherence } from './vitals.js';
 import { canRunProactiveIdeation, verifyWorkspace, type WorkspaceCheck } from './recovery.js';
 import { BREAKER_THRESHOLD, MAX_OUTCOMES, ROUTINE_COOLDOWN_MS, YIELD_WINDOW, backoffMs, isSuspended, isUnproductive, routineDue, type RoutineName, type RoutineStore } from './routine_policy.js';
-import { ideationBacklogCard, ideationSettings, mayAutoExecute,readOnlyIdeationBrief, READ_ONLY_ARCHETYPE } from './ideation.js';
+import { dedupeIdeationCard, ideationBacklogCard, ideationSettings, mayAutoExecute, readOnlyIdeationBrief, READ_ONLY_ARCHETYPE } from './ideation.js';
 import { getWorkspaceRoot } from '../runtime/tools.js';
 import { setPrimarySlmBusy } from '../channels/slm_dispatcher.js';
 import { runInLane } from '../models/slm_lanes.js';
@@ -857,8 +857,21 @@ export class Entity {
       const proposals = typeof (report as { summary?: unknown }).summary === 'string' ? (report as { summary: string }).summary.trim() : '';
       if (readOnly && this.board && proposals && report.status === 'EXECUTED_SUCCESSFULLY') {
         try {
-          this.board.create(this.directory.defaultName(), ideationBacklogCard(proposals, new Date(this.clock())), { origin: 'agent', createdBy: 'agent:ideation' });
-          filed = true;
+          const existing = this.board.snapshot().tasks;
+          const dedupe = dedupeIdeationCard(proposals, existing);
+          if (dedupe.duplicateOf) {
+            this.monologue.think(`Skipped duplicate ideation proposals (matches ${dedupe.duplicateOf.id}).`, { state: 'AWAKE', tone: 'observing', now: this.clock() });
+          } else {
+            for (const stale of dedupe.staleToArchive) {
+              try {
+                this.board.grooming.archive(stale.id, 'Superseded by newer ideation proposals');
+              } catch {
+                // Best-effort archival of older untouched backlog ideation stubs
+              }
+            }
+            this.board.create(this.directory.defaultName(), ideationBacklogCard(proposals, new Date(this.clock())), { origin: 'agent', createdBy: 'agent:ideation' });
+            filed = true;
+          }
         } catch (err: any) {
           this.monologue.think(`Ideation proposals could not be filed on the board: ${err?.message ?? err}`, { state: 'AWAKE', tone: 'observing', now: this.clock() });
         }

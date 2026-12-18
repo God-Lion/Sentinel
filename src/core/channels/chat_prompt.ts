@@ -208,12 +208,17 @@ export function selectReasoningEffort(
   options: { voice?: boolean; env?: NodeJS.ProcessEnv } = {}
 ): 'none' | 'low' | 'medium' {
   const env = options.env ?? process.env;
+  if (options.voice) {
+    const voiceMode = (env.PIPELINE_VOICE_THINKING || 'off').trim().toLowerCase();
+    if (voiceMode === 'low') return 'low';
+    if (voiceMode === 'medium' || voiceMode === 'high') return 'medium';
+    return 'none';
+  }
   const mode = (env.PIPELINE_CHAT_THINKING || 'off').trim().toLowerCase();
   if (mode === 'off' || mode === '0' || mode === 'false' || mode === 'none') return 'none';
   if (mode === 'low') return 'low';
   if (mode === 'medium' || mode === 'high') return 'medium';
 
-  if (options.voice) return 'none';
   const trimmed = (text || '').trim();
   const hasAnalytical = ANALYTICAL_QUESTION_REGEX.test(trimmed);
   const hasDeep = DEEP_REASONING_REGEX.test(trimmed);

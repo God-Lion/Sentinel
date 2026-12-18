@@ -187,6 +187,8 @@ export async function describeWorkspace(root: string, targetDirectory?: string):
     `Workspace root: ${abs}`,
     '- The file tools (read_workspace_file, list_workspace_directory, write_workspace_file) take paths RELATIVE to this root, with forward slashes. Absolute paths and ".." are rejected, and nothing outside the root exists for you.',
     '- list_workspace_directory with "." lists the root. A folder that does not exist is reported as NOT_FOUND, never as empty.',
+    '- Protected read-only core files (do NOT edit or demand edits to these): src/core/models/types.ts, src/core/models/index.ts, src/core/config/env.ts, src/core/server/index.ts. Place new types/helpers in feature-scoped files instead.',
+    '- Human-elevation config files (do NOT modify unless explicitly approved): tsconfig.json, actuation.yaml, .env*.',
   ];
 
   try {

@@ -596,11 +596,19 @@ export class ImprovementService {
     // can name one, instead of failing the whole run with EISDIR
     const rawContent = isDirectory(fullPath) ? engineDirectoryListing(targetPath, fullPath) : readFileIfPresent(fullPath);
     let currentContent = rawContent;
-    if (currentContent.length > 20000) {
+    const localCtx = Number(process.env.LOCAL_LLM_CONTEXT_LENGTH || process.env.OLLAMA_CONTEXT_LENGTH || 16384);
+    const maxEngineChars = Number.isFinite(localCtx) && localCtx <= 16384 ? 10_000 : 20_000;
+    if (currentContent.length > maxEngineChars) {
       const lines = currentContent.split('\n');
-      const head = lines.slice(0, 250).join('\n');
-      const tail = lines.slice(-100).join('\n');
-      currentContent = `${head}\n\n// [... ${lines.length - 350} lines omitted for context budget; full file is in ${targetPath} ...]\n\n${tail}`;
+      const headLines = maxEngineChars <= 10_000 ? 140 : 250;
+      const tailLines = maxEngineChars <= 10_000 ? 60 : 100;
+      const head = lines.slice(0, headLines).join('\n');
+      const tail = lines.slice(-tailLines).join('\n');
+      const omitted = Math.max(0, lines.length - headLines - tailLines);
+      currentContent = `${head}\n\n// [... ${omitted} lines omitted for context budget; full file is in ${targetPath} ...]\n\n${tail}`;
+      if (currentContent.length > maxEngineChars) {
+        currentContent = `${currentContent.slice(0, maxEngineChars - 80)}\n// [...truncated for context budget...]`;
+      }
     }
     const runs = recentRunsForProfile(this.store(), this.profiles, profile, RECENT_RUNS);
     const parts = [

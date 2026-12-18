@@ -590,7 +590,9 @@ export class VoiceSession {
     // Something new is being understood right now: it joins what is held, or ends the wait itself
     if (!this.held || this.closed || this.recognizing) return;
     const held = this.takeHeld()!;
-    await this.runTurn(held.text.replace(/[\s,;:-]+$/, ''), 0, held.confidence);
+    const cleaned = held.text.replace(/[\s,;:-]+$/, '').trim();
+    if (!cleaned || !this.understood(cleaned, held.confidence)) return;
+    await this.runTurn(cleaned, 0, held.confidence);
   }
 
   private async answer(turn: Turn, text: string): Promise<void> {

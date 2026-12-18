@@ -76,14 +76,14 @@ export const getChangePolicy = (): ChangePolicy => changePolicyFromEnv();
 // Paths
 // ----------------------------------------------------------------------------
 
-const DENY_PATHS: Array<{ test: RegExp; reason: string }> = [
+const DENY_PATHS: Array<{ test: RegExp; reason: string; readAllowed?: boolean }> = [
   { test: /(^|\/)\.git(\/|$)/, reason: 'git internals are never changed by an agent' },
   { test: /(^|\/)\.ssh(\/|$)/, reason: 'SSH configuration and keys are never changed by an agent' },
   { test: /(^|\/)(id_rsa|id_dsa|id_ecdsa|id_ed25519)$|\.(pem|key|p12|pfx|jks|keystore)$/, reason: 'private keys and certificates are never written by an agent' },
-  { test: /(^|\/)node_modules(\/|$)/, reason: 'installed dependencies are not edited by hand' },
-  { test: /(^|\/)src\/core\/models\/(types|index)\.ts$/, reason: 'core model type and barrel definitions are protected from agent shadowing — place new feature types in a feature-scoped file (e.g. src/core/<feature>/types.ts) instead and do not retry via bash or run_claude_code' },
-  { test: /(^|\/)src\/core\/config\/env\.ts$/, reason: 'core environment exports are protected from agent modification' },
-  { test: /(^|\/)src\/core\/server\/index\.ts$/, reason: 'the core API server entrypoint is protected from agent modification' },
+  { test: /(^|\/)node_modules(\/|$)/, reason: 'installed dependencies are not edited by hand', readAllowed: true },
+  { test: /(^|\/)src\/core\/models\/(types|index)\.ts$/, reason: 'core model type and barrel definitions are protected from agent shadowing — place new feature types in a feature-scoped file (e.g. src/core/<feature>/types.ts) instead and do not retry via bash or run_claude_code', readAllowed: true },
+  { test: /(^|\/)src\/core\/config\/env\.ts$/, reason: 'core environment exports are protected from agent modification', readAllowed: true },
+  { test: /(^|\/)src\/core\/server\/index\.ts$/, reason: 'the core API server entrypoint is protected from agent modification', readAllowed: true },
 ];
 
 /** `.env` and `.env.<anything>` except the committed examples; `*.env` too. */
@@ -101,6 +101,8 @@ export interface PathVerdict {
   /** 0 to 1, for callers that report a score. */
   riskScore: number;
   reason?: string;
+  /** True when the file is write-protected source code that may still be inspected by read-only tools/commands. */
+  readAllowed?: boolean;
 }
 
 const normalize = (relativePath: string): string => relativePath.replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
@@ -109,7 +111,11 @@ const normalize = (relativePath: string): string => relativePath.replace(/\\/g, 
 export function evaluatePath(relativePath: string, policy: ChangePolicy = getChangePolicy()): PathVerdict {
   const target = normalize(relativePath);
 
-  for (const rule of DENY_PATHS) if (rule.test.test(target)) return { decision: 'DENY', riskScore: 1, reason: rule.reason };
+  for (const rule of DENY_PATHS) {
+    if (rule.test.test(target)) {
+      return { decision: 'DENY', riskScore: 1, reason: rule.reason, readAllowed: rule.readAllowed };
+    }
+  }
   if (policy.extraDeny.some((p) => p.test(target))) return { decision: 'DENY', riskScore: 1, reason: 'the path is denied by PIPELINE_POLICY_DENY' };
 
   for (const rule of ELEVATE_PATHS) if (rule.test.test(target)) return { decision: 'REQUIRE_ELEVATION', riskScore: 0.85, reason: rule.reason };

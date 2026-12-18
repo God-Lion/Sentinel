@@ -21,8 +21,8 @@ import {
   envInt,
 } from '../config/env_defaults.js';
 import { assertWritable, withProtectedTrees } from './protected_paths.js';
-import { assertNotDenied } from './change_policy.js';
-import { checkConfigRewrite, gateVerification, validateConfigWrite, type VerificationGate } from './run_guards.js';
+import { assertNotDenied, PolicyViolation } from './change_policy.js';
+import { checkConfigRewrite, gateFileRead, gateVerification, invalidateFileRead, recordDeniedWrite, validateConfigWrite, type VerificationGate } from './run_guards.js';
 import { assertNoSymlinkEscape, resolveWorkspacePath } from '../tools/pathSecurity.js';
 
 const execFileAsync = promisify(execFile);
@@ -321,6 +321,9 @@ export const readWorkspaceFileTool = makeCallableTool(
         throw new Error('Missing path parameter');
       }
 
+      const readRefusal = gateFileRead(targetPath, params.offset ?? 0);
+      if (readRefusal) return { status: 'BLOCKED', filePath: targetPath, error: readRefusal };
+
       if (params.format !== 'toon') {
         const streamed = await readWorkspaceFileStream(targetPath, { offset: params.offset, length: MAX_READ_CHARS });
         const start = Math.min(Math.max(0, Math.floor(params.offset ?? 0)), streamed.totalBytes);
@@ -396,8 +399,17 @@ export const writeWorkspaceFileTool = makeCallableTool(
       const refusal = checkConfigRewrite(targetPath);
       if (refusal) return { status: 'BLOCKED', filePath: targetPath, error: refusal };
 
-      const result = await writeWorkspaceFile(targetPath, params.content);
-      return { status: 'SUCCESS', filePath: result.filePath, bytesWritten: result.bytesWritten };
+      try {
+        const result = await writeWorkspaceFile(targetPath, params.content);
+        invalidateFileRead(targetPath);
+        return { status: 'SUCCESS', filePath: result.filePath, bytesWritten: result.bytesWritten };
+      } catch (err) {
+        if (err instanceof PolicyViolation) {
+          const breaker = recordDeniedWrite(targetPath);
+          if (breaker) return { status: 'BLOCKED', filePath: targetPath, error: `${err.message} ${breaker}` };
+        }
+        throw err;
+      }
     },
   })
 );

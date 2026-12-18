@@ -30,7 +30,16 @@ function formatStatusVitals(): string {
       : vitals.stateReason;
 
   const settings = typeof board?.settings === 'function' ? board.settings() : undefined;
-  const autopilotDesc = settings?.autopilotEnabled === false ? 'Standby / Paused' : 'Active';
+  const autopilotSnap = (board?.snapshot() as { autopilot?: { enabled?: boolean; paused?: string | null; stoppedBecause?: string | null } } | undefined)?.autopilot;
+  const autopilotDesc = !board
+    ? 'Unavailable'
+    : autopilotSnap?.stoppedBecause
+      ? `Stopped (${autopilotSnap.stoppedBecause})`
+      : autopilotSnap?.paused
+        ? `Paused (${autopilotSnap.paused})`
+        : settings?.autopilotEnabled === true || autopilotSnap?.enabled === true
+          ? 'Active'
+          : 'Standby / Paused';
 
   return [
     '📊 *System Vitals & Pipeline Status*',

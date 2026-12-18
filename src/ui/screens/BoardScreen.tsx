@@ -60,6 +60,7 @@ const COLUMNS: ColumnDef[] = [
   { status: 'running', label: 'In Progress', hint: 'The studio team is working on it.', color: '#818cf8' },
   { status: 'awaiting_approval', label: 'Needs Your Approval', hint: 'Paused at the approval gate.', color: '#f59e0b' },
   { status: 'blocked_by_env', label: 'Blocked (Env)', hint: 'Waiting on a local database, service, or CLI dependency.', color: '#fb923c' },
+  { status: 'needs_human_elevation', label: 'Needs Elevation', hint: 'Blocked by Zero-Trust or protected-path policy; requires human review.', color: '#f59e0b' },
   { status: 'done', label: 'Done', hint: 'Finished and verified.', color: '#10b981' },
   { status: 'failed', label: 'Failed / Rejected', hint: 'Drag to Backlog to retry.', color: '#f43f5e' },
 ];
@@ -488,7 +489,12 @@ export const BoardScreen: React.FC = () => {
   };
 
   const hasEnvBlocked = shown.some((t) => t.status === 'blocked_by_env');
-  const visibleColumns = COLUMNS.filter((c) => c.status !== 'blocked_by_env' || hasEnvBlocked || statusFilter === 'blocked_by_env');
+  const hasElevationBlocked = shown.some((t) => t.status === 'needs_human_elevation');
+  const visibleColumns = COLUMNS.filter(
+    (c) =>
+      (c.status !== 'blocked_by_env' || hasEnvBlocked || statusFilter === 'blocked_by_env') &&
+      (c.status !== 'needs_human_elevation' || hasElevationBlocked || statusFilter === 'needs_human_elevation')
+  );
   const recentLogs = logs.slice(0, 5);
 
   return (

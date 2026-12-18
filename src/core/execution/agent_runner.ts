@@ -94,12 +94,21 @@ export function turnTimeoutMs(
 
 export const DEFAULT_MAX_LLM_CALLS = 50;
 export const WRITER_MAX_LLM_CALLS = 150;
+export const LOCAL_WRITER_MAX_LLM_CALLS = 40;
 
-export function maxLlmCalls(agent: { tools?: ReadonlyArray<{ name?: string } | unknown> }, env: NodeJS.ProcessEnv = process.env): number {
+export function maxLlmCalls(
+  agent: { name?: string; model?: unknown; tools?: ReadonlyArray<{ name?: string } | unknown> },
+  env: NodeJS.ProcessEnv = process.env
+): number {
   const override = positiveMs(env.MAX_LLM_CALLS_PER_TURN);
   if (override) return override;
   const writes = (agent.tools ?? []).some((t) => /write|claude_code/i.test(String((t as { name?: string })?.name ?? '')));
-  return writes ? WRITER_MAX_LLM_CALLS : DEFAULT_MAX_LLM_CALLS;
+  if (!writes) return DEFAULT_MAX_LLM_CALLS;
+  const isLocal = providerOf(agent.model) === 'local' || (agent.name ? resolveProvider(agent.name) === 'local' : false);
+  if (isLocal) {
+    return positiveMs(env.LOCAL_WRITER_MAX_LLM_CALLS) ?? LOCAL_WRITER_MAX_LLM_CALLS;
+  }
+  return WRITER_MAX_LLM_CALLS;
 }
 
 export { LIMIT_ERROR } from '../models/ring.js';

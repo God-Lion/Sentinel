@@ -35,7 +35,7 @@ import { decisionReply, guestOf, trustCommand, trustReply } from './trust_chat.j
 import { approvalMessage, type ApprovalBrief } from './approval_card.js';
 import { formatAlertOutbound, revisionReply } from './approval_dispatch.js';
 import { clearDraftForMessage, intakeKeyOf, PersistentIntakeDraftStore, type IntakeDraftStore } from './intake_store.js';
-import { handleExecutionRequest, parseExecutionRequest, rememberThreadTask } from './execution_commands.js';
+import { getRecentThreadTask, handleExecutionRequest, parseExecutionRequest, rememberThreadTask } from './execution_commands.js';
 import { handleGroundedReadQuery } from './repo_delta_reader.js';
 import { applyReplyFooter } from './grounded_answers.js';
 import { hasRecentArtifactOrRunContext, mergePersistedHistory } from './intake_context.js';
@@ -352,22 +352,27 @@ export class ChannelGateway {
       return;
     }
 
-    const execReq = parseExecutionRequest(trimmedText);
+    const threadKey = intakeKeyOf(msg);
+    const lastAssistant = [...this.historyOf(msg)].reverse().find((t) => t.role === 'assistant')?.content;
+    const execReq = parseExecutionRequest(trimmedText, {
+      hasRecentTask: Boolean(getRecentThreadTask(threadKey, this.clock())),
+      lastAssistant,
+    });
     if (execReq) {
       status.set('route:board');
       await handleExecutionRequest({
         req: execReq,
         board: this.board,
-        threadKey: intakeKeyOf(msg),
+        threadKey,
+        lastAssistant,
         reply: (text, markdown) => replyToTarget({ channel: msg.channel, threadId: msg.threadId, replyTo: msg.replyTo }, text, markdown),
         now: this.clock(),
       });
       return;
     }
 
-    const lastAssistant = [...this.historyOf(msg)].reverse().find((t) => t.role === 'assistant')?.content;
     const grounded = await handleGroundedReadQuery({
-      trimmedText, isVoice, lastAssistant, threadKey: intakeKeyOf(msg), board: this.board,
+      trimmedText, isVoice, lastAssistant, threadKey, board: this.board,
       onRouteChat: () => status.set('route:chat'),
       reply: (text, markdown) => replyToTarget({ channel: msg.channel, threadId: msg.threadId, replyTo: msg.replyTo }, text, markdown),
     });

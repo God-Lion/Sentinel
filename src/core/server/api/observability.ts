@@ -1,6 +1,7 @@
 /** Observability API: run execution trace waterfalls, OTLP export, SLM savings, and shadow A/B evals. */
 import { NEXT, type ApiHandler } from './types.js';
 import { runTraceCollector, toOtlpPayload } from '../../telemetry/trace_store.js';
+import { computeRunScorecard } from '../../telemetry/scorecard.js';
 import { getImprovementStore } from '../../improvement/store.js';
 import { getCachedShadowReport, runShadowReplay } from '../../improvement/shadow_eval.js';
 
@@ -16,6 +17,14 @@ export const observabilityRoutes: ApiHandler = async (rq, deps) => {
   if (url.pathname === '/api/observability/savings') {
     if (req.method !== 'GET') return sendJson(res, 405, { error: 'Use GET' });
     return sendJsonUnredacted(res, 200, { summary: runTraceCollector.savingsSummary() });
+  }
+
+  if (url.pathname === '/api/observability/scorecard') {
+    if (req.method !== 'GET') return sendJson(res, 405, { error: 'Use GET' });
+    const window = Math.max(1, Math.min(Number(url.searchParams.get('window')) || 20, 100));
+    const traces = runTraceCollector.listTraces(window);
+    const runs = getImprovementStore().recentRunsAll(window, { excludeSelfMaintenance: true });
+    return sendJsonUnredacted(res, 200, { scorecard: computeRunScorecard(traces, runs, window) });
   }
 
   const traceOtlpMatch = /^\/api\/observability\/traces\/([^/]+)\/otlp$/.exec(url.pathname);

@@ -162,6 +162,58 @@ export function isEnvironmentBlocked(error: unknown, report?: unknown): { blocke
   return { blocked: false, reason: '' };
 }
 
+const POLICY_ELEVATION_PATTERNS = [
+  /REQUIRE_ELEVATION/i,
+  /require(?:s)?\s+human\s+elevation/i,
+  /failed\s+Zero-Trust\s+risk\s+check/i,
+  /protected\s+from\s+agent\s+(?:modification|shadowing)/i,
+  /may\s+not\s+be\s+changed:/i,
+  /POLICY_VIOLATION/i,
+];
+
+const CODE_VERIFICATION_FAIL_PATTERNS = [
+  /pnpm\s+run\s+typecheck\s+FAILED/i,
+  /Verification\s+failed:/i,
+  /DevOps\s+test\s+or\s+build\s+suite\s+failed/i,
+];
+
+/**
+ * Determines whether a run was blocked by Zero-Trust elevation or a protected-path policy rule
+ * rather than broken code. Returns `blocked: false` if code verification (typecheck/tests)
+ * independently failed so genuine compile/test errors are still surfaced as `failed`.
+ */
+export function isPolicyOrElevationBlocked(error: unknown, report?: unknown): { blocked: boolean; reason: string } {
+  const candidates: string[] = [];
+  if (error !== undefined) {
+    const msg = error instanceof Error ? error.message : typeof error === 'string' ? error : String((error as { message?: unknown })?.message ?? '');
+    if (msg) candidates.push(msg);
+  }
+  const rep = report as { status?: unknown; summary?: unknown; qualityGateResult?: { findings?: unknown; summary?: unknown } } | undefined;
+  if (rep?.status === 'NEEDS_HUMAN_ELEVATION') {
+    return { blocked: true, reason: typeof rep.summary === 'string' && rep.summary ? rep.summary : 'Requires human elevation.' };
+  }
+  if (rep) {
+    if (typeof rep.summary === 'string') candidates.push(rep.summary);
+    if (typeof rep.qualityGateResult?.summary === 'string') candidates.push(rep.qualityGateResult.summary);
+    if (Array.isArray(rep.qualityGateResult?.findings)) {
+      for (const f of rep.qualityGateResult.findings) {
+        if (typeof f === 'string') candidates.push(f);
+      }
+    }
+  }
+
+  const combined = candidates.join('\n');
+  if (CODE_VERIFICATION_FAIL_PATTERNS.some((re) => re.test(combined))) {
+    return { blocked: false, reason: '' };
+  }
+  for (const text of candidates) {
+    if (POLICY_ELEVATION_PATTERNS.some((re) => re.test(text))) {
+      return { blocked: true, reason: text };
+    }
+  }
+  return { blocked: false, reason: '' };
+}
+
 function validateTcpProbe(raw: Record<string, unknown>, index: number, common: { label?: string; timeoutMs?: number }): EnvProbe {
   const host = typeof raw.host === 'string' ? raw.host.trim() : '';
   const port = Number(raw.port);

@@ -50,7 +50,10 @@ export function renderEvidence(store: () => ImprovementStore, profile: string, t
     const failed = runs.filter((r) => r.status === 'FAILED_EXECUTION' || r.gatePassed === false).slice(0, FAILED_SHOWN);
     if (failed.length > 0) {
       parts.push('Recent failures:');
-      for (const r of failed) parts.push(`- [${r.archetype}] ${r.title ?? r.initiativeId}${r.error ? `: ${r.error}` : ''}`);
+      for (const r of failed) {
+        const errSnippet = r.error ? `: ${r.error.length > 240 ? `${r.error.slice(0, 237)}...` : r.error}` : '';
+        parts.push(`- [${r.archetype}] ${r.title ?? r.initiativeId}${errSnippet}`);
+      }
     }
 
     // The lessons the team's failed or retried runs left, in the workspaces it worked in
@@ -73,7 +76,8 @@ export function renderEvidence(store: () => ImprovementStore, profile: string, t
         if (crashLogs.failedNode) parts.push(`- Failed node: ${crashLogs.failedNode}`);
         if (crashLogs.failedTool) parts.push(`- Failed tool: ${crashLogs.failedTool}`);
         for (const msg of crashLogs.errorMessages.slice(0, 5)) {
-          parts.push(`- [LOG ERROR] ${msg}`);
+          const clipped = msg.length > 240 ? `${msg.slice(0, 237)}...` : msg;
+          parts.push(`- [LOG ERROR] ${clipped}`);
         }
         if (crashLogs.stackTrace.length > 0) {
           parts.push(`- [LOG STACK] ${crashLogs.stackTrace.slice(0, 4).join(' -> ')}`);

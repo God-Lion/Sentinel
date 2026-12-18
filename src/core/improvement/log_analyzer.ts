@@ -251,12 +251,16 @@ export function extractRecentCrashLogs(options: ExtractLogsOptions = {}): CrashL
     options.runId,
   );
 
-  // Compile summary
-  const summary =
-    errorMessages.slice(-3).join('; ') ||
+  // Compile bounded summary (prevent recursive AutoHeal / 400 error-blob amplification)
+  const rawSummary =
+    errorMessages
+      .slice(-3)
+      .map((m) => (m.length > 200 ? `${m.slice(0, 197)}...` : m))
+      .join('; ') ||
     (errorEntries.length > 0
       ? errorEntries[errorEntries.length - 1].message.slice(0, 300)
       : 'No explicit error messages identified in recent logs.');
+  const summary = rawSummary.length > 600 ? `${rawSummary.slice(0, 597)}...` : rawSummary;
 
   const rawSnippet = errorEntries
     .slice(-15)

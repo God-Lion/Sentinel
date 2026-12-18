@@ -131,11 +131,13 @@ export function pruneMessagesForContext(messages: any[], targetMaxChars: number)
   if (totalChars <= targetMaxChars) return messages;
 
   const result = messages.map((m) => ({ ...m }));
-  // 1. Truncate oversized individual messages (> 6000 chars)
+  // 1. Truncate oversized individual non-system messages (> 6000 chars); preserve messages[0] (system)
+  //    so SWA / prefix KV-caches stay intact unless emergency stage-3 clamping is required.
   for (let i = 0; i < result.length; i++) {
     const m = result[i];
     if (typeof m.content === 'string' && m.content.length > 6000) {
       const isSystem = m.role === 'system';
+      if (isSystem && i === 0) continue;
       const isLast = i === result.length - 1;
       if (isSystem) {
         const head = m.content.slice(0, 4000);

@@ -24,6 +24,7 @@ interface CliOpts {
   archiveIds: Set<string>;
   archiveExplainNoise: boolean;
   archiveStaleTodo: boolean;
+  archiveIdeationNoise: boolean;
   olderThanHours: number;
   help: boolean;
 }
@@ -35,6 +36,7 @@ function parseArgs(argv: readonly string[]): CliOpts {
     archiveIds: new Set<string>(),
     archiveExplainNoise: false,
     archiveStaleTodo: false,
+    archiveIdeationNoise: false,
     olderThanHours: 24,
     help: false,
   };
@@ -50,6 +52,7 @@ function parseArgs(argv: readonly string[]): CliOpts {
       }
     } else if (arg === '--archive-explain-noise') opts.archiveExplainNoise = true;
     else if (arg === '--archive-stale-todo') opts.archiveStaleTodo = true;
+    else if (arg === '--archive-ideation-noise') opts.archiveIdeationNoise = true;
     else if (arg === '--older-than-hours' && argv[i + 1]) {
       const n = Number(argv[++i]);
       if (Number.isFinite(n) && n >= 0) opts.olderThanHours = n;
@@ -58,8 +61,16 @@ function parseArgs(argv: readonly string[]): CliOpts {
   return opts;
 }
 
-function reasonToArchive(task: BoardTask, opts: CliOpts, nowMs: number): string | undefined {
+function reasonToArchive(task: BoardTask, opts: CliOpts, nowMs: number, newestIdeationId?: string): string | undefined {
   if (opts.archiveIds.has(task.id.toUpperCase())) return 'explicit --archive ID match';
+  if (
+    opts.archiveIdeationNoise &&
+    (task.status === 'backlog' || task.status === 'todo') &&
+    (task.createdBy === 'agent:ideation' || /^Ideation proposals\b/i.test(task.title)) &&
+    task.id !== newestIdeationId
+  ) {
+    return 'older/duplicate ideation proposal stub';
+  }
   if (task.status !== 'todo') return undefined;
   if (opts.archiveExplainNoise && (isExplainOnlyTurn(task.title) || isExplainOnlyTurn(task.description ?? ''))) {
     return 'explain-only chat follow-up accidentally queued as task';
@@ -84,6 +95,7 @@ function main(): void {
       '  --archive <id[,id2]>      Archive specific task ID(s)',
       '  --archive-explain-noise   Archive `todo` tasks matching explain-only chat phrasing',
       '  --archive-stale-todo      Archive `todo` tasks older than --older-than-hours',
+      '  --archive-ideation-noise  Archive older/duplicate `Ideation proposals ...` stubs (keeping newest)',
       '  --older-than-hours <N>    Stale threshold in hours (default: 24)',
       '  --apply                   Apply changes (without this flag, runs read-only dry-run)',
       '  -h, --help                Show this help message',
@@ -112,8 +124,11 @@ function main(): void {
     }
 
     const nowMs = Date.now();
+    const newestIdeationId = [...tasks]
+      .filter((t) => (t.status === 'backlog' || t.status === 'todo') && (t.createdBy === 'agent:ideation' || /^Ideation proposals\b/i.test(t.title)))
+      .sort((a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || ''))[0]?.id;
     const candidates = tasks
-      .map((t) => ({ task: t, reason: reasonToArchive(t, opts, nowMs) }))
+      .map((t) => ({ task: t, reason: reasonToArchive(t, opts, nowMs, newestIdeationId) }))
       .filter((x): x is { task: BoardTask; reason: string } => Boolean(x.reason));
 
     if (candidates.length === 0) {

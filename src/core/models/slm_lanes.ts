@@ -709,11 +709,16 @@ export function sharesLocalSlmOrigin(env: NodeJS.ProcessEnv = process.env): bool
 /** `SLM_LANES=off` turns the scheduler into a pass-through (every request is granted at once, as before it existed). */
 export function slmSchedulerSettings(env: NodeJS.ProcessEnv = process.env): SlmSchedulerOptions {
   const ollamaParallel = int(env.OLLAMA_NUM_PARALLEL, 2, 1);
+  const maxLoaded = int(env.OLLAMA_MAX_LOADED_MODELS, 1, 1);
+  const primaryModel = (env.PRIMARY_SLM_MODEL || env.LOCAL_LLM_MODEL || '').trim();
+  const secondaryModel = (env.SECONDARY_SLM_MODEL || '').trim();
+  const distinctDualModels = Boolean(primaryModel && secondaryModel && primaryModel !== secondaryModel && maxLoaded >= 2);
+  const defaultSharedSlots = distinctDualModels ? ollamaParallel * Math.min(2, maxLoaded) : ollamaParallel;
   const sharedSlots =
     env.SLM_SHARED_SLOTS !== undefined
-      ? int(env.SLM_SHARED_SLOTS, ollamaParallel, 1)
+      ? int(env.SLM_SHARED_SLOTS, defaultSharedSlots, 1)
       : sharesLocalSlmOrigin(env)
-        ? ollamaParallel
+        ? defaultSharedSlots
         : undefined;
   return {
     enabled: !/^(off|false|0|no)$/i.test(env.SLM_LANES ?? ''),

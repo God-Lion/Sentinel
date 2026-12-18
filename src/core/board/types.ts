@@ -7,11 +7,12 @@ import type { ExecutionResult } from '../app/schemas.js';
 /**
  * Where a task stands. `backlog` is an idea nobody has assigned; `todo` is assigned and ready to be picked up;
  * `awaiting_approval` is parked at the human approval gate; `blocked_by_env` is parked waiting for a local dependency;
+ * `needs_human_elevation` is parked because policy/Zero-Trust requires human sign-off or a protected-path change;
  * `archived` is a backlog idea put away (never deleted) that a person can restore.
  */
-export type TaskStatus = 'backlog' | 'todo' | 'running' | 'awaiting_approval' | 'blocked_by_env' | 'done' | 'failed' | 'archived';
+export type TaskStatus = 'backlog' | 'todo' | 'running' | 'awaiting_approval' | 'blocked_by_env' | 'needs_human_elevation' | 'done' | 'failed' | 'archived';
 
-export const TASK_STATUSES: readonly TaskStatus[] = ['backlog', 'todo', 'running', 'awaiting_approval', 'blocked_by_env', 'done', 'failed', 'archived'];
+export const TASK_STATUSES: readonly TaskStatus[] = ['backlog', 'todo', 'running', 'awaiting_approval', 'blocked_by_env', 'needs_human_elevation', 'done', 'failed', 'archived'];
 
 /** Pre-flight environment health probe attached to a task. */
 export type EnvProbe =

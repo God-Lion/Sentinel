@@ -20,9 +20,25 @@ interface GuardState {
   /** Consecutive failed type-check/build runs. */
   verifyFailures: number;
   fullSuiteRuns: number;
+  /** Normalized bash command -> execution count in this run. */
+  commandCounts: Map<string, number>;
+  /** `${normalizedPath}::${offset}` -> read count since last write. */
+  readCounts: Map<string, number>;
+  /** Broad recursive/discovery shell calls (`ls -R`, `find .`, `grep -r`) in this run. */
+  explorationCalls: number;
+  /** Policy-denied write attempts per normalized path. */
+  deniedWrites: Map<string, number>;
 }
 
-const newState = (): GuardState => ({ configWrites: new Map(), verifyFailures: 0, fullSuiteRuns: 0 });
+const newState = (): GuardState => ({
+  configWrites: new Map(),
+  verifyFailures: 0,
+  fullSuiteRuns: 0,
+  commandCounts: new Map(),
+  readCounts: new Map(),
+  explorationCalls: 0,
+  deniedWrites: new Map(),
+});
 const scoped = new WeakMap<RunScope, GuardState>();
 let unscoped = newState();
 
@@ -234,4 +250,91 @@ export function gateVerification(command: string): VerificationGate {
         : null;
     },
   };
+}
+
+// ----------------------------------------------------------------------------
+// Tool-loop deduplication & exploration caps
+// ----------------------------------------------------------------------------
+
+const BROAD_EXPLORE_REGEX =
+  /(?:^|[;&|]\s*)(?:ls\s+[^\n]*-[a-zA-Z]*R|find\s+(?:\.|\S+)\b|(?:grep|rg)\s+[^\n]*-[a-zA-Z]*[rR]|tree\b)/;
+
+/**
+ * Caps identical repeated `run_bash` commands and excessive broad `ls -R` / `find` / `grep -r`
+ * loops within a single run. Returns a refusal message or null when allowed.
+ */
+export function gateBashCommand(command: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  const s = state();
+  const normalized = command.trim().replace(/\s+/g, ' ');
+  const repeatMax = limit('PIPELINE_BASH_REPEAT_LIMIT', 2, env);
+  if (repeatMax > 0) {
+    const count = s.commandCounts.get(normalized) ?? 0;
+    if (count >= repeatMax) {
+      return (
+        `Command refused: you already ran "${normalized.slice(0, 120)}" ${count} times in this run. ` +
+        `Use the earlier output instead of repeating the same command, or try a targeted read/edit.`
+      );
+    }
+    s.commandCounts.set(normalized, count + 1);
+  }
+
+  const exploreMax = limit('PIPELINE_EXPLORE_LIMIT', 8, env);
+  if (exploreMax > 0 && BROAD_EXPLORE_REGEX.test(normalized)) {
+    if (s.explorationCalls >= exploreMax) {
+      return (
+        `Command refused: broad directory/search exploration limit (${exploreMax}) reached for this run. ` +
+        `Use read_workspace_file / list_workspace_directory on specific paths, or report the missing file as a blocker.`
+      );
+    }
+    s.explorationCalls += 1;
+  }
+
+  return null;
+}
+
+const normalizeGuardPath = (filePath: string): string =>
+  path.posix.normalize(filePath.replace(/\\/g, '/')).replace(/^\.\//, '').toLowerCase();
+
+/**
+ * Refuses identical `(filePath, offset)` reads repeated more than `PIPELINE_FILE_READ_REPEAT_LIMIT`
+ * (default 2) times without an intervening write to that file.
+ */
+export function gateFileRead(filePath: string, offset = 0, env: NodeJS.ProcessEnv = process.env): string | null {
+  const max = limit('PIPELINE_FILE_READ_REPEAT_LIMIT', 2, env);
+  if (max === 0) return null;
+  const s = state();
+  const key = `${normalizeGuardPath(filePath)}::${Math.max(0, Math.floor(offset))}`;
+  const count = s.readCounts.get(key) ?? 0;
+  if (count >= max) {
+    return (
+      `Read refused: '${filePath}' at offset ${offset} was already read ${count} times in this run with no intervening edits. ` +
+      `Use the content already in context, advance the offset, or proceed to editing.`
+    );
+  }
+  s.readCounts.set(key, count + 1);
+  return null;
+}
+
+/** Clears cached read counts for a file after it is written so re-reading reflects the new contents. */
+export function invalidateFileRead(filePath: string): void {
+  const prefix = `${normalizeGuardPath(filePath)}::`;
+  const reads = state().readCounts;
+  for (const key of reads.keys()) {
+    if (key.startsWith(prefix)) reads.delete(key);
+  }
+}
+
+/** Records a policy-denied write attempt and returns an escalated stop/redirect hint on repeats. */
+export function recordDeniedWrite(filePath: string): string | null {
+  const key = normalizeGuardPath(filePath);
+  const denied = state().deniedWrites;
+  const next = (denied.get(key) ?? 0) + 1;
+  denied.set(key, next);
+  if (next >= 2) {
+    return (
+      `Policy circuit breaker: '${filePath}' was denied ${next} times. Do NOT attempt to write '${filePath}' again — ` +
+      `place your changes in a feature-scoped file or report a policy/elevation blocker.`
+    );
+  }
+  return null;
 }

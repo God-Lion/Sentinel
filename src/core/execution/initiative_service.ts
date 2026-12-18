@@ -25,6 +25,7 @@ import { UsageMeter, type UsageTotals } from '../telemetry/usage_meter.js';
 import { estimateDetailedCost } from '../config/model_pricing.js';
 import { costOfUsage, priceTableFromEnv } from '../config/pricing.js';
 import { runTraceCollector } from '../telemetry/trace_store.js';
+import { formatRunScorecardLog } from '../telemetry/scorecard.js';
 import { runLlmAgent, type AgentRunFn } from './agent_runner.js';
 import { cleanReferenceIds, resolveReferences, withReferences, type ArtifactLookup } from './artifact_references.js';
 import { mnemoryClient } from '../memory/mnemory/client.js';
@@ -664,6 +665,15 @@ export class InitiativeService {
         initiative.initiativeId,
         status ?? report?.status ?? 'unknown',
         estimateDetailedCost(usage.snapshot()),
+      );
+      const finishedTrace = runTraceCollector.getTrace(initiative.initiativeId);
+      console.log(
+        formatRunScorecardLog(finishedTrace, {
+          gatePassed: typeof gate?.passed === 'boolean' ? gate.passed : undefined,
+          archetype: plan?.archetype ?? 'unknown',
+          attempts: typeof gate?.iterationCount === 'number' ? gate.iterationCount : undefined,
+          durationMs: Date.now() - startedAt,
+        })
       );
     } catch {
       // Best-effort

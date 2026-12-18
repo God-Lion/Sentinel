@@ -22,31 +22,48 @@ const RUN_BACKLOG_REGEX =
   /^(?:please\s+)?(?:execute|run|start|launch|kick\s*off|process|work\s+on)\s+(?:(?:what(?:'s|\s+is)\s+in|everything\s+in|all\s+in|the\s+item\s+in|the\s+task\s+in|the\s+top|the\s+first|the\s+next|top|first|next)?\s*(?:the\s+)?backlog(?:\s+(?:item|task|items|tasks))?)\W*$/i;
 
 const AUTO_PICK_REGEX =
-  /^(?:please\s+)?(?:auto[- ]?pick(?:\s+(?:one|a\s+task|from\s+(?:the\s+)?backlog))?|pick\s+(?:the\s+)?(?:best|top|highest[- ](?:impact|priority)|next)\s+(?:one|task|item|proposal|ideation(?:\s+proposal)?|backlog\s+(?:item|task))(?:\s+(?:and\s+(?:run|execute|start|launch|work\s+on|keep\s+working(?:\s+autonomously)?|do\s+it|move\s+it\s+to\s+to-?do).*)?)?|pick\s+one\s+and\s+(?:run|execute|start|launch|keep\s+working).*|keep\s+working\s+autonomously(?:\s+on\s+(?:the\s+)?(?:best|next)\s+(?:one|task|proposal))?)\W*$/i;
+  /^(?:please\s+)?(?:auto[- ]?pick(?:\s+(?:one|a\s+task|from\s+(?:the\s+)?backlog))?|(?:pick|start|run|execute|launch|do)\s+(?:the\s+)?(?:best|top|highest[- ](?:impact|priority)|next|first)\s+(?:one|task|item|proposal|ideation(?:\s+proposal)?|backlog\s+(?:item|task))(?:\s+(?:and\s+(?:run|execute|start|launch|work\s+on|keep\s+working(?:\s+autonomously)?|do\s+it|move\s+it\s+to\s+to-?do).*)?)?|pick\s+one\s+and\s+(?:run|execute|start|launch|keep\s+working).*|keep\s+working\s+autonomously(?:\s+on\s+(?:the\s+)?(?:best|next)\s+(?:one|task|proposal))?)\W*$/i;
 
 const PICK_FIRST_BACKLOG_REGEX = /\b(?:top|first|next)\b/i;
 
 const EXECUTE_LATEST_REGEX =
   /^(?:(?:please|ok(?:ay)?|yes|yeah|yep|go\s+ahead(?:\s+and)?|started?,?\s+i\s+mean)\s+)*(?:executed?|run|started?|launch(?:ed)?|kick\s*off)(?:\s+(?:it|that|this|the\s+task|that\s+task|the\s+last\s+task))?(?:\s+(?:now|immediately|right\s+now|please))?\W*$/i;
 
-/** Parses explicit natural-language execution commands (`execute it`, `run what's in the backlog`, `run TASK-...`, `auto-pick`). */
-export function parseExecutionRequest(text: string): ExecutionRequest | undefined {
+const AFFIRMATIVE_DO_IT_REGEX =
+  /^(?:(?:yes|yeah|yep|sure|ok(?:ay)?|alright|please)[,.\s]+)*(?:do\s+it|go\s+ahead(?:\s+and\s+do\s+it)?|proceed)(?:\s+(?:now|please))?\W*$/i;
+
+const ASSISTANT_EXECUTION_HINT_REGEX = /\b(?:TASK-[A-Z0-9]{3,}|auto[- ]?pick|run\s+TASK-[A-Z0-9]{3,})\b/i;
+
+export interface ParseExecutionContext {
+  hasRecentTask?: boolean;
+  lastAssistant?: string;
+}
+
+/** Parses explicit natural-language execution commands (`execute it`, `run what's in the backlog`, `run TASK-...`, `auto-pick`, contextual `do it`). */
+export function parseExecutionRequest(text: string, ctx?: ParseExecutionContext): ExecutionRequest | undefined {
   const trimmed = (text || '').trim();
   if (!trimmed || trimmed.startsWith('/')) return undefined;
 
   const idMatch = RUN_TASK_ID_REGEX.exec(trimmed);
   if (idMatch) return { kind: 'run_task', taskId: idMatch[1].toUpperCase() };
 
-  if (AUTO_PICK_REGEX.test(trimmed)) {
-    return { kind: 'auto_pick' };
-  }
-
   if (RUN_BACKLOG_REGEX.test(trimmed)) {
     return { kind: 'run_backlog', pickFirst: PICK_FIRST_BACKLOG_REGEX.test(trimmed) };
   }
 
+  if (AUTO_PICK_REGEX.test(trimmed)) {
+    return { kind: 'auto_pick' };
+  }
+
   if (EXECUTE_LATEST_REGEX.test(trimmed)) {
     return { kind: 'execute_latest' };
+  }
+
+  if (AFFIRMATIVE_DO_IT_REGEX.test(trimmed)) {
+    const hasHint = Boolean(ctx?.hasRecentTask || (ctx?.lastAssistant && ASSISTANT_EXECUTION_HINT_REGEX.test(ctx.lastAssistant)));
+    if (hasHint) {
+      return { kind: 'execute_latest' };
+    }
   }
 
   return undefined;
@@ -170,6 +187,7 @@ export interface ExecuteRequestOptions {
   threadKey: string;
   reply: (text: string, markdown?: string) => Promise<void>;
   now?: number;
+  lastAssistant?: string;
 }
 
 /**
@@ -243,12 +261,17 @@ export async function handleExecutionRequest(options: ExecuteRequestOptions): Pr
     return { launched: false };
   }
 
-  // execute_latest: check thread's most recently created/reused task first
+  // execute_latest: check thread's most recently created/reused task first, then prior assistant TASK-... recommendation
   const recent = getRecentThreadTask(threadKey, options.now);
-  if (recent) {
+  const assistantMentionedId = !recent && options.lastAssistant
+    ? /\b(TASK-[A-Z0-9]{3,})\b/.exec(options.lastAssistant)?.[1]?.toUpperCase()
+    : undefined;
+  const candidateTaskId = recent?.taskId ?? assistantMentionedId;
+  if (candidateTaskId) {
     try {
-      const task = board.get(recent.taskId);
+      const task = board.get(candidateTaskId);
       if (CLAIMABLE_STATUSES.has(task.status)) {
+        rememberThreadTask(threadKey, task.id, task.title, options.now);
         const res = tryLaunchTask(board, task);
         await reply(res.text, res.ok ? res.markdown : undefined);
         return res.ok ? { launched: true, taskId: task.id, initiativeId: res.initiativeId } : { launched: false, taskId: task.id };

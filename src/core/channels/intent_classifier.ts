@@ -297,14 +297,15 @@ export class LocalSlmClassifier implements IntentClassifier {
   private async classifyWithSecondary(input: string, signal?: AbortSignal): Promise<IntentClassification | undefined> {
     const secModel = process.env.SECONDARY_SLM_MODEL || SECONDARY_SLM_MODEL;
     if (!secModel || /^(off|false|0|none)$/i.test(secModel) || signal?.aborted || !this.secondaryHealthy()) return undefined;
-    const admission = await getSlmScheduler().acquire('secondary', 'decision', { queue: true, maxWaitMs: Math.min(this.timeoutMs, 5000), ...(signal && { signal }) });
+    const secBudgetMs = Math.min(this.timeoutMs, 8000);
+    const admission = await getSlmScheduler().acquire('secondary', 'decision', { queue: true, maxWaitMs: secBudgetMs, ...(signal && { signal }) });
     if (!admission.ok) {
       this.noteSecondaryFailure();
       return undefined;
     }
     const { lease } = admission;
     const secBase = (process.env.SECONDARY_SLM_BASE_URL || SECONDARY_SLM_BASE_URL).replace(/\/+$/, '');
-    const timeoutSignal = AbortSignal.timeout(Math.min(this.timeoutMs, 5000));
+    const timeoutSignal = AbortSignal.timeout(secBudgetMs);
     const secSignal = signal
       ? AbortSignal.any([signal, lease.signal, timeoutSignal])
       : AbortSignal.any([lease.signal, timeoutSignal]);
@@ -419,7 +420,7 @@ export class LocalSlmClassifier implements IntentClassifier {
     const voicePrefersSecondary = Boolean(voice && !voiceUsesPrimary());
     const secondaryPreferredForClassify = classifyPrefersSecondary() && this.secondaryHealthy();
     const resting = this.primaryResting();
-    const noPrimaryFallback = voicePrefersSecondary || resting;
+    const noPrimaryFallback = voicePrefersSecondary || Boolean(voice && secondaryPreferredForClassify) || resting;
     const secondaryFirst = voicePrefersSecondary || secondaryPreferredForClassify || resting;
     // A slot on the main model if one is free for a decision (background work is cut off for it). If an agent's turn holds it, the
     // small model classifies: a person's message must not wait out a pipeline turn. The old "a run is going" flag no longer decides

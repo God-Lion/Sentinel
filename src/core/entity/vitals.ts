@@ -46,7 +46,15 @@ export function computeNeuralCoherence(): NeuralCoherence {
       let gatePassedCount = 0;
       let failureCount = 0;
 
-      for (const run of runs) {
+      const evaluatedRuns = runs.filter(
+        (r) =>
+          r.status !== 'BLOCKED_BY_ENVIRONMENT' &&
+          r.status !== 'NEEDS_HUMAN_ELEVATION' &&
+          r.status !== 'blocked_by_env' &&
+          r.status !== 'needs_human_elevation'
+      );
+
+      for (const run of evaluatedRuns) {
         if (run.gatePassed !== undefined) {
           gateEvaluatedCount++;
           if (run.gatePassed) gatePassedCount++;
@@ -59,18 +67,18 @@ export function computeNeuralCoherence(): NeuralCoherence {
       // Pass rate computation
       if (gateEvaluatedCount > 0) {
         passRate = Math.round((gatePassedCount / gateEvaluatedCount) * 100);
-      } else {
+      } else if (evaluatedRuns.length > 0) {
         // Fallback to task status success rate
-        const successful = runs.filter((r) => r.status === 'EXECUTED_SUCCESSFULLY' || r.status === 'completed').length;
-        passRate = Math.round((successful / runs.length) * 100);
+        const successful = evaluatedRuns.filter((r) => r.status === 'EXECUTED_SUCCESSFULLY' || r.status === 'completed').length;
+        passRate = Math.round((successful / evaluatedRuns.length) * 100);
       }
 
       // Zero-Trust Risk Index: combination of recent failures, unhandled errors, and gate rejections
-      const failureRatio = failureCount / runs.length;
+      const failureRatio = evaluatedRuns.length > 0 ? failureCount / evaluatedRuns.length : 0;
       zeroTrustRisk = Math.min(100, Math.round(failureRatio * 80 + (lessonsCount > 10 ? 15 : lessonsCount)));
 
       // Consecutive failures from most recent backward
-      for (const run of runs) {
+      for (const run of evaluatedRuns) {
         if (run.status === 'FAILED_EXECUTION' || run.status === 'failed') {
           unresolvedTraumas++;
         } else {

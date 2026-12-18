@@ -200,6 +200,8 @@ export class RunTraceCollector {
 
     if (event.type === 'tool') {
       const parentAgent = [...trace.spans].reverse().find((s) => s.kind === 'agent' && s.name === event.agent && s.status === 'running');
+      const rawArgs = (event as { args?: unknown }).args;
+      const argsHash = rawArgs !== undefined ? JSON.stringify(rawArgs).slice(0, 160) : undefined;
       trace.spans.push({
         spanId: hex(8),
         parentSpanId: parentAgent?.spanId ?? rootId,
@@ -207,7 +209,7 @@ export class RunTraceCollector {
         kind: 'tool',
         startMs: now,
         status: 'running',
-        attributes: { agent: event.agent, tool: event.tool },
+        attributes: { agent: event.agent, tool: event.tool, ...(argsHash ? { argsHash } : {}) },
       });
       return;
     }

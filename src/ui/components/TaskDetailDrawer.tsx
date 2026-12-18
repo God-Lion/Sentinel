@@ -39,6 +39,7 @@ const STATUS_LABEL: Record<TaskStatus, { label: string; color: 'default' | 'prim
   running: { label: 'In progress', color: 'primary' },
   awaiting_approval: { label: 'Needs your approval', color: 'warning' },
   blocked_by_env: { label: 'Blocked (Env)', color: 'warning' },
+  needs_human_elevation: { label: 'Needs Elevation', color: 'warning' },
   done: { label: 'Done', color: 'success' },
   failed: { label: 'Failed / rejected', color: 'error' },
   archived: { label: 'Archived', color: 'default' },
