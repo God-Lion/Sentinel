@@ -5,6 +5,7 @@ import { getEntity } from '../entity/index.js';
 import { getBoardService } from '../board/service.js';
 import { checkSlmHealth } from './slm_dispatcher.js';
 import { formatTaskList } from './task_list.js';
+import { runGraphifyRefresh } from './graphify_action.js';
 
 function formatStatusVitals(): string {
   const vitals = getEntity().getVitals();
@@ -62,6 +63,7 @@ export async function handleSlashCommand(command: string, args: Record<string, u
         '• `/help` — Prints registered commands (/help, /status, /slm, /task, /clear)',
         '• `/status` — Returns current server vitals, active run IDs, and Autopilot state',
         '• `/slm` — Queries SLM Dispatcher health (Primary: LM Studio, Secondary: Ollama)',
+        '• `/graphify` — Extracts/refreshes the workspace code graph (`graphify-out/graph.json`)',
         '• `/task [title]` — Explicit manual trigger to create a task, `/task create` to transform chat, or `/task` to list active tasks',
         '• `/clear` — Clear current conversation context',
         '• `/run <id>` — Launch a board task or schedule',
@@ -79,6 +81,11 @@ export async function handleSlashCommand(command: string, args: Record<string, u
 
     case 'slm': {
       return await checkSlmHealth();
+    }
+
+    case 'graphify': {
+      const res = await runGraphifyRefresh();
+      return res.markdown;
     }
 
     case 'task':

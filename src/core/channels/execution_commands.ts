@@ -8,12 +8,14 @@
  */
 import type { BoardService } from '../board/service.js';
 import type { BoardTask } from '../board/types.js';
+import { runGraphifyRefresh } from './graphify_action.js';
 
 export type ExecutionRequest =
   | { kind: 'run_task'; taskId: string }
   | { kind: 'run_backlog'; pickFirst: boolean }
   | { kind: 'auto_pick' }
-  | { kind: 'execute_latest' };
+  | { kind: 'execute_latest' }
+  | { kind: 'run_graphify' };
 
 const RUN_TASK_ID_REGEX =
   /^(?:please\s+)?(?:execute|run|start|launch|kick\s*off)\s+(?:task\s+)?(TASK-[A-Z0-9]{3,})\b/i;
@@ -32,6 +34,9 @@ const EXECUTE_LATEST_REGEX =
 const AFFIRMATIVE_DO_IT_REGEX =
   /^(?:(?:yes|yeah|yep|sure|ok(?:ay)?|alright|please)[,.\s]+)*(?:do\s+it|go\s+ahead(?:\s+and\s+do\s+it)?|proceed)(?:\s+(?:now|please))?\W*$/i;
 
+const RUN_GRAPHIFY_REGEX =
+  /^(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:run|refresh|rebuild|build|update|extract|generate)\s+(?:the\s+)?(?:graphify(?:\s+(?:code\s+)?graph)?|code\s+graph)(?:\s+(?:on\s+(?:yourself|this\s+(?:repo|codebase|workspace)|the\s+(?:repo|codebase|workspace))|now|please))*\W*$/i;
+
 const ASSISTANT_EXECUTION_HINT_REGEX = /\b(?:TASK-[A-Z0-9]{3,}|auto[- ]?pick|run\s+TASK-[A-Z0-9]{3,})\b/i;
 
 export interface ParseExecutionContext {
@@ -46,6 +51,10 @@ export function parseExecutionRequest(text: string, ctx?: ParseExecutionContext)
 
   const idMatch = RUN_TASK_ID_REGEX.exec(trimmed);
   if (idMatch) return { kind: 'run_task', taskId: idMatch[1].toUpperCase() };
+
+  if (RUN_GRAPHIFY_REGEX.test(trimmed)) {
+    return { kind: 'run_graphify' };
+  }
 
   if (RUN_BACKLOG_REGEX.test(trimmed)) {
     return { kind: 'run_backlog', pickFirst: PICK_FIRST_BACKLOG_REGEX.test(trimmed) };
@@ -196,6 +205,11 @@ export interface ExecuteRequestOptions {
  */
 export async function handleExecutionRequest(options: ExecuteRequestOptions): Promise<{ launched: boolean; taskId?: string; initiativeId?: string }> {
   const { req, board, threadKey, reply } = options;
+  if (req.kind === 'run_graphify') {
+    const res = await runGraphifyRefresh();
+    await reply(res.text, res.markdown);
+    return { launched: res.ok };
+  }
   if (!board) {
     await reply('The task board is not enabled on this server, so there is nothing to execute.');
     return { launched: false };

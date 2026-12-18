@@ -138,4 +138,11 @@ describe('Smart Execution, Backlog Runner & Task Deduplication', () => {
 
     await gateway.stop();
   });
+
+  it('parses natural-language graphify refresh commands directly into run_graphify', () => {
+    expect(parseExecutionRequest('run graphify on yourself')).toEqual({ kind: 'run_graphify' });
+    expect(parseExecutionRequest('Please refresh the code graph')).toEqual({ kind: 'run_graphify' });
+    expect(parseExecutionRequest('build graphify now')).toEqual({ kind: 'run_graphify' });
+    expect(parseExecutionRequest('what is graphify?')).toBeUndefined();
+  });
 });
