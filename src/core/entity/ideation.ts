@@ -9,6 +9,10 @@
  * for a person to place, so no agent writes code on the entity's own initiative.
  */
 
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { evaluatePath } from '../runtime/change_policy.js';
+
 const ON = /^(1|true|on|yes)$/i;
 
 export interface IdeationSettings {
@@ -51,5 +55,93 @@ export function ideationBacklogCard(summary: string, at: Date): { title: string;
     title: `Ideation proposals ${at.toISOString().slice(0, 16).replace('T', ' ')}`,
     description: `Proposed by the entity's read-only ideation. Nothing here has been started: place the proposals you want, and delete the rest.\n\n${summary.trim()}`,
     status: 'backlog',
+  };
+}
+
+export interface AutomationProposalEvidence {
+  lessonIds: string[];
+  taskIds: string[];
+  files: string[];
+}
+
+export interface AutomationProposal {
+  title: string;
+  trigger: string;
+  automation: string;
+  acceptanceCheck: string;
+  evidence: AutomationProposalEvidence;
+}
+
+export interface ValidateProposalOptions {
+  /** When set, every cited file must exist under this root and must not be denied by change policy. */
+  workspaceRoot?: string;
+  allowedLessonIds?: ReadonlySet<string>;
+  allowedTaskIds?: ReadonlySet<string>;
+}
+
+const cleanText = (v: unknown, max: number): string => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+const cleanList = (v: unknown, maxItems: number, maxLen: number): string[] =>
+  Array.isArray(v) ? [...new Set(v.map((item) => cleanText(item, maxLen)).filter(Boolean))].slice(0, maxItems) : [];
+
+/**
+ * Validates an automation proposal against the strict contract:
+ * - requires title, trigger, automation, acceptanceCheck
+ * - requires non-empty evidence (at least one verified lessonId or taskId)
+ * - drops proposals that cite missing workspace files or policy-denied paths
+ */
+export function validateAutomationProposal(
+  raw: Record<string, unknown> | undefined,
+  options: ValidateProposalOptions = {},
+): AutomationProposal | undefined {
+  if (!raw || raw.skip === true) return undefined;
+  const title = cleanText(raw.title, 100);
+  const trigger = cleanText(raw.trigger, 240);
+  const automation = cleanText(raw.automation, 400);
+  const acceptanceCheck = cleanText(raw.acceptanceCheck, 240);
+  if (!title || !trigger || !automation || !acceptanceCheck) return undefined;
+
+  const ev = (raw.evidence && typeof raw.evidence === 'object' ? raw.evidence : {}) as Record<string, unknown>;
+  let lessonIds = cleanList(ev.lessonIds, 10, 40);
+  let taskIds = cleanList(ev.taskIds, 10, 40);
+  const files = cleanList(ev.files, 10, 200);
+
+  if (options.allowedLessonIds) lessonIds = lessonIds.filter((id) => options.allowedLessonIds!.has(id));
+  if (options.allowedTaskIds) taskIds = taskIds.filter((id) => options.allowedTaskIds!.has(id));
+  if (lessonIds.length === 0 && taskIds.length === 0) return undefined;
+
+  for (const file of files) {
+    if (evaluatePath(file).decision === 'DENY') return undefined;
+    if (options.workspaceRoot && !existsSync(resolve(options.workspaceRoot, file))) return undefined;
+  }
+
+  return { title, trigger, automation, acceptanceCheck, evidence: { lessonIds, taskIds, files } };
+}
+
+/** Formats a validated friction-driven automation proposal into a strictly read-only Backlog card. */
+export function frictionBacklogCard(
+  proposal: AutomationProposal,
+  fingerprint: string,
+): { title: string; description: string; status: 'backlog' } {
+  const evidenceLines = [
+    proposal.evidence.lessonIds.length ? `- Lessons: ${proposal.evidence.lessonIds.join(', ')}` : '',
+    proposal.evidence.taskIds.length ? `- Tasks: ${proposal.evidence.taskIds.join(', ')}` : '',
+    proposal.evidence.files.length ? `- Files: ${proposal.evidence.files.join(', ')}` : '',
+  ].filter(Boolean);
+
+  return {
+    title: proposal.title,
+    status: 'backlog',
+    description: [
+      'Proposed from recurring operational friction (read-only synthesis; nothing has been started).',
+      '',
+      `**Trigger:** ${proposal.trigger}`,
+      `**Automation:** ${proposal.automation}`,
+      `**Acceptance Check:** ${proposal.acceptanceCheck}`,
+      '',
+      '**Evidence:**',
+      ...evidenceLines,
+      '',
+      `<!-- friction:${fingerprint} -->`,
+    ].join('\n'),
   };
 }

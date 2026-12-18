@@ -75,6 +75,8 @@ import { IdleWorkController, idleWorkSettings } from '../runtime/idle_work.js';
 import { shouldDeferBackgroundWork } from '../models/vram_policy.js';
 import { createFailurePostmortemJobs, localModelCall } from '../runtime/idle_jobs.js';
 import { createBoardGroomingJob } from '../runtime/idle_board.js';
+import { createFrictionSynthesisJob } from '../runtime/idle_friction.js';
+import { WORKSPACE_PATH } from '../config/env_defaults.js';
 import { createAstRefreshJob, createLessonSynthesisJob, createMemoryCompactionJob, createModelWarmupJob } from '../runtime/idle_dream.js';
 import { idleStoreFromEnv } from '../runtime/idle_store.js';
 import { getImprovementStore } from '../improvement/store.js';
@@ -480,8 +482,26 @@ export function createServer(target: InitiativeService | HostedApps | AppDirecto
     idleWork.register(createAstRefreshJob({ runs: () => getImprovementStore().recentRunsAll(100), store: idleStore }));
     idleWork.register(createModelWarmupJob());
     idleWork.register(createMemoryCompactionJob({ memory: mnemoryClient }));
-    // Briefs for the ideas waiting in the backlog; without a server-side board there is nothing to groom
-    if (board) idleWork.register(createBoardGroomingJob({ backlog: () => board.tasksWithStatus('backlog'), architect, store: idleStore }));
+    // Briefs and evidence-backed friction proposals for the backlog; strictly read-only, never auto-executed
+    if (board) {
+      idleWork.register(createBoardGroomingJob({ backlog: () => board.tasksWithStatus('backlog'), architect, store: idleStore }));
+      idleWork.register(
+        createFrictionSynthesisJob({
+          lessons: () => getLessonStore(),
+          tasks: () => board.snapshot().tasks,
+          createBacklogTask: (card) =>
+            board.create(directory.defaultName(), {
+              ...card,
+              origin: 'agent',
+              requestedBy: 'idle-friction',
+              status: 'backlog',
+            }),
+          architect,
+          store: idleStore,
+          workspaceRoot: WORKSPACE_PATH,
+        })
+      );
+    }
   }
   if (channelsGateway) {
     channelsGateway.attachServices({

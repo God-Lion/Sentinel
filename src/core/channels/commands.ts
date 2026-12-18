@@ -6,6 +6,43 @@ import { getBoardService } from '../board/service.js';
 import { checkSlmHealth } from './slm_dispatcher.js';
 import { formatTaskList } from './task_list.js';
 
+function formatStatusVitals(): string {
+  const vitals = getEntity().getVitals();
+  const energyDesc = vitals.metabolism.frontierEnabled
+    ? `${vitals.metabolism.energyPercent}% ($${vitals.metabolism.spentTodayUsd} / $${vitals.metabolism.dailyBudgetUsd})`
+    : 'Unmetered (Local SLMs Active — Frontier Disabled)';
+
+  const board = getBoardService();
+  const runningTasks = board?.snapshot().tasks.filter((t) => t.status === 'running') ?? [];
+  const isRoutineFocus = Boolean(vitals.currentFocus?.taskId?.startsWith('routine-'));
+  const liveFocus =
+    runningTasks.length > 0
+      ? { taskId: runningTasks[0].id, title: runningTasks[0].title }
+      : !board || isRoutineFocus
+        ? vitals.currentFocus
+        : undefined;
+
+  const focusDesc = liveFocus ? `"${liveFocus.title}" (${liveFocus.taskId})` : 'Idle / Vigilant';
+  const activeRunIds = runningTasks.length > 0 ? runningTasks.map((t) => t.id).join(', ') : (liveFocus?.taskId ?? 'None');
+  const stateReason =
+    runningTasks.length === 0 && !liveFocus && /^Executing active task\b/i.test(vitals.stateReason)
+      ? 'Idle / Vigilant — no active runs'
+      : vitals.stateReason;
+
+  const settings = typeof board?.settings === 'function' ? board.settings() : undefined;
+  const autopilotDesc = settings?.autopilotEnabled === false ? 'Standby / Paused' : 'Active';
+
+  return [
+    '📊 *System Vitals & Pipeline Status*',
+    '',
+    `• *Consciousness State*: ${vitals.state} (${stateReason})`,
+    `• *Frontier Energy*: ${energyDesc}`,
+    `• *Current Focus*: ${focusDesc}`,
+    `• *Active Run IDs*: ${activeRunIds}`,
+    `• *Autopilot State*: ${autopilotDesc}`,
+  ].join('\n');
+}
+
 export async function handleSlashCommand(command: string, args: Record<string, unknown> = {}): Promise<string> {
   const cmd = command.toLowerCase().replace(/^\//, '');
   switch (cmd) {
@@ -28,53 +65,8 @@ export async function handleSlashCommand(command: string, args: Record<string, u
       ].join('\n');
     }
 
-    case 'status': {
-      const entity = getEntity();
-      const vitals = entity.getVitals();
-      const frontierActive = vitals.metabolism.frontierEnabled;
-      const energyDesc = frontierActive
-        ? `${vitals.metabolism.energyPercent}% ($${vitals.metabolism.spentTodayUsd} / $${vitals.metabolism.dailyBudgetUsd})`
-        : 'Unmetered (Local SLMs Active — Frontier Disabled)';
-
-      const board = getBoardService();
-      const snapshot = board?.snapshot();
-      const runningTasks = snapshot?.tasks.filter((t) => t.status === 'running') ?? [];
-      const isRoutineFocus = Boolean(vitals.currentFocus?.taskId?.startsWith('routine-'));
-      // Never show a stale board-task focus when the live board reports 0 running tasks
-      const liveFocus =
-        runningTasks.length > 0
-          ? { taskId: runningTasks[0].id, title: runningTasks[0].title }
-          : !board || isRoutineFocus
-            ? vitals.currentFocus
-            : undefined;
-
-      const focusDesc = liveFocus ? `"${liveFocus.title}" (${liveFocus.taskId})` : 'Idle / Vigilant';
-      const activeRunIds =
-        runningTasks.length > 0
-          ? runningTasks.map((t) => t.id).join(', ')
-          : liveFocus?.taskId
-            ? liveFocus.taskId
-            : 'None';
-
-      const stateReason =
-        runningTasks.length === 0 && !liveFocus && /^Executing active task\b/i.test(vitals.stateReason)
-          ? 'Idle / Vigilant — no active runs'
-          : vitals.stateReason;
-
-      const settings = typeof board?.settings === 'function' ? board.settings() : undefined;
-      const autopilotActive = settings ? settings.autopilotEnabled !== false : true;
-      const autopilotDesc = autopilotActive ? 'Active' : 'Standby / Paused';
-
-      return [
-        '📊 *System Vitals & Pipeline Status*',
-        '',
-        `• *Consciousness State*: ${vitals.state} (${stateReason})`,
-        `• *Frontier Energy*: ${energyDesc}`,
-        `• *Current Focus*: ${focusDesc}`,
-        `• *Active Run IDs*: ${activeRunIds}`,
-        `• *Autopilot State*: ${autopilotDesc}`,
-      ].join('\n');
-    }
+    case 'status':
+      return formatStatusVitals();
 
     case 'slm': {
       return await checkSlmHealth();
