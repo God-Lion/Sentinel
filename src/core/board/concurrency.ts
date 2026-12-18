@@ -7,6 +7,24 @@ import type { TaskRecord } from './store_types.js';
 
 export const MAX_CONCURRENT_TASKS_LIMIT = 8;
 
+/** Normalizes a task's target directory to a clean POSIX relative scope path; `.` acts as a full-repo barrier. */
+export function normalizeScopePath(raw: string | undefined | null): string {
+  if (!raw) return '.';
+  const cleaned = raw.trim().replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!cleaned) return '.';
+  const posix = path.posix.normalize(cleaned).replace(/^\.\//, '').replace(/\/+$/, '');
+  if (!posix || posix === '.' || posix === '..' || posix.startsWith('../')) return '.';
+  return posix;
+}
+
+/** True when two POSIX scope paths are equal, ancestor/descendant of each other, or either is the full-repo barrier `.`. */
+export function pathsOverlap(a: string | undefined | null, b: string | undefined | null): boolean {
+  const na = normalizeScopePath(a);
+  const nb = normalizeScopePath(b);
+  if (na === '.' || nb === '.') return true;
+  return na === nb || na.startsWith(`${nb}/`) || nb.startsWith(`${na}/`);
+}
+
 /** Synchronous check for whether a directory is backed by a git repository (and therefore gets isolated per-run worktrees). */
 export function isGitRepoDir(dir: string): boolean {
   try {
@@ -41,13 +59,22 @@ export function canRunConcurrently(
     };
   }
   const candidateRoot = path.resolve(candidate.workspaceRoot ?? fallbackRoot);
+  const candidateScope = normalizeScopePath(candidate.targetDirectory);
   for (const active of running) {
     if (active.id === candidate.id) continue;
     const activeRoot = path.resolve(active.workspaceRoot ?? fallbackRoot);
-    if (activeRoot === candidateRoot && !isGit(candidateRoot)) {
+    if (activeRoot !== candidateRoot) continue;
+    if (!isGit(candidateRoot)) {
       return {
         ok: false,
         reason: `Workspace '${candidateRoot}' is not a git repo, so two tasks cannot run in it at the same time`,
+      };
+    }
+    const activeScope = normalizeScopePath(active.targetDirectory);
+    if (pathsOverlap(activeScope, candidateScope)) {
+      return {
+        ok: false,
+        reason: `Scope '${candidateScope}' overlaps active task '${active.id}' ('${activeScope}')`,
       };
     }
   }

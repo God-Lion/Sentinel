@@ -22,7 +22,7 @@ import {
 } from '../config/env_defaults.js';
 import { assertWritable, withProtectedTrees } from './protected_paths.js';
 import { assertNotDenied } from './change_policy.js';
-import { checkConfigRewrite, gateVerification, type VerificationGate } from './run_guards.js';
+import { checkConfigRewrite, gateVerification, validateConfigWrite, type VerificationGate } from './run_guards.js';
 import { assertNoSymlinkEscape, resolveWorkspacePath } from '../tools/pathSecurity.js';
 
 const execFileAsync = promisify(execFile);
@@ -387,6 +387,10 @@ export const writeWorkspaceFileTool = makeCallableTool(
       if (!targetPath) {
         throw new Error('Missing path parameter');
       }
+
+      // Catch malformed JSON or TS5090 non-relative `paths` before touching tsconfig.json
+      const configError = validateConfigWrite(targetPath, params.content);
+      if (configError) return { status: 'BLOCKED', filePath: targetPath, error: configError };
 
       // A build/config file rewritten again and again is a loop, not progress
       const refusal = checkConfigRewrite(targetPath);

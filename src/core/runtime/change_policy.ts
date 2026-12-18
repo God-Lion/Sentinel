@@ -81,7 +81,7 @@ const DENY_PATHS: Array<{ test: RegExp; reason: string }> = [
   { test: /(^|\/)\.ssh(\/|$)/, reason: 'SSH configuration and keys are never changed by an agent' },
   { test: /(^|\/)(id_rsa|id_dsa|id_ecdsa|id_ed25519)$|\.(pem|key|p12|pfx|jks|keystore)$/, reason: 'private keys and certificates are never written by an agent' },
   { test: /(^|\/)node_modules(\/|$)/, reason: 'installed dependencies are not edited by hand' },
-  { test: /(^|\/)src\/core\/models\/(types|index)\.ts$/, reason: 'core model type and barrel definitions are protected from agent shadowing' },
+  { test: /(^|\/)src\/core\/models\/(types|index)\.ts$/, reason: 'core model type and barrel definitions are protected from agent shadowing — place new feature types in a feature-scoped file (e.g. src/core/<feature>/types.ts) instead and do not retry via bash or run_claude_code' },
   { test: /(^|\/)src\/core\/config\/env\.ts$/, reason: 'core environment exports are protected from agent modification' },
   { test: /(^|\/)src\/core\/server\/index\.ts$/, reason: 'the core API server entrypoint is protected from agent modification' },
 ];

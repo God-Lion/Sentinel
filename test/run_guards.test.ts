@@ -7,6 +7,7 @@ import {
   isFullSuiteCommand,
   isTypecheckOrBuild,
   resetRunGuards,
+  validateConfigWrite,
 } from '../src/core/runtime/run_guards.js';
 import { resolveAllowedRoots } from '../src/core/server/allowed_roots.js';
 import { runInScope } from '../src/core/runtime/run_scope.js';
@@ -38,6 +39,29 @@ describe('config rewrite breaker', () => {
       expect(checkConfigRewrite('tsconfig.json')).not.toBeNull();
     });
     runInScope(b, () => expect(checkConfigRewrite('tsconfig.json')).toBeNull());
+  });
+
+  it('rejects malformed tsconfig.json or TS5090 non-relative paths before touching disk', () => {
+    expect(validateConfigWrite('tsconfig.json', '{ invalid json')).toMatch(/not valid JSON/);
+    expect(
+      validateConfigWrite(
+        'tsconfig.json',
+        JSON.stringify({ compilerOptions: { paths: { '@app/*': ['src/app/*'] } } })
+      )
+    ).toMatch(/TS5090/);
+    expect(
+      validateConfigWrite(
+        'tsconfig.json',
+        '{\n  // comment\n  "compilerOptions": { "paths": { "@app/*": ["./src/app/*"], }, }\n}'
+      )
+    ).toBeNull();
+    expect(
+      validateConfigWrite(
+        'tsconfig.json',
+        JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '@app/*': ['src/app/*'] } } })
+      )
+    ).toBeNull();
+    expect(validateConfigWrite('src/foo.ts', '{ not json')).toBeNull();
   });
 });
 

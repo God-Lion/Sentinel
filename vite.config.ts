@@ -35,8 +35,14 @@ function apiToken(): string | undefined {
 // system. It is the browser going away, not the API failing, so those lines are left out; a ws proxy error with any other cause still shows.
 const logger = createLogger();
 const logError = logger.error.bind(logger);
+let lastConnRefusedAt = 0;
 logger.error = (message, options) => {
   if (/ws proxy (?:socket )?error/.test(message) && /(?:ECONNRESET|ECONNABORTED|EPIPE)/.test(message)) return;
+  if (/(?:http|ws) proxy error/.test(message) && /ECONNREFUSED/.test(message)) {
+    const now = Date.now();
+    if (now - lastConnRefusedAt < 10_000) return;
+    lastConnRefusedAt = now;
+  }
   logError(message, options);
 };
 

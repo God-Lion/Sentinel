@@ -310,5 +310,20 @@ describe('lanes of a call', () => {
     expect(engineForBaseUrl('http://127.0.0.1:11434/v1', sharedOllamaEnv, 'gemma4:12b')).toBe('primary');
     expect(engineForBaseUrl('http://127.0.0.1:11434/v1', sharedOllamaEnv, 'qwen3:8b')).toBe('secondary');
     expect(engineForBaseUrl('http://127.0.0.1:11434/v1', sharedOllamaEnv)).toBe('secondary');
+    expect(slmSchedulerSettings({ ...sharedOllamaEnv, OLLAMA_NUM_PARALLEL: '2' } as NodeJS.ProcessEnv).sharedSlots).toBe(2);
+  });
+
+  it('enforces sharedSlots across primary and secondary when both share one local Ollama host', async () => {
+    const s = new SlmScheduler({ slots: { primary: 1, secondary: 2 }, sharedSlots: 2 });
+    const p1 = await lease(s, 'primary', 'agent');
+    const s1 = await lease(s, 'secondary', 'decision');
+    const blocked = await s.acquire('secondary', 'decision', { queue: true, maxWaitMs: 20 });
+    expect(blocked).toEqual({ ok: false, reason: 'timeout' });
+    const queued = s.acquire('secondary', 'decision', { queue: true, maxWaitMs: 200 });
+    p1.release();
+    const granted = await queued;
+    expect(granted.ok).toBe(true);
+    if (granted.ok) granted.lease.release();
+    s1.release();
   });
 });

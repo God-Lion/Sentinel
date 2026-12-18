@@ -4,7 +4,7 @@ import { promisify } from 'util';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
-import { commitStaged, createWorktree, hasStagedChanges, removeWorktree, stageChanges } from '../src/core/runtime/worktree.js';
+import { commitStaged, createWorktree, hasStagedChanges, reapOrphanedWorktrees, removeWorktree, stageChanges } from '../src/core/runtime/worktree.js';
 import { buildGitPushArgs, resolveGitHubToken } from '../src/core/execution/pr_lifecycle.js';
 
 const run = promisify(execFile);
@@ -165,5 +165,31 @@ describe('the ephemeral worktree', () => {
     expect(authArgs[0]).toBe('-c');
     expect(authArgs[1]).toContain('http.https://github.com/.extraheader=AUTHORIZATION: basic ');
     expect(authArgs.slice(2)).toEqual(['push', '-u', 'origin', 'agent/task-1']);
+  });
+
+  it('reaps orphaned worktrees and empty branches while preserving active tasks and branches with commits', async () => {
+    const wtOrphan = path.join(repo, '.pipeline', 'worktrees', 'run-ORPHAN-1');
+    const wtCommitted = path.join(repo, '.pipeline', 'worktrees', 'run-COMMIT-1');
+    const wtActive = path.join(repo, '.pipeline', 'worktrees', 'run-ACTIVE-1');
+
+    await createWorktree(repo, wtOrphan, 'agent/task-ORPHAN-1');
+    const committedTree = await createWorktree(repo, wtCommitted, 'agent/task-COMMIT-1');
+    await fs.writeFile(path.join(wtCommitted, 'saved.txt'), 'keep me\n');
+    await stageChanges(committedTree);
+    await commitStaged(committedTree, 'preserve committed work');
+    const activeTree = await createWorktree(repo, wtActive, 'agent/task-ACTIVE-1');
+
+    const reaped = await reapOrphanedWorktrees(repo, { activeTaskIds: new Set(['ACTIVE-1']) });
+
+    expect(reaped.removedWorktrees.sort()).toEqual(['run-COMMIT-1', 'run-ORPHAN-1']);
+    expect(reaped.removedBranches).toEqual(['agent/task-ORPHAN-1']);
+    expect(reaped.keptBranchesWithCommits).toEqual(['agent/task-COMMIT-1']);
+    expect(await exists(wtOrphan)).toBe(false);
+    expect(await exists(wtCommitted)).toBe(false);
+    expect(await exists(wtActive)).toBe(true);
+    // Main checkout node_modules must remain intact
+    expect(await exists(path.join(repo, 'node_modules', 'dep', 'index.js'))).toBe(true);
+
+    await removeWorktree(activeTree, { keepBranch: false });
   });
 });

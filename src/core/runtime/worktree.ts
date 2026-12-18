@@ -130,3 +130,83 @@ export async function removeWorktree(worktree: Worktree, options: { keepBranch: 
   }
   return problems;
 }
+
+export interface ReapWorktreesResult {
+  removedWorktrees: string[];
+  removedBranches: string[];
+  keptBranchesWithCommits: string[];
+  problems: string[];
+}
+
+/**
+ * Reaps orphaned `.pipeline/worktrees/run-*` directories and empty `agent/task-*` branches left behind by
+ * crashed or killed runs. Active tasks in `activeTaskIds` are skipped, and any branch with commits ahead of
+ * `HEAD` is preserved so unpushed work is never lost.
+ */
+export async function reapOrphanedWorktrees(
+  repoRoot: string,
+  options: { activeTaskIds?: ReadonlySet<string> } = {}
+): Promise<ReapWorktreesResult> {
+  const result: ReapWorktreesResult = {
+    removedWorktrees: [],
+    removedBranches: [],
+    keptBranchesWithCommits: [],
+    problems: [],
+  };
+  const resolvedRoot = path.resolve(repoRoot);
+  if (!(await exists(path.join(resolvedRoot, '.git')))) return result;
+
+  const active = options.activeTaskIds ?? new Set<string>();
+  await git(resolvedRoot, 'worktree', 'prune').catch(() => undefined);
+
+  const worktreesDir = path.join(resolvedRoot, '.pipeline', 'worktrees');
+  try {
+    const entries = await fs.readdir(worktreesDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !entry.name.startsWith('run-')) continue;
+      const taskId = entry.name.slice(4);
+      if (active.has(taskId)) continue;
+      const fullPath = path.join(worktreesDir, entry.name);
+      try {
+        await removeWorktreeFolder(resolvedRoot, fullPath);
+        result.removedWorktrees.push(entry.name);
+      } catch (err) {
+        result.problems.push(`worktree ${entry.name}: ${(err as Error)?.message ?? err}`);
+      }
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      result.problems.push(`scan ${worktreesDir}: ${(err as Error)?.message ?? err}`);
+    }
+  }
+
+  try {
+    const { stdout } = await git(resolvedRoot, 'branch', '--list', 'agent/task-*', '--format=%(refname:short)');
+    const branches = stdout
+      .split(/\r?\n/)
+      .map((b) => b.trim())
+      .filter(Boolean);
+    for (const branch of branches) {
+      const taskId = branch.replace(/^agent\/task-/, '');
+      if (active.has(taskId)) continue;
+      try {
+        const { stdout: countOut } = await git(resolvedRoot, 'rev-list', '--count', `HEAD..${branch}`);
+        const ahead = Number(countOut.trim()) || 0;
+        if (ahead > 0) {
+          result.keptBranchesWithCommits.push(branch);
+          continue;
+        }
+        await git(resolvedRoot, 'branch', '-D', branch);
+        result.removedBranches.push(branch);
+      } catch (err) {
+        if (!/not found/i.test(String((err as { stderr?: string })?.stderr ?? err))) {
+          result.problems.push(`branch ${branch}: ${(err as Error)?.message ?? err}`);
+        }
+      }
+    }
+  } catch (err) {
+    result.problems.push(`list branches: ${(err as Error)?.message ?? err}`);
+  }
+
+  return result;
+}

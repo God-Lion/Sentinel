@@ -258,7 +258,10 @@ export class Autopilot {
         } catch (err) {
           this.activeTasks.delete(task.id);
           if (err instanceof ServiceError && err.status === 409) {
-            this.log('info', `could not start '${task.title}' (${task.id}) yet: ${messageOf(err)}`);
+            const msg = messageOf(err);
+            this.log('info', `could not start '${task.title}' (${task.id}) yet: ${msg}`);
+            // A path-lease or scope conflict only blocks this task; another disjoint task may still fill the slot
+            if (/path lease|overlaps/i.test(msg)) continue;
             break;
           }
           const note = `Autopilot could not start it: ${messageOf(err)}`;

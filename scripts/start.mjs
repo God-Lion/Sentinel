@@ -538,9 +538,10 @@ function spawnApiServer() {
       return;
     }
 
-    // 1b. Deliberate stop via SIGTERM / SIGINT (e.g. colab:update restart): respawn cleanly without recording a crash
-    if (signal === 'SIGTERM' || signal === 'SIGINT') {
-      console.log(`\n↻ API server stopped by ${signal}. Respawning API server...`);
+    // 1b. Deliberate stop via SIGTERM / SIGINT (including POSIX 143/130 through `shell: true`, e.g. colab:update restart):
+    // respawn cleanly without recording a crash
+    if (signal === 'SIGTERM' || signal === 'SIGINT' || code === 143 || code === 130) {
+      console.log(`\n↻ API server stopped by ${signal ?? (code === 143 ? 'SIGTERM (143)' : 'SIGINT (130)')}. Respawning API server...`);
       crashCount = 0;
       setTimeout(() => {
         if (!shuttingDown) spawnApiServer();
@@ -562,7 +563,8 @@ function spawnApiServer() {
       }
     } catch { }
 
-    console.error(`\n⚠ API server crashed with exit code ${code}${signal ? ` (signal ${signal})` : ''} (crash ${crashCount}/${MAX_RAPID_CRASHES}).`);
+    const oomHint = signal === 'SIGKILL' || code === 137 ? ' [likely OOM killer or SIGKILL]' : '';
+    console.error(`\n⚠ API server crashed with exit code ${code}${signal ? ` (signal ${signal})` : ''}${oomHint} (crash ${crashCount}/${MAX_RAPID_CRASHES}).`);
 
     if (crashCount >= MAX_RAPID_CRASHES) {
       console.error(`✖ API server crashed ${crashCount} times within ${CRASH_WINDOW_MS / 1000}s. Halting automatic restart to prevent an infinite crash loop.`);

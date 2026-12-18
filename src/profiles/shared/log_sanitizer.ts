@@ -41,6 +41,11 @@ export function clearDynamicSecrets(): void {
   dynamicExactSecrets.clear();
 }
 
+/** Snapshot of currently registered dynamic secrets (used by worker-thread offload). */
+export function getDynamicSecretsSnapshot(): string[] {
+  return [...dynamicExactSecrets];
+}
+
 /**
  * Numeric usage metrics such as `tokenCount` or `estimatedTokenCost` contain the word
  * "token" but are not credentials. They are exempt from key-based redaction, but only

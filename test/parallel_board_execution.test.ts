@@ -55,8 +55,8 @@ describe('controlled parallel board execution', () => {
       },
     });
 
-    const t1 = svc.create('godlion', { title: 'One', description: 'One', status: 'todo', assignee: { kind: 'team' }, workspaceRoot: gitRepo });
-    const t2 = svc.create('godlion', { title: 'Two', description: 'Two', status: 'todo', assignee: { kind: 'team' }, workspaceRoot: gitRepo });
+    const t1 = svc.create('godlion', { title: 'One', description: 'One', status: 'todo', assignee: { kind: 'team' }, workspaceRoot: gitRepo, targetDirectory: 'src/module-a' });
+    const t2 = svc.create('godlion', { title: 'Two', description: 'Two', status: 'todo', assignee: { kind: 'team' }, workspaceRoot: gitRepo, targetDirectory: 'src/module-b' });
     const t3 = svc.create('godlion', { title: 'Three', description: 'Three', status: 'todo', assignee: { kind: 'team' }, workspaceRoot: plainDir });
     const t4 = svc.create('godlion', { title: 'Four', description: 'Four', status: 'todo', assignee: { kind: 'team' }, workspaceRoot: plainDir });
 
@@ -113,9 +113,9 @@ describe('controlled parallel board execution', () => {
     const service = new BoardService({ store, launcher });
     const autopilot = new Autopilot({ board: service, store, launcher });
 
-    const a = service.create('godlion', { title: 'Task A', description: 'A', status: 'todo', assignee: { kind: 'team' }, workspaceRoot: gitRepo, priority: 2 });
-    const b = service.create('godlion', { title: 'Task B', description: 'B', status: 'todo', assignee: { kind: 'team' }, workspaceRoot: gitRepo, priority: 2 });
-    const c = service.create('godlion', { title: 'Task C', description: 'C', status: 'todo', assignee: { kind: 'team' }, workspaceRoot: gitRepo, priority: 1 });
+    const a = service.create('godlion', { title: 'Task A', description: 'A', status: 'todo', assignee: { kind: 'team' }, workspaceRoot: gitRepo, targetDirectory: 'src/alpha', priority: 2 });
+    const b = service.create('godlion', { title: 'Task B', description: 'B', status: 'todo', assignee: { kind: 'team' }, workspaceRoot: gitRepo, targetDirectory: 'src/beta', priority: 2 });
+    const c = service.create('godlion', { title: 'Task C', description: 'C', status: 'todo', assignee: { kind: 'team' }, workspaceRoot: gitRepo, targetDirectory: 'src/gamma', priority: 1 });
 
     service.saveSettings({ autopilotEnabled: true, maxConcurrentTasks: 2 });
     await autopilot.tick();
@@ -134,5 +134,38 @@ describe('controlled parallel board execution', () => {
     expect(service.get(a.id).status).toBe('done');
     expect(service.get(b.id).status).toBe('done');
     expect(autopilot.status().activeTasks).toEqual([]);
+  });
+
+  it('enforces board_path_leases with ancestor/descendant checks, full-repo `.` barrier, expiry, and heartbeat', () => {
+    const store = open();
+    const gitRepo = mkDir(true);
+
+    // Acquire lease on src/core
+    const r1 = store.acquirePathLease('TASK-1', gitRepo, 'src\\core\\', 'srv-1', 1000, 5000);
+    expect(r1.ok).toBe(true);
+    if (r1.ok) expect(r1.lease.scopePath).toBe('src/core');
+
+    // Descendant path conflicts
+    const rDesc = store.acquirePathLease('TASK-2', gitRepo, './src/core/board', 'srv-1', 1000, 5000);
+    expect(rDesc.ok).toBe(false);
+
+    // Ancestor / full-repo barrier `.` conflicts
+    const rRoot = store.acquirePathLease('TASK-3', gitRepo, '.', 'srv-1', 1000, 5000);
+    expect(rRoot.ok).toBe(false);
+
+    // Disjoint path succeeds
+    const rDisjoint = store.acquirePathLease('TASK-4', gitRepo, 'src/ui', 'srv-1', 1000, 5000);
+    expect(rDisjoint.ok).toBe(true);
+
+    // Heartbeat extends expiry
+    expect(store.heartbeatPathLease('TASK-1', 'srv-1', 4000, 5000)).toBe(true);
+    expect(store.acquirePathLease('TASK-2', gitRepo, 'src/core/board', 'srv-1', 6500, 5000).ok).toBe(false);
+
+    // Once expired, another task can acquire the overlapping scope
+    const rAfterExpiry = store.acquirePathLease('TASK-2', gitRepo, 'src/core/board', 'srv-1', 9500, 5000);
+    expect(rAfterExpiry.ok).toBe(true);
+    store.releasePathLease('TASK-2', 'srv-1');
+    store.releasePathLease('TASK-4', 'srv-1');
+    expect(store.listPathLeases(9500)).toEqual([]);
   });
 });

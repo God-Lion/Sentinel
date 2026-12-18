@@ -22,7 +22,7 @@ import {
   SECONDARY_SLM_ALIASES,
 } from '../config/env.js';
 import { getEntity } from '../entity/index.js';
-import { currentLane, getSlmScheduler, resetSlmScheduler, type SlmLane, type SlmLease } from '../models/slm_lanes.js';
+import { currentLane, getSlmScheduler, resetSlmScheduler, sharesLocalSlmOrigin, type SlmLane, type SlmLease } from '../models/slm_lanes.js';
 
 export const DEFAULT_BUSY_TTL_MS = 20_000;
 export const MAX_IN_FLIGHT_CALL_DURATION_MS = 60_000;
@@ -625,8 +625,9 @@ export async function dispatchPrompt(prompt: Prompt, options: DispatchOptions = 
     const answer = await trySecondary(prompt, options, reason, 'Fast Secondary (Ollama) failed, falling back to Primary', stall);
     if (answer) return answer;
     // A model that never said a word was reading a long prompt, and what it had read stays in its cache: asking again costs far less than
-    // the first time, while the primary (slower on this machine) would start from nothing. So it gets one more try, with twice the patience.
-    if (isFirstWordStall(stall.value) && !options.signal?.aborted && options.firstTokenTimeoutMs) {
+    // the first time, while the primary (slower on this machine) would start from nothing. So it gets one more try, with twice the patience
+    // — unless Primary and Secondary share the same local Ollama host, where a 2x retry just keeps the shared GPU queue wedged.
+    if (isFirstWordStall(stall.value) && !options.signal?.aborted && options.firstTokenTimeoutMs && !sharesLocalSlmOrigin()) {
       const again = await trySecondary(prompt, { ...options, firstTokenTimeoutMs: options.firstTokenTimeoutMs * 2 }, reason, 'Fast Secondary (Ollama) failed twice, falling back to Primary');
       if (again) return again;
     }
@@ -646,8 +647,17 @@ export async function dispatchPrompt(prompt: Prompt, options: DispatchOptions = 
   let content: string | undefined;
   let primaryError: unknown;
   try {
-    // The lease's signal ends the call when a person needs the slot and this is background work
-    const call: DispatchOptions = { ...options, signal: options.signal ? AbortSignal.any([options.signal, lease.signal]) : lease.signal };
+    // The lease's signal ends the call when a person needs the slot and this is background work.
+    // When falling back to Primary after Secondary stalled, give Primary enough first-token headroom for prefill.
+    const primaryFirstTokenMs =
+      secondaryFailed && options.firstTokenTimeoutMs
+        ? Math.min(options.timeoutMs ?? Number(process.env.PRIMARY_SLM_TIMEOUT_MS || 35000), Math.max(options.firstTokenTimeoutMs, 15_000))
+        : options.firstTokenTimeoutMs;
+    const call: DispatchOptions = {
+      ...options,
+      ...(primaryFirstTokenMs !== undefined && { firstTokenTimeoutMs: primaryFirstTokenMs }),
+      signal: options.signal ? AbortSignal.any([options.signal, lease.signal]) : lease.signal,
+    };
     content = await withPrimarySlmBusy(() => callLmStudio(prompt, call));
   } catch (err) {
     primaryError = err;

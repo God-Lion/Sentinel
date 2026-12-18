@@ -146,10 +146,17 @@ export function pruneMessagesForContext(messages: any[], targetMaxChars: number)
   totalChars = totalMessageChars(result);
   if (totalChars <= targetMaxChars) return result;
 
-  // 2. Drop older intermediate turns (keep system at index 0 and last 2 messages)
+  // 2. Drop older intermediate turns (keep system at index 0 and last 2 messages),
+  // removing any orphaned `tool` responses whose preceding assistant `tool_calls` turn was dropped.
   while (result.length > 3 && totalChars > targetMaxChars) {
     result.splice(1, 1);
+    while (result.length > 2 && result[1]?.role === 'tool') {
+      result.splice(1, 1);
+    }
     totalChars = totalMessageChars(result);
+  }
+  while (result.length > 2 && result[1]?.role === 'tool') {
+    result.splice(1, 1);
   }
 
   // 3. Final emergency clamp on any remaining large message if still over budget
@@ -281,12 +288,32 @@ export async function* readChatStream(body: ReadableStream<Uint8Array>, now: () 
   );
 }
 
-function compactToolsForRetry(tools: any[] | undefined): any[] | undefined {
+function stripParamDescriptions(schema: any): any {
+  if (Array.isArray(schema)) return schema.map(stripParamDescriptions);
+  if (schema && typeof schema === 'object') {
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(schema)) {
+      if (k === 'description' && typeof v === 'string' && v.length > 60) {
+        out[k] = v.slice(0, 60);
+      } else {
+        out[k] = stripParamDescriptions(v);
+      }
+    }
+    return out;
+  }
+  return schema;
+}
+
+function compactToolsForRetry(tools: any[] | undefined, aggressive = false): any[] | undefined {
   if (!tools || tools.length === 0) return tools;
   return tools.map((t) => ({
     ...t,
     function: t.function
-      ? { ...t.function, description: String(t.function.description ?? '').slice(0, 120) }
+      ? {
+          ...t.function,
+          description: String(t.function.description ?? '').slice(0, aggressive ? 60 : 120),
+          ...(aggressive && t.function.parameters ? { parameters: stripParamDescriptions(t.function.parameters) } : {}),
+        }
       : t.function,
   }));
 }
@@ -298,7 +325,7 @@ async function remediateLocalContextOverflow(opts: {
   initialErrText: string;
   toolsChars: number;
   maxOutputTokens?: number;
-  makeBody: (msgs: any[], retry?: boolean) => any;
+  makeBody: (msgs: any[], retry?: boolean, aggressive?: boolean) => any;
   abortSignal?: AbortSignal;
 }): Promise<Response> {
   const candidateWindows = [12288, 8192, 4096];
@@ -308,7 +335,7 @@ async function remediateLocalContextOverflow(opts: {
   for (let attempt = 0; attempt < 3; attempt++) {
     const prevChars = totalMessageChars(currentMessages);
     const ctxMatch = /"n_ctx":\s*(\d+)/.exec(errText) || /available context size \((\d+) tokens\)/.exec(errText);
-    const effectiveToolsChars = opts.toolsChars > 4000 ? Math.floor(opts.toolsChars * 0.5) : opts.toolsChars;
+    const effectiveToolsChars = opts.toolsChars > 4000 ? Math.floor(opts.toolsChars * (attempt >= 1 ? 0.35 : 0.5)) : opts.toolsChars;
     let retryCharBudget: number;
     let labelTokens: number;
 
@@ -334,7 +361,7 @@ async function remediateLocalContextOverflow(opts: {
     const retryRes = await fetch(`${opts.baseUrl}/chat/completions`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${opts.key}` },
-      body: JSON.stringify(opts.makeBody(currentMessages, true)),
+      body: JSON.stringify(opts.makeBody(currentMessages, true, attempt >= 1)),
       signal: opts.abortSignal,
     });
 
@@ -404,8 +431,13 @@ export class DeepSeekLlm extends BaseLlm {
     if (!key) throw new Error(`${label} API key is not set`);
     const cfg: any = req.config ?? {};
 
-    // Context budgeting for local models
-    const envCtx = Number(process.env.LOCAL_LLM_MAX_CONTEXT_TOKENS || process.env.LOCAL_LLM_CONTEXT_LENGTH || 32768);
+    // Context budgeting for local models (respects OLLAMA_CONTEXT_LENGTH when LOCAL_LLM_* is unset)
+    const envCtx = Number(
+      process.env.LOCAL_LLM_MAX_CONTEXT_TOKENS ||
+        process.env.LOCAL_LLM_CONTEXT_LENGTH ||
+        process.env.OLLAMA_CONTEXT_LENGTH ||
+        32768
+    );
     const maxOutputTokens = cfg.maxOutputTokens ?? 2048;
     const promptTokenBudget = Math.max(2048, envCtx - maxOutputTokens - 512);
     const tools = toOpenAiTools(req);
@@ -418,11 +450,11 @@ export class DeepSeekLlm extends BaseLlm {
       messages = pruneMessagesForContext(messages, initialCharBudget);
     }
 
-    const makeBody = (msgs: any[], retry = false) => {
+    const makeBody = (msgs: any[], retry = false, aggressive = false) => {
       const b: any = {
         model: this.model,
         messages: msgs,
-        tools: retry && toolsChars > 4000 ? compactToolsForRetry(tools) : tools,
+        tools: retry && toolsChars > 4000 ? compactToolsForRetry(tools, aggressive) : tools,
         temperature: cfg.temperature,
         max_tokens: retry && cfg.maxOutputTokens ? Math.min(cfg.maxOutputTokens, 1024) : cfg.maxOutputTokens,
       };

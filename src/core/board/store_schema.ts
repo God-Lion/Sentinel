@@ -79,6 +79,16 @@ export function createBoardSchema(conn: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS board_external_by_start ON board_external_spend (started_at);
     ${LEASE_TABLE_SQL}
+    CREATE TABLE IF NOT EXISTS board_path_leases (
+      task_id TEXT PRIMARY KEY,
+      workspace_root TEXT NOT NULL,
+      scope_path TEXT NOT NULL,
+      owner TEXT NOT NULL,
+      acquired_at INTEGER NOT NULL,
+      heartbeat_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS board_path_leases_by_root ON board_path_leases (workspace_root, expires_at);
     CREATE TABLE IF NOT EXISTS board_settings (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL

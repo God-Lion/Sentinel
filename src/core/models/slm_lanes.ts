@@ -91,6 +91,8 @@ export interface AcquireOptions {
 export interface SlmSchedulerOptions {
   enabled?: boolean;
   slots?: Partial<Record<SlmEngine, number>>;
+  /** Optional combined in-flight cap when primary and secondary share one local inference server (e.g. Ollama). */
+  sharedSlots?: number;
   /** Slots background work may never take, per engine (so a chat always finds one free). */
   reserve?: Partial<Record<SlmEngine, number>>;
   decisionWaitMs?: number;
@@ -168,6 +170,7 @@ const percentile = (values: number[], p: number): number => {
 export class SlmScheduler {
   private readonly enabled: boolean;
   private readonly slots: Record<SlmEngine, number>;
+  private readonly sharedSlots: number | undefined;
   private readonly reserve: Record<SlmEngine, number>;
   private readonly decisionWaitMs: number;
   private readonly maxQueued: Record<SlmLane, number>;
@@ -194,6 +197,7 @@ export class SlmScheduler {
     this.enabled = options.enabled ?? true;
     const slotsFor = (engine: SlmEngine) => Math.max(1, Math.floor(options.slots?.[engine] ?? (engine === 'primary' ? 1 : 2)));
     this.slots = { primary: slotsFor('primary'), secondary: slotsFor('secondary') };
+    this.sharedSlots = options.sharedSlots !== undefined && Number.isFinite(options.sharedSlots) ? Math.max(1, Math.floor(options.sharedSlots)) : undefined;
     // By default the secondary keeps one slot free of background work (when it has more than one); the primary relies on cutting work off instead
     this.reserve = {
       primary: Math.max(0, options.reserve?.primary ?? 0),
@@ -298,6 +302,7 @@ export class SlmScheduler {
 
   /** A free slot, that this lane may take, with nobody of the same or a higher priority already waiting for it. */
   private canGrant(engine: SlmEngine, lane: SlmLane): boolean {
+    if (this.sharedSlots !== undefined && this.holders.length >= this.sharedSlots) return false;
     const held = this.holdersOf(engine).length;
     if (held >= this.slots[engine]) return false;
     if (lane === 'background' && this.slots[engine] - this.reserve[engine] <= held && this.reserve[engine] > 0) return false;
@@ -429,12 +434,18 @@ export class SlmScheduler {
   private pump(engine: SlmEngine): void {
     this.reap();
     this.fill(engine);
+    if (this.sharedSlots !== undefined) {
+      for (const other of ENGINES) {
+        if (other !== engine) this.fill(other);
+      }
+    }
   }
 
   /** Hands free slots to the waiting, highest priority first and first come first served within a lane. */
   private fill(engine: SlmEngine): void {
     const waiting = this.queue.filter((w) => w.engine === engine).sort((a, b) => RANK[a.lane] - RANK[b.lane] || a.seq - b.seq);
     for (const waiter of waiting) {
+      if (this.sharedSlots !== undefined && this.holders.length >= this.sharedSlots) break;
       const held = this.holdersOf(engine).length;
       if (held >= this.slots[engine]) break;
       const blocked = waiter.lane === 'background' && this.reserve[engine] > 0 && this.slots[engine] - this.reserve[engine] <= held;
@@ -463,11 +474,37 @@ const int = (raw: string | undefined, fallback: number, min = 0): number => {
   return raw !== undefined && raw.trim() !== '' && Number.isFinite(n) && n >= min ? Math.floor(n) : fallback;
 };
 
+function normalizedOrigin(url: string | undefined): string | undefined {
+  if (!url) return undefined;
+  try {
+    const u = new URL(url);
+    const host = u.hostname === '127.0.0.1' || u.hostname === '::1' ? 'localhost' : u.hostname;
+    return `${host}:${u.port || (u.protocol === 'https:' ? '443' : '80')}`;
+  } catch {
+    return undefined;
+  }
+}
+
+/** True when Primary and Secondary SLM URLs point to the same local inference server (e.g. both on Ollama :11434). */
+export function sharesLocalSlmOrigin(env: NodeJS.ProcessEnv = process.env): boolean {
+  const primary = normalizedOrigin(env.PRIMARY_SLM_BASE_URL || env.LOCAL_LLM_BASE_URL);
+  const secondary = normalizedOrigin(env.SECONDARY_SLM_BASE_URL || 'http://localhost:11434/v1');
+  return Boolean(primary && secondary && primary === secondary);
+}
+
 /** `SLM_LANES=off` turns the scheduler into a pass-through (every request is granted at once, as before it existed). */
 export function slmSchedulerSettings(env: NodeJS.ProcessEnv = process.env): SlmSchedulerOptions {
+  const ollamaParallel = int(env.OLLAMA_NUM_PARALLEL, 2, 1);
+  const sharedSlots =
+    env.SLM_SHARED_SLOTS !== undefined
+      ? int(env.SLM_SHARED_SLOTS, ollamaParallel, 1)
+      : sharesLocalSlmOrigin(env)
+        ? ollamaParallel
+        : undefined;
   return {
     enabled: !/^(off|false|0|no)$/i.test(env.SLM_LANES ?? ''),
-    slots: { primary: int(env.SLM_PRIMARY_SLOTS, 1, 1), secondary: int(env.SLM_SECONDARY_SLOTS, int(env.OLLAMA_NUM_PARALLEL, 2, 1), 1) },
+    slots: { primary: int(env.SLM_PRIMARY_SLOTS, 1, 1), secondary: int(env.SLM_SECONDARY_SLOTS, ollamaParallel, 1) },
+    ...(sharedSlots !== undefined && { sharedSlots }),
     ...(env.SLM_SECONDARY_RESERVE !== undefined && { reserve: { secondary: int(env.SLM_SECONDARY_RESERVE, 1) } }),
     decisionWaitMs: int(env.SLM_DECISION_WAIT_MS, 1000),
     maxQueued: { agent: int(env.SLM_QUEUE_AGENT, 16, 1), background: int(env.SLM_QUEUE_BACKGROUND, 2, 1) },

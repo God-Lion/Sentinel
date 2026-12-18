@@ -101,6 +101,8 @@ import type { ScheduleStore } from '../scheduler/store.js';
 import type { ImprovementService } from '../improvement/service.js';
 import { BoardService, runCostUsd, useBoardService, type BoardLauncher, type BoardLaunchResult } from '../board/service.js';
 import type { BoardStore } from '../board/store.js';
+import { getWorkspaceRoot } from '../runtime/tools.js';
+import { reapOrphanedWorktrees } from '../runtime/worktree.js';
 import { Autopilot, type AutopilotOptions } from '../board/autopilot.js';
 import { Alerts, alertsFromEnv } from '../board/alerts.js';
 import { parseDigestTime } from '../board/digest.js';
@@ -678,7 +680,31 @@ export function createServer(target: InitiativeService | HostedApps | AppDirecto
   }
   // What the last shutdown left running, or waiting for a decision that can no longer come, is closed once the server is up. This
   // does not wait for Autopilot's lease: a lease from a process that was just killed lasts a minute, and a dead run must not show as running that long
-  if (board) server.on('listening', () => void Promise.resolve().then(() => board.reconcile()).catch(() => undefined));
+  if (board) {
+    server.on('listening', () => {
+      void Promise.resolve()
+        .then(async () => {
+          board.reconcile();
+          if (process.env.VITEST) return;
+          const bStore = services.board?.store;
+          const activeTaskIds = new Set([
+            ...(bStore?.running().map((t) => t.id) ?? []),
+            ...(bStore?.awaitingApproval().map((t) => t.id) ?? []),
+          ]);
+          const reaped = await reapOrphanedWorktrees(getWorkspaceRoot(), { activeTaskIds });
+          if (reaped.removedWorktrees.length > 0 || reaped.removedBranches.length > 0) {
+            logWriter?.write({
+              level: 'info',
+              component: 'Worktree',
+              message:
+                `Reaped ${reaped.removedWorktrees.length} orphaned worktree(s) and ${reaped.removedBranches.length} empty branch(es)` +
+                (reaped.keptBranchesWithCommits.length > 0 ? ` (kept ${reaped.keptBranchesWithCommits.length} branch(es) with commits)` : ''),
+            });
+          }
+        })
+        .catch(() => undefined);
+    });
+  }
   if (autopilot && services.board?.autoStart !== false) {
     server.on('listening', () => autopilot.start());
     server.on('close', () => autopilot.stop());

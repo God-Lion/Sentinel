@@ -25,6 +25,19 @@ describe('Local LLM Context Auto-Remediation', () => {
     expect(pruned[pruned.length - 1].role).toBe('user');
   });
 
+  it('drops orphaned tool responses when pruning older assistant tool_calls turns', () => {
+    const messages = [
+      { role: 'system', content: 'System prompt' },
+      { role: 'assistant', content: 'Calling tool', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'read', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'c1', content: 'X'.repeat(5000) },
+      { role: 'user', content: 'Follow-up' },
+      { role: 'assistant', content: 'Final answer' },
+    ];
+    const pruned = pruneMessagesForContext(messages, 500);
+    expect(pruned[0].role).toBe('system');
+    expect(pruned.some((m) => m.role === 'tool')).toBe(false);
+  });
+
   it('detects loaded model context length via findLoadedLmsModel', () => {
     const loadedList = [
       {

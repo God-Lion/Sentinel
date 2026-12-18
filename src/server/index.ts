@@ -75,6 +75,13 @@ process.on('uncaughtException', (err) => {
 });
 
 process.on('unhandledRejection', (reason) => {
+  const errName = (reason as { name?: string })?.name;
+  const errCode = (reason as { code?: string })?.code;
+  // Cancelled fetches, voice barge-in aborts, or client disconnects should not kill the entire API server
+  if (errName === 'AbortError' || errName === 'TimeoutError' || errCode === 'ABORT_ERR') {
+    console.warn('[Server] Ignored unhandled abort/timeout rejection:', (reason as Error)?.message ?? reason);
+    return;
+  }
   console.error('\n[FATAL UNHANDLED REJECTION]:', reason);
   process.exit(1);
 });

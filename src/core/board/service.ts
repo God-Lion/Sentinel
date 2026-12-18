@@ -33,7 +33,8 @@ import { GoalDirector } from './goals.js';
 import { BacklogGrooming } from './grooming.js';
 import { outcomeOf } from './outcome.js';
 import { getWorkspaceRoot } from '../runtime/tools.js';
-import { canRunConcurrently } from './concurrency.js';
+import { canRunConcurrently, normalizeScopePath } from './concurrency.js';
+import { resolveFastPathAssignee } from './fast_path.js';
 import { parseEnvProbes, sweepBlockedTasks, type EnvProbeResult } from './env_probe.js';
 import { buildTaskUpdatePatch, parseApprovalDecision, raiseApprovalWaitingAlert, raiseEnvBlockedAlert, runPreFlightEnvProbes, validateBoardSettingsPatch } from './service_ops.js';
 
@@ -44,6 +45,9 @@ export type { BoardLaunchResult, BoardLauncher, BoardServiceOptions, SettledEven
 
 /** `board_meta` key: when the last scheduled digest went out. */
 const DIGEST_SENT_META = 'digest_sent_at';
+
+const PATH_LEASE_TTL_MS = 5 * 60_000;
+const PATH_LEASE_HEARTBEAT_MS = 60_000;
 
 export class BoardService {
   private readonly store: BoardStore;
@@ -338,12 +342,37 @@ export class BoardService {
   run(id: string, trigger: 'human' | 'autopilot' = 'human'): { initiativeId: string } {
     const task = this.require(id);
     if (!CLAIMABLE.includes(task.status)) throw new ServiceError(409, `A task that is ${task.status} cannot be started`);
-    const initiative = toInitiative(task);
+    const baseInitiative = toInitiative(task);
+    const fastPath =
+      trigger === 'autopilot' ? resolveFastPathAssignee(task, this.launcher.assignableAgents(task.app)) : { eligible: false, reason: 'manual run' };
+    const initiative =
+      fastPath.eligible && fastPath.agentId
+        ? { ...baseInitiative, assignee: { kind: 'agent', agentId: fastPath.agentId }, fastPath: true }
+        : baseInitiative;
     this.launcher.validate(task.app, initiative);
+    if (fastPath.eligible && fastPath.agentId) {
+      this.log('info', `fast-path: '${task.title}' (${id}) -> ${fastPath.agentId} (${fastPath.reason})`);
+    }
     const maxConcurrent = this.store.settings().maxConcurrentTasks;
+    const now = this.clock();
     const concurrency = canRunConcurrently(this.store.running(), task, maxConcurrent, getWorkspaceRoot());
     if (!concurrency.ok) throw new ServiceError(409, concurrency.reason);
-    if (!this.store.claim(id, this.owner, this.clock(), CLAIMABLE, maxConcurrent)) {
+    const leaseResult = this.store.acquirePathLease(
+      id,
+      task.workspaceRoot ?? getWorkspaceRoot(),
+      task.targetDirectory,
+      this.owner,
+      now,
+      PATH_LEASE_TTL_MS
+    );
+    if (!leaseResult.ok) {
+      throw new ServiceError(
+        409,
+        `Path lease conflict: scope '${normalizeScopePath(task.targetDirectory)}' overlaps active task '${leaseResult.conflict.taskId}' ('${leaseResult.conflict.scopePath}')`
+      );
+    }
+    if (!this.store.claim(id, this.owner, now, CLAIMABLE, maxConcurrent)) {
+      this.store.releasePathLease(id, this.owner);
       throw new ServiceError(409, 'Another task is running; the team does one at a time');
     }
     this.begin(this.require(id), trigger, () => this.launcher.launch(task.app, initiative, undefined, { unattended: trigger === 'autopilot' }));
@@ -362,9 +391,25 @@ export class BoardService {
     const task = this.require(id);
     if (task.status !== 'awaiting_approval') throw new ServiceError(409, `Task '${id}' is not awaiting a decision`);
     const maxConcurrent = this.store.settings().maxConcurrentTasks;
+    const now = this.clock();
     const concurrency = canRunConcurrently(this.store.running(), task, maxConcurrent, getWorkspaceRoot());
     if (!concurrency.ok) throw new ServiceError(409, concurrency.reason);
-    if (!this.store.claim(id, this.owner, this.clock(), ['awaiting_approval'], maxConcurrent)) {
+    const leaseResult = this.store.acquirePathLease(
+      id,
+      task.workspaceRoot ?? getWorkspaceRoot(),
+      task.targetDirectory,
+      this.owner,
+      now,
+      PATH_LEASE_TTL_MS
+    );
+    if (!leaseResult.ok) {
+      throw new ServiceError(
+        409,
+        `Path lease conflict: scope '${normalizeScopePath(task.targetDirectory)}' overlaps active task '${leaseResult.conflict.taskId}' ('${leaseResult.conflict.scopePath}')`
+      );
+    }
+    if (!this.store.claim(id, this.owner, now, ['awaiting_approval'], maxConcurrent)) {
+      this.store.releasePathLease(id, this.owner);
       throw new ServiceError(409, 'Another task is running; the team does one at a time');
     }
     this.alerts?.resolve(`approval:${id}`);
@@ -584,6 +629,7 @@ export class BoardService {
         // What Autopilot was working on is tried once more; what a person started is theirs to run again
         const again = this.openRunWasAutopilot(task.id) && task.assignee !== null && this.store.countRunsEndedAs(task.id, 'interrupted') < MAX_RESTART_RETRIES;
         this.closeRun(task.id, again ? 'interrupted' : 'failed', RESTART_NOTE, now);
+        this.store.releasePathLease(task.id);
         if (again) {
           requeued++;
           this.store.update(task.id, { status: 'todo', note: RESTART_AGAIN_NOTE, finishedAt: now }, now);
@@ -599,7 +645,16 @@ export class BoardService {
       closed++;
     }
     if (closed > 0) this.log('warn', `${closed} task(s) were left over from before the server restarted and were closed${requeued > 0 ? ` (${requeued} put back in To Do to run again)` : ''}`);
-    if (scope === 'all') this.store.abandonRunsOfIdleTasks(now);
+    if (scope === 'all') {
+      this.store.abandonRunsOfIdleTasks(now);
+      // Drop any lingering path leases whose task is no longer running
+      const activeIds = new Set(this.store.running().map((t) => t.id));
+      for (const lease of this.store.listPathLeases()) {
+        if (!activeIds.has(lease.taskId) && (lease.owner === this.owner || !claimantAlive(lease.owner))) {
+          this.store.releasePathLease(lease.taskId);
+        }
+      }
+    }
     return closed;
   }
 
@@ -756,6 +811,14 @@ export class BoardService {
     this.proposals.delete(task.id);
     this.log('info', `running '${task.title}' (${task.id})${trigger === 'autopilot' ? ' on autopilot' : ''}`);
     const stopWatching = this.watchDeadline(task, runId, trigger);
+    const heartbeat = setInterval(() => {
+      try {
+        this.store.heartbeatPathLease(task.id, this.owner, this.clock(), PATH_LEASE_TTL_MS);
+      } catch {
+        // Store may already be closing during shutdown
+      }
+    }, PATH_LEASE_HEARTBEAT_MS);
+    heartbeat.unref?.();
 
     // Started now, not on a later turn: the run is in the journal before the request that asked for it is answered
     let started: Promise<BoardLaunchResult>;
@@ -772,6 +835,12 @@ export class BoardService {
       .then((result) => this.settle(task.id, runId, startedAt, result))
       .catch((err) => this.log('warn', `could not record the end of ${task.id}: ${messageOf(err)}`))
       .finally(() => {
+        clearInterval(heartbeat);
+        try {
+          this.store.releasePathLease(task.id, this.owner);
+        } catch {
+          // Store may already be closed
+        }
         stopWatching();
         this.live.delete(task.id);
         if (this.live.size === 0) {
@@ -1028,6 +1097,7 @@ export class BoardService {
     this.stopping.delete(id);
     this.proposals.delete(id);
     this.closeRun(id, 'cancelled', note, now);
+    this.store.releasePathLease(id);
     this.store.update(id, { status: task.assignee ? 'todo' : 'backlog', note, finishedAt: now }, now);
   }
 

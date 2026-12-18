@@ -5,9 +5,11 @@
  * and run write-ups, so it is as sensitive as the tasks themselves. Two rules live in the store, not in its callers, so
  * no code path can break them: a task in `todo` always has an assignee, and at most one task is `running` at a time.
  */
+import * as path from 'node:path';
 import type Database from 'better-sqlite3';
 import { acquireSqlLease, releaseSqlLease, sqlLease, type LeaseBackend } from '../utils/lease.js';
 import { openDatabase, DB_DIR } from '../utils/sqlite_file.js';
+import { normalizeScopePath, pathsOverlap } from './concurrency.js';
 import { DEFAULT_BOARD_SETTINGS, type BoardSettings, type TaskStatus } from './types.js';
 import type { BoardRunRecord, GoalCounts, GoalPatch, GoalRecord, NewGoalRecord, NewTaskRecord, TaskPatch, TaskRecord } from './store_types.js';
 import { buildTaskPatchSql, cleanDetail, toGoal, toRun, toTask, type GoalRow, type RunRow, type TaskRow } from './store_rows.js';
@@ -34,6 +36,16 @@ export function boardDefaults(env: NodeJS.ProcessEnv = process.env): BoardSettin
   return { ...DEFAULT_BOARD_SETTINGS, ...(env.PIPELINE_USD_PER_MTOK?.trim() && Number.isFinite(price) && price >= 0 && { usdPerMillionTokens: price }) };
 }
 
+export interface PathLeaseRecord {
+  taskId: string;
+  workspaceRoot: string;
+  scopePath: string;
+  owner: string;
+  acquiredAt: number;
+  heartbeatAt: number;
+  expiresAt: number;
+}
+
 export class BoardStore {
   private conn: Database.Database | null = null;
 
@@ -52,6 +64,131 @@ export class BoardStore {
 
   releaseLease(owner: string): void {
     releaseSqlLease(this.db, 'autopilot', owner);
+  }
+
+  /**
+   * Atomically acquires a path-scoped lease in WAL mode (`BEGIN IMMEDIATE`).
+   * Prunes expired leases, rejects ancestor/descendant overlaps (with `.` as full-repo barrier), and upserts the lease.
+   */
+  acquirePathLease(
+    taskId: string,
+    workspaceRoot: string,
+    scopePath: string | undefined,
+    owner: string,
+    now: number,
+    ttlMs: number
+  ): { ok: true; lease: PathLeaseRecord } | { ok: false; conflict: PathLeaseRecord } {
+    const resolvedRoot = path.resolve(workspaceRoot);
+    const normalizedScope = normalizeScopePath(scopePath);
+    const expiresAt = now + Math.max(1, ttlMs);
+    const tx = this.db.transaction(() => {
+      this.db.prepare('DELETE FROM board_path_leases WHERE expires_at <= ?').run(now);
+      const rows = this.db
+        .prepare(
+          `SELECT task_id, workspace_root, scope_path, owner, acquired_at, heartbeat_at, expires_at
+           FROM board_path_leases
+           WHERE workspace_root = ? AND task_id != ?`
+        )
+        .all(resolvedRoot, taskId) as Array<{
+        task_id: string;
+        workspace_root: string;
+        scope_path: string;
+        owner: string;
+        acquired_at: number;
+        heartbeat_at: number;
+        expires_at: number;
+      }>;
+      for (const row of rows) {
+        if (pathsOverlap(row.scope_path, normalizedScope)) {
+          return {
+            ok: false as const,
+            conflict: {
+              taskId: row.task_id,
+              workspaceRoot: row.workspace_root,
+              scopePath: row.scope_path,
+              owner: row.owner,
+              acquiredAt: row.acquired_at,
+              heartbeatAt: row.heartbeat_at,
+              expiresAt: row.expires_at,
+            },
+          };
+        }
+      }
+      this.db
+        .prepare(
+          `INSERT INTO board_path_leases (task_id, workspace_root, scope_path, owner, acquired_at, heartbeat_at, expires_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (task_id) DO UPDATE SET
+             workspace_root = excluded.workspace_root,
+             scope_path = excluded.scope_path,
+             owner = excluded.owner,
+             heartbeat_at = excluded.heartbeat_at,
+             expires_at = excluded.expires_at`
+        )
+        .run(taskId, resolvedRoot, normalizedScope, owner, now, now, expiresAt);
+      return {
+        ok: true as const,
+        lease: {
+          taskId,
+          workspaceRoot: resolvedRoot,
+          scopePath: normalizedScope,
+          owner,
+          acquiredAt: now,
+          heartbeatAt: now,
+          expiresAt,
+        },
+      };
+    });
+    return tx.immediate();
+  }
+
+  /** Renews an active path lease's heartbeat and expiry. Returns false if the lease is gone or owned by another server. */
+  heartbeatPathLease(taskId: string, owner: string, now: number, ttlMs: number): boolean {
+    const res = this.db
+      .prepare('UPDATE board_path_leases SET heartbeat_at = ?, expires_at = ? WHERE task_id = ? AND owner = ?')
+      .run(now, now + Math.max(1, ttlMs), taskId, owner);
+    return res.changes > 0;
+  }
+
+  /** Releases a task's path lease (optionally scoped to `owner`). */
+  releasePathLease(taskId: string, owner?: string): void {
+    if (owner) {
+      this.db.prepare('DELETE FROM board_path_leases WHERE task_id = ? AND owner = ?').run(taskId, owner);
+    } else {
+      this.db.prepare('DELETE FROM board_path_leases WHERE task_id = ?').run(taskId);
+    }
+  }
+
+  /** Lists currently active path leases (pruning expired ones when `now` is provided). */
+  listPathLeases(now?: number): PathLeaseRecord[] {
+    const rows = (
+      now !== undefined
+        ? this.db
+            .prepare(
+              'SELECT task_id, workspace_root, scope_path, owner, acquired_at, heartbeat_at, expires_at FROM board_path_leases WHERE expires_at > ?'
+            )
+            .all(now)
+        : this.db
+            .prepare('SELECT task_id, workspace_root, scope_path, owner, acquired_at, heartbeat_at, expires_at FROM board_path_leases')
+            .all()
+    ) as Array<{
+      task_id: string;
+      workspace_root: string;
+      scope_path: string;
+      owner: string;
+      acquired_at: number;
+      heartbeat_at: number;
+      expires_at: number;
+    }>;
+    return rows.map((row) => ({
+      taskId: row.task_id,
+      workspaceRoot: row.workspace_root,
+      scopePath: row.scope_path,
+      owner: row.owner,
+      acquiredAt: row.acquired_at,
+      heartbeatAt: row.heartbeat_at,
+      expiresAt: row.expires_at,
+    }));
   }
 
   private get db(): Database.Database {
