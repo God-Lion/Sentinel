@@ -23,6 +23,7 @@ import {
 } from '../config/env.js';
 import { getEntity } from '../entity/index.js';
 import { currentLane, getSlmScheduler, resetSlmScheduler, sharesLocalSlmOrigin, type SlmLane, type SlmLease } from '../models/slm_lanes.js';
+import { getActivitySource, isChannelIdle, pinnedVoiceEngine } from '../models/vram_policy.js';
 
 export const DEFAULT_BUSY_TTL_MS = 20_000;
 export const MAX_IN_FLIGHT_CALL_DURATION_MS = 60_000;
@@ -631,11 +632,20 @@ async function admitToPrimary(prompt: Prompt, options: DispatchOptions, skipSeco
  * (see `admitToPrimary`), with the small model as the fallback if the primary fails.
  */
 export async function dispatchPrompt(prompt: Prompt, options: DispatchOptions = {}): Promise<DispatchResult> {
+  const lane = laneOf(options);
   const voicePrefersOllama = Boolean(options.voice && !voiceUsesPrimary());
+  const secondaryPinnedForVoice = !options.voice && pinnedVoiceEngine() === 'secondary';
+  const blockSecondarySpillover =
+    !options.voice &&
+    !options.requiresTools &&
+    (secondaryPinnedForVoice || (lane === 'background' && Boolean(getActivitySource()) && !isChannelIdle()));
   let secondaryFailed = false;
 
   // 1. Tools are required, or the small model is preferred (e.g. fast voice full-duplex)
-  if ((options.requiresTools || options.preferSecondary || voicePrefersOllama) && (await isSecondaryModelAvailable())) {
+  if (
+    (options.requiresTools || (options.preferSecondary && !blockSecondarySpillover) || voicePrefersOllama) &&
+    (await isSecondaryModelAvailable())
+  ) {
     const reason = options.requiresTools ? 'tools_required' : 'voice_preferred';
     const stall = { value: undefined as unknown };
     const answer = await trySecondary(prompt, options, reason, 'Fast Secondary (Ollama) failed, falling back to Primary', stall);
@@ -651,11 +661,12 @@ export async function dispatchPrompt(prompt: Prompt, options: DispatchOptions = 
   }
 
   // 2. A latched busy flag with nothing in flight
-  const flagged = await answerWhileFlaggedBusy(prompt, options, secondaryFailed);
+  const skipSecondary = secondaryFailed || blockSecondarySpillover;
+  const flagged = await answerWhileFlaggedBusy(prompt, options, skipSecondary);
   if (flagged) return flagged;
 
   // 3. The primary's slot
-  const admitted = await admitToPrimary(prompt, options, secondaryFailed);
+  const admitted = await admitToPrimary(prompt, options, skipSecondary);
   if ('answer' in admitted) return admitted.answer;
   const { lease } = admitted;
   const startedAt = Date.now();
@@ -692,7 +703,7 @@ export async function dispatchPrompt(prompt: Prompt, options: DispatchOptions = 
   // Interrupted on purpose (by the caller, or cut off for a higher lane): not a failure of the primary model, and nothing to fall back for
   if (options.signal?.aborted || lease.signal.aborted) throw primaryError;
   getSlmScheduler().recordEngineOutcome('primary', { errorCode: classifySlmErrorCode(primaryError) });
-  if (secondaryFailed || !(await isSecondaryModelAvailable())) throw primaryError;
+  if (skipSecondary || !(await isSecondaryModelAvailable())) throw primaryError;
   console.warn(`[SLM Dispatcher] Primary SLM failed (${(primaryError as Error)?.message || primaryError}). Falling back to Secondary SLM (Ollama)...`);
   const fallbackStarted = Date.now();
   const fallbackRes = await viaSecondary(prompt, options, 'primary_fallback');

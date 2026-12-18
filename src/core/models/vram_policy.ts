@@ -13,7 +13,10 @@
  *   PIPELINE_VRAM_POLICY=0       disables voice-pin deferral and VRAM budget clamping
  *   PIPELINE_VRAM_BUDGET_MB      optional GPU VRAM budget in MiB (e.g. 22000 for an NVIDIA L4)
  */
+import type { ActivitySource } from '../channels/activity.js';
 import type { SlmEngine } from './slm_lanes.js';
+
+export const DEFAULT_CHANNEL_IDLE_QUIET_MS = 60_000;
 
 export type VramPressure = 'normal' | 'elevated' | 'high';
 
@@ -46,6 +49,11 @@ const isPolicyDisabled = (env: NodeJS.ProcessEnv = process.env): boolean =>
 const parseBudgetMb = (env: NodeJS.ProcessEnv = process.env): number | undefined => {
   const n = Number(env.PIPELINE_VRAM_BUDGET_MB);
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
+};
+
+const parseIdleQuietMs = (env: NodeJS.ProcessEnv = process.env): number => {
+  const n = Number(env.SLM_IDLE_QUIET_MS);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : DEFAULT_CHANNEL_IDLE_QUIET_MS;
 };
 
 /** Evaluates VRAM pressure from currently loaded Ollama models and optional GPU budget. */
@@ -98,10 +106,33 @@ export async function probeOllamaPs(baseUrl?: string, fetchImpl: typeof fetch = 
 }
 
 const pinnedSessions = new Map<string, SlmEngine>();
+let activitySource: ActivitySource | undefined;
 let customProbe: VramProbe | undefined;
 let cachedModels: OllamaLoadedModel[] = [];
 let lastSampleAt = 0;
 let inflightProbe: Promise<void> | undefined;
+
+/** Registers the shared voice/chat channel activity watcher for idle-aware SLM scheduling. */
+export function registerActivitySource(source: ActivitySource | undefined): void {
+  activitySource = source;
+}
+
+/** Returns the currently registered channel activity source, if any. */
+export function getActivitySource(): ActivitySource | undefined {
+  return activitySource;
+}
+
+/**
+ * Returns true only when no live voice session is pinned AND a registered channel activity
+ * watcher reports at least `quietMs` (default `SLM_IDLE_QUIET_MS` or 60 s) since the last
+ * voice or chat interaction. Conservative: returns false when no activity source is registered.
+ */
+export function isChannelIdle(quietMs?: number, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (pinnedSessions.size > 0) return false;
+  if (!activitySource) return false;
+  const threshold = quietMs !== undefined && Number.isFinite(quietMs) && quietMs >= 0 ? quietMs : parseIdleQuietMs(env);
+  return activitySource.idleForMs() >= threshold;
+}
 
 /** Pins a conversational engine while a live voice session is active. */
 export function pinVoiceSession(sessionId: string | number, engine: SlmEngine): void {
@@ -133,9 +164,10 @@ export function setVramProbe(probe: VramProbe | undefined): void {
   customProbe = probe;
 }
 
-/** Clears all pins and cached VRAM samples (tests). */
+/** Clears all pins, activity source, and cached VRAM samples (tests). */
 export function resetVramPolicy(): void {
   pinnedSessions.clear();
+  activitySource = undefined;
   customProbe = undefined;
   cachedModels = [];
   lastSampleAt = 0;

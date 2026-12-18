@@ -22,6 +22,7 @@
 import EventEmitter from 'node:events';
 import type http from 'node:http';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
+import type { ActivityWatcher } from '../channels/activity.js';
 import type { ChannelGateway } from '../channels/gateway.js';
 import type { PresenceRuntime } from '../presence/runtime.js';
 import type { ApiAuthenticator } from '../server/api_auth.js';
@@ -59,7 +60,9 @@ const VOICE_DEBUG = voiceDebugEnabled();
 let nextConnectionId = 0;
 
 export interface VoiceSocketOptions {
-  gateway?: Pick<ChannelGateway, 'webAdapter' | 'getAdapter' | 'clearSessionHistory'>;
+  gateway?: Pick<ChannelGateway, 'webAdapter' | 'getAdapter' | 'clearSessionHistory'> & {
+    activity?: Pick<ActivityWatcher, 'touch'>;
+  };
   authenticate?: Pick<ApiAuthenticator, 'authenticate'>;
   /** The engines (default: from the environment, created on the first connection). */
   engines?: () => VoiceEngines;
@@ -113,8 +116,12 @@ export function attachVoiceSocket(server: http.Server, options: VoiceSocketOptio
       isAgentSpeaking: false,
     };
     live.add(client);
+    const touchVoiceActivity = () => {
+      options.gateway?.activity?.touch('voice');
+    };
     const pinnedEngine = voiceUsesPrimary() ? 'primary' : 'secondary';
     pinVoiceSession(id, pinnedEngine);
+    touchVoiceActivity();
     getSlmScheduler().preemptBackgroundOn(pinnedEngine);
     void refreshVramSample();
     console.log(`${VOICE_TAG} #${id} connected (${live.size} session(s) live)`);
@@ -124,6 +131,16 @@ export function attachVoiceSocket(server: http.Server, options: VoiceSocketOptio
       if (ws.bufferedAmount > MAX_BACKLOG) return void ws.terminate();
       if (message.type === 'state') client.isAgentSpeaking = message.state === 'speaking';
       if (message.type === 'audio_end' || message.type === 'interrupted') client.isAgentSpeaking = false;
+      if (
+        message.type === 'transcript' ||
+        message.type === 'turn' ||
+        message.type === 'reply_done' ||
+        message.type === 'audio_end' ||
+        message.type === 'interrupted' ||
+        (message.type === 'vad' && message.speaking)
+      ) {
+        touchVoiceActivity();
+      }
       // What happened (state, vad, a failure) is always worth keeping; the content of a message only with PIPELINE_VOICE_DEBUG=1.
       if (message.type === 'error') console.error(`${VOICE_TAG} #${id} error: ${message.message}${message.recoverable ? '' : ' (fatal)'}`);
       else if (message.type === 'ready')
@@ -158,6 +175,7 @@ export function attachVoiceSocket(server: http.Server, options: VoiceSocketOptio
       client.session?.close();
       live.delete(client);
       unpinVoiceSession(id);
+      touchVoiceActivity();
     };
     ws.on('close', end);
     ws.on('error', (err) => {
@@ -170,6 +188,7 @@ export function attachVoiceSocket(server: http.Server, options: VoiceSocketOptio
       switch (message.type) {
         case 'start': {
           if (client.session) return sendJson({ type: 'error', message: 'Already started.', recoverable: true });
+          touchVoiceActivity();
           const gateway = options.gateway!;
           const voices = enginesOf();
           const conversationId = typeof message.conversationId === 'string' ? message.conversationId : undefined;
@@ -210,10 +229,13 @@ export function attachVoiceSocket(server: http.Server, options: VoiceSocketOptio
           return;
         }
         case 'ptt':
+          touchVoiceActivity();
           return message.down === true ? client.session?.pushToTalkDown() : client.session?.pushToTalkUp();
         case 'interrupt':
+          touchVoiceActivity();
           return void client.session?.interrupt('requested');
         case 'say':
+          touchVoiceActivity();
           return void (typeof message.text === 'string' && client.session?.announce(message.text.slice(0, 1000)));
         case 'ping':
           return sendJson({ type: 'pong' });

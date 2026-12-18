@@ -72,7 +72,7 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { envInt, PRIMARY_SLM_BASE_URL, PRIMARY_SLM_MODEL, SECONDARY_SLM_BASE_URL, SECONDARY_SLM_MODEL } from '../config/env.js';
 import { IdleWorkController, idleWorkSettings } from '../runtime/idle_work.js';
-import { shouldDeferBackgroundWork } from '../models/vram_policy.js';
+import { registerActivitySource, shouldDeferBackgroundWork } from '../models/vram_policy.js';
 import { createFailurePostmortemJobs, localModelCall } from '../runtime/idle_jobs.js';
 import { createBoardGroomingJob } from '../runtime/idle_board.js';
 import { createFrictionSynthesisJob } from '../runtime/idle_friction.js';
@@ -450,6 +450,9 @@ export function createServer(target: InitiativeService | HostedApps | AppDirecto
     ? ('gateway' in services.channels ? services.channels : { gateway: services.channels, autoStart: true })
     : undefined;
   const channelsGateway = channelsConfig?.gateway;
+  if (channelsGateway?.activity) {
+    registerActivitySource(channelsGateway.activity);
+  }
   // Quiet hours: with channels to listen to and PIPELINE_IDLE_WORK=1, the local models do maintenance while nobody is talking
   // to them and step aside the moment somebody does. The scout is the small model (Ollama), the architect the large one (LM Studio).
   const idleSettings = idleWorkSettings();

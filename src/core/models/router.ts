@@ -61,6 +61,7 @@ export function parseProvider(raw?: string): Provider {
 }
 
 import { isOfflineLocalOnly } from '../preferences/store.js';
+import { getActivitySource, getVramSnapshot, isChannelIdle, pinnedVoiceEngine } from './vram_policy.js';
 
 export function getExplicitRoleProvider(role?: string): Provider | undefined {
   if (isOfflineLocalOnly()) return undefined;
@@ -124,8 +125,14 @@ export function localTargetForRole(role?: string): { model: string; baseUrl: str
   }
   const secModel = env('SECONDARY_SLM_MODEL');
   if (secModel && !/^(off|false|0|none)$/i.test(secModel) && roleUsesSecondarySlm(role)) {
-    const secBase = env('SECONDARY_SLM_BASE_URL') ?? localBaseUrlOf();
-    return { model: secModel, baseUrl: secBase };
+    const secondaryPinnedForVoice = pinnedVoiceEngine() === 'secondary';
+    const activityRegistered = Boolean(getActivitySource());
+    const vramHigh = getVramSnapshot().pressure === 'high';
+    const allowSecondary = !secondaryPinnedForVoice && !vramHigh && (!activityRegistered || isChannelIdle());
+    if (allowSecondary) {
+      const secBase = env('SECONDARY_SLM_BASE_URL') ?? localBaseUrlOf();
+      return { model: secModel, baseUrl: secBase };
+    }
   }
   return { model: localModelOf(), baseUrl: localBaseUrlOf() };
 }

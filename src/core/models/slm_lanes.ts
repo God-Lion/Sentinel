@@ -19,7 +19,7 @@
  * Every lease also expires (`maxHoldMs`) so a caller that forgets to release cannot block an engine for good.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { shouldDeferBackgroundWork } from './vram_policy.js';
+import { getVramSnapshot, isChannelIdle, shouldDeferBackgroundWork } from './vram_policy.js';
 
 export type SlmEngine = 'primary' | 'secondary';
 export type SlmLane = 'decision' | 'agent' | 'background';
@@ -507,12 +507,27 @@ export class SlmScheduler {
     return this.holders.filter((h) => h.engine === engine);
   }
 
+  /**
+   * Effective reserved slots for `engine`. On `secondary`, `SLM_SECONDARY_RESERVE` stays strictly
+   * protected during active or recently active voice/chat windows, and relaxes for background work
+   * only when `isChannelIdle()` is true and VRAM pressure is `normal`.
+   */
+  private effectiveReserve(engine: SlmEngine): number {
+    const base = this.reserve[engine];
+    if (base <= 0) return 0;
+    if (engine === 'secondary' && isChannelIdle() && getVramSnapshot().pressure === 'normal') {
+      return 0;
+    }
+    return base;
+  }
+
   /** A free slot, that this lane may take, with nobody of the same or a higher priority already waiting for it. */
   private canGrant(engine: SlmEngine, lane: SlmLane): boolean {
     if (this.sharedSlots !== undefined && this.holders.length >= this.sharedSlots) return false;
     const held = this.holdersOf(engine).length;
     if (held >= this.slots[engine]) return false;
-    if (lane === 'background' && this.slots[engine] - this.reserve[engine] <= held && this.reserve[engine] > 0) return false;
+    const reserve = this.effectiveReserve(engine);
+    if (lane === 'background' && this.slots[engine] - reserve <= held && reserve > 0) return false;
     return !this.queue.some((w) => w.engine === engine && RANK[w.lane] <= RANK[lane]);
   }
 
@@ -662,7 +677,8 @@ export class SlmScheduler {
       if (this.sharedSlots !== undefined && this.holders.length >= this.sharedSlots) break;
       const held = this.holdersOf(engine).length;
       if (held >= this.slots[engine]) break;
-      const blocked = waiter.lane === 'background' && this.reserve[engine] > 0 && this.slots[engine] - this.reserve[engine] <= held;
+      const reserve = this.effectiveReserve(engine);
+      const blocked = waiter.lane === 'background' && reserve > 0 && this.slots[engine] - reserve <= held;
       if (!blocked) waiter.grant();
     }
   }

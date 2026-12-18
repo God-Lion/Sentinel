@@ -116,6 +116,8 @@ describe('2026-12-18 session audit regression fixes', () => {
     expect(setupSh).toContain('OLLAMA_KV_CACHE_TYPE=q8_0');
     expect(updateSh).toContain('ensure_env_default OLLAMA_KV_CACHE_TYPE q8_0');
     expect(updateSh).not.toContain('ensure_env_default OLLAMA_KV_CACHE_TYPE q4_0');
+    expect(updateSh).toContain('OLLAMA_KV_VAL="${OLLAMA_KV_VAL:-q8_0}"');
+    expect(updateSh).not.toContain('OLLAMA_KV_VAL="${OLLAMA_KV_VAL:-q4_0}"');
     expect(updateSh).toContain('ensure_env_default VOICE_BARGE_CONFIRM_MS 850');
   });
 
