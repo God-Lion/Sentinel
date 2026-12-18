@@ -36,6 +36,7 @@ import { approvalMessage, type ApprovalBrief } from './approval_card.js';
 import { formatAlertOutbound, revisionReply } from './approval_dispatch.js';
 import { clearDraftForMessage, intakeKeyOf, PersistentIntakeDraftStore, type IntakeDraftStore } from './intake_store.js';
 import { handleExecutionRequest, parseExecutionRequest, rememberThreadTask } from './execution_commands.js';
+import { handleGroundedReadQuery } from './repo_delta_reader.js';
 import { hasRecentArtifactOrRunContext, mergePersistedHistory } from './intake_context.js';
 import { ANAPHORIC_EDIT_FOLLOWUP_REGEX } from './patterns.js';
 import { isTranscriptNoise } from '../voice/speech.js';
@@ -358,6 +359,20 @@ export class ChannelGateway {
         reply: (text, markdown) => replyToTarget({ channel: msg.channel, threadId: msg.threadId, replyTo: msg.replyTo }, text, markdown),
         now: this.clock(),
       });
+      return;
+    }
+
+    const lastAssistant = [...this.historyOf(msg)].reverse().find((t) => t.role === 'assistant')?.content;
+    if (
+      await handleGroundedReadQuery({
+        trimmedText,
+        isVoice,
+        lastAssistant,
+        board: this.board,
+        onRouteChat: () => status.set('route:chat'),
+        reply: (text, markdown) => replyToTarget({ channel: msg.channel, threadId: msg.threadId, replyTo: msg.replyTo }, text, markdown),
+      })
+    ) {
       return;
     }
 

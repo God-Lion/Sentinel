@@ -12,6 +12,7 @@
  * Anything else, and anything that sounds like work, still goes to the classifier.
  */
 import { isStateLookup } from './data_first.js';
+import { isCodebaseUpdateQuery, isMemorySynthesisQuery } from './repo_delta_reader.js';
 import type { IntentClassification } from './intent_classifier.js';
 import { ACTION_VERB_REGEX, REQUEST_PHRASE_REGEX, WORK_VERB_REGEX } from './patterns.js';
 import { detectTopics } from './system_snapshot.js';
@@ -43,6 +44,9 @@ const INFORMATIONAL_PROMPT_REGEX =
 export function classifyReflex(text: string): IntentClassification | undefined {
   const input = text.trim();
   if (!input || input.length > MAX_CHARS) return undefined;
+
+  // Grounded codebase changelog and read-first memory synthesis never spawn board tasks
+  if (isCodebaseUpdateQuery(input) || isMemorySynthesisQuery(input)) return { intent: 'chat', via: 'rules' };
 
   // Episodic task summary or detail lookups
   if (TASK_INQUIRY_REGEX.test(input)) return { intent: 'chat', via: 'rules' };

@@ -23,6 +23,15 @@ export {
   taskFingerprint,
   type ExecutionRequest,
 } from './execution_commands.js';
+export {
+  buildMemorySynthesisBrief,
+  isCodebaseContinuation,
+  isCodebaseUpdateQuery,
+  isMemorySynthesisQuery,
+  readCodebaseUpdateBrief,
+  type CodebaseUpdateBrief,
+  type MemorySynthesisBrief,
+} from './repo_delta_reader.js';
 export * from './intake_context.js';
 export * from './intake_assessment.js';
 export * from './intake.js';
