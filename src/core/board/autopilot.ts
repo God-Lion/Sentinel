@@ -95,7 +95,9 @@ export class Autopilot {
   private readonly owner = `${hostname()}:${process.pid}:${randomUUID().slice(0, 6)}`;
   private leading = false;
   private timer: NodeJS.Timeout | null = null;
+  private followUpTimer: NodeJS.Timeout | null = null;
   private ticking = false;
+  private pendingTick = false;
   /** Set by `stop`: a timer that fires after it must not touch the store, which may be closed by then. */
   private stopped = false;
   private unsubscribe: (() => void) | null = null;
@@ -143,24 +145,33 @@ export class Autopilot {
     void this.tick();
   }
 
-  /** Learns how the runs end. Done by `start`, and by the first tick of one that is driven by hand. */
+  /** Learns how the runs end and when runnable work enters To Do. Done by `start`, and by the first tick of one that is driven by hand. */
   private listen(): void {
-    this.unsubscribe ??= this.board.onSettled((event) => this.settled(event));
+    if (this.unsubscribe) return;
+    const offSettled = this.board.onSettled((event) => this.settled(event));
+    const offQueue = this.board.onQueueChanged(() => {
+      if (!this.stopped && this.store.settings().autopilotEnabled) this.wake();
+    });
+    this.unsubscribe = () => {
+      offSettled();
+      offQueue();
+    };
   }
 
   /** Stops, and gives up the lease. A task it started carries on: the board owns it. */
   stop(): void {
     this.stopped = true;
+    this.pendingTick = false;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    if (this.followUpTimer) clearTimeout(this.followUpTimer);
+    this.followUpTimer = null;
     this.unsubscribe?.();
     this.unsubscribe = null;
     if (this.leading) {
       this.leading = false;
       // The lease runs out by itself if this fails
       void Promise.resolve(this.lease.release('autopilot', this.owner)).catch(() => undefined);
-    }
-    {
     }
   }
 
@@ -188,10 +199,15 @@ export class Autopilot {
 
   // ---- the clock's side ----
 
-  /** Starts the next task if one may be started. Safe to call at any time; a call while another is running does nothing. */
+  /** Starts the next task if one may be started. Safe to call at any time; a call while another is running schedules a re-check. */
   async tick(): Promise<void> {
-    if (this.ticking || this.stopped) return;
+    if (this.stopped) return;
+    if (this.ticking) {
+      this.pendingTick = true;
+      return;
+    }
     this.ticking = true;
+    this.pendingTick = false;
     this.listen();
     try {
       const now = this.clock();
@@ -236,39 +252,7 @@ export class Autopilot {
       this.raiseOrResolve(wait, now);
       if (wait) return;
 
-      const maxConcurrent = clampMaxConcurrent(settings.maxConcurrentTasks);
-      const occupied = Math.max(this.store.running().length, this.launcher.activeRuns());
-      const slots = Math.max(0, maxConcurrent - occupied);
-      const tried = new Set<string>();
-      let started = 0;
-
-      for (let i = 0; i < slots; i++) {
-        const task = this.nextTask(settings, tried);
-        if (!task) break;
-        tried.add(task.id);
-        if (task.envProbes?.length) {
-          const probe = await this.board.checkTaskEnv(task.id);
-          if (probe && !probe.ok) continue;
-        }
-        this.log('info', `starting '${task.title}' (${task.id})`);
-        try {
-          this.activeTasks.add(task.id);
-          this.board.run(task.id, 'autopilot');
-          started++;
-        } catch (err) {
-          this.activeTasks.delete(task.id);
-          if (err instanceof ServiceError && err.status === 409) {
-            const msg = messageOf(err);
-            this.log('info', `could not start '${task.title}' (${task.id}) yet: ${msg}`);
-            // A path-lease or scope conflict only blocks this task; another disjoint task may still fill the slot
-            if (/path lease|overlaps/i.test(msg)) continue;
-            break;
-          }
-          const note = `Autopilot could not start it: ${messageOf(err)}`;
-          this.log('warn', `'${task.title}' (${task.id}): ${note}`);
-          this.store.update(task.id, { status: 'failed', note, finishedAt: now }, now);
-        }
-      }
+      const started = await this.fillSlots(settings, now);
 
       if (started === 0 && this.store.running().length === 0) {
         // The board is dry: the goals say what comes next, and the tasks they add are picked up straight away
@@ -286,7 +270,50 @@ export class Autopilot {
       this.log('warn', `tick failed: ${messageOf(err)}`);
     } finally {
       this.ticking = false;
+      if (this.pendingTick && !this.stopped) {
+        this.pendingTick = false;
+        this.soon();
+      }
     }
+  }
+
+  /** Claims and starts up to `maxConcurrent` eligible To Do tasks, skipping tasks blocked by env probes or scope conflicts. */
+  private async fillSlots(settings: ReturnType<BoardStore['settings']>, now: number): Promise<number> {
+    const maxConcurrent = clampMaxConcurrent(settings.maxConcurrentTasks);
+    const occupied = Math.max(this.store.running().length, this.launcher.activeRuns());
+    const slots = Math.max(0, maxConcurrent - occupied);
+    const tried = new Set<string>();
+    let started = 0;
+
+    while (started < slots) {
+      const task = this.nextTask(settings, tried);
+      if (!task) break;
+      tried.add(task.id);
+      if (task.envProbes?.length) {
+        const probe = await this.board.checkTaskEnv(task.id);
+        if (probe && !probe.ok) continue;
+      }
+      this.log('info', `starting '${task.title}' (${task.id})`);
+      try {
+        this.activeTasks.add(task.id);
+        this.board.run(task.id, 'autopilot');
+        started++;
+      } catch (err) {
+        this.activeTasks.delete(task.id);
+        if (err instanceof ServiceError && err.status === 409) {
+          const msg = messageOf(err);
+          this.log('info', `could not start '${task.title}' (${task.id}) yet: ${msg}`);
+          // A path-lease or scope conflict only blocks this task; another disjoint task may still fill the slot
+          if (/path lease|overlaps/i.test(msg)) continue;
+          break;
+        }
+        const note = `Autopilot could not start it: ${messageOf(err)}`;
+        this.log('warn', `'${task.title}' (${task.id}): ${note}`);
+        this.store.update(task.id, { status: 'failed', note, finishedAt: now }, now);
+        break;
+      }
+    }
+    return started;
   }
 
   /** Why nothing should be started now, or null when something may be. */
@@ -381,7 +408,10 @@ export class Autopilot {
    */
   private settled(event: { taskId: string; outcome: string; trigger: string; transient?: boolean; envBlocked?: boolean }): void {
     this.activeTasks.delete(event.taskId);
-    if (event.trigger !== 'autopilot') return;
+    if (event.trigger !== 'autopilot') {
+      if (!this.stopped && this.store.settings().autopilotEnabled) this.soon();
+      return;
+    }
     if (event.envBlocked) {
       // Missing local service/dependency is not the task's or LLM provider's fault
       this.soon();
@@ -434,10 +464,19 @@ export class Autopilot {
     if (!this.stopped) this.soon();
   }
 
-  /** Looks for work again in a moment, without waiting for the tick. */
+  /** Looks for work again in a moment, without waiting for the tick. Coalesces bursts and re-checks if a tick is in flight. */
   private soon(): void {
-    const next = setTimeout(() => void this.tick(), this.followUpMs);
-    next.unref();
+    if (this.stopped) return;
+    if (this.ticking) {
+      this.pendingTick = true;
+      return;
+    }
+    if (this.followUpTimer) return;
+    this.followUpTimer = setTimeout(() => {
+      this.followUpTimer = null;
+      void this.tick();
+    }, this.followUpMs);
+    this.followUpTimer.unref();
   }
 
   /** Switches itself off, and says why where a person who is not looking at the board will see it. */

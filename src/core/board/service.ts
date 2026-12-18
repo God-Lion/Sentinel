@@ -60,6 +60,7 @@ export class BoardService {
   readonly grooming: BacklogGrooming;
   private readonly settledListeners = new Set<(event: SettledEvent) => void>();
   private readonly createdListeners = new Set<(task: BoardTask) => void>();
+  private readonly queueChangedListeners = new Set<() => void>();
   /** Tasks whose finished run the planner is reading. */
   private readonly planningIds = new Set<string>();
   private readonly log: NonNullable<BoardServiceOptions['log']>;
@@ -116,6 +117,12 @@ export class BoardService {
   onCreated(listener: (task: BoardTask) => void): () => void {
     this.createdListeners.add(listener);
     return () => void this.createdListeners.delete(listener);
+  }
+
+  /** Called whenever runnable work may have entered `todo` or a blocking condition/slot cleared. */
+  onQueueChanged(listener: () => void): () => void {
+    this.queueChangedListeners.add(listener);
+    return () => void this.queueChangedListeners.delete(listener);
   }
 
   /** True while the planner is reading a finished run: Autopilot does not start more work meanwhile, so what it proposes is seen first. */
@@ -231,12 +238,16 @@ export class BoardService {
   }
 
   saveSettings(raw: unknown): BoardSettings {
-    return this.store.saveSettings(validateBoardSettingsPatch(raw));
+    const saved = this.store.saveSettings(validateBoardSettingsPatch(raw));
+    this.notifyQueueChanged();
+    return saved;
   }
 
   /** Puts every limit back to its default (the Autopilot switch stays as it is). */
   resetSettings(): BoardSettings {
-    return this.store.resetSettings();
+    const saved = this.store.resetSettings();
+    this.notifyQueueChanged();
+    return saved;
   }
 
   /** Adds `amountUsd` to today's budget only. A person's decision to spend more, so it has a sane ceiling rather than none. */
@@ -245,12 +256,14 @@ export class BoardService {
     if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) throw new ServiceError(400, 'amountUsd must be a number above 0');
     if (amount > MAX_BUDGET_EXTENSION_USD) throw new ServiceError(400, `amountUsd may be at most ${MAX_BUDGET_EXTENSION_USD} at a time`);
     this.store.extendBudget(Math.round(amount * 100) / 100, this.clock());
+    this.notifyQueueChanged();
     return this.store.settings();
   }
 
   /** Starts counting today's spending from nothing. The runs keep their cost in the history. */
   resetSpending(): BoardSettings {
     this.store.resetSpending(this.clock());
+    this.notifyQueueChanged();
     return this.store.settings();
   }
 
@@ -306,6 +319,7 @@ export class BoardService {
         this.log('warn', `a listener failed on the creation of ${id}: ${messageOf(err)}`);
       }
     }
+    if (created.status === 'todo') this.notifyQueueChanged();
     return created;
   }
 
@@ -318,7 +332,9 @@ export class BoardService {
       throw new ServiceError(409, `A task that is ${task.status === 'running' ? 'running' : 'waiting for a decision'} cannot be changed; stop it first`);
     }
     const patch = buildTaskUpdatePatch(body, task, (app, a) => this.assigneeOf(app, a));
-    return toView(this.store.update(id, patch, this.clock())!);
+    const updated = toView(this.store.update(id, patch, this.clock())!);
+    if (updated.status === 'todo') this.notifyQueueChanged();
+    return updated;
   }
 
   remove(id: string): void {
@@ -460,6 +476,7 @@ export class BoardService {
     const done = outcomeOf(task, result, task.startedAt ?? now, now, false);
     if (done.status === 'awaiting_approval') return;
     this.store.update(initiativeId, { status: done.status, note: done.note, result: done.result, finishedAt: now }, now);
+    this.notifyQueueChanged();
   }
 
   // ---- goals ----
@@ -595,7 +612,10 @@ export class BoardService {
       this.store.insert({ ...draft, id: newTaskId(), createdByRunId: runId }, this.clock());
       created++;
     }
-    if (created > 0) this.log('info', `'${parent.title}' (${parent.id}) added ${created} task(s) to the board`);
+    if (created > 0) {
+      this.log('info', `'${parent.title}' (${parent.id}) added ${created} task(s) to the board`);
+      this.notifyQueueChanged();
+    }
   }
 
   /**
@@ -655,6 +675,7 @@ export class BoardService {
         }
       }
     }
+    if (closed > 0) this.notifyQueueChanged();
     return closed;
   }
 
@@ -728,6 +749,7 @@ export class BoardService {
       detail: 'Nothing was applied. Run it again when someone can sign it off.',
     });
     this.log('warn', `'${task.title}' (${task.id}) waited ${hours} h at the gate and was discarded`);
+    this.notifyQueueChanged();
   }
 
   /**
@@ -789,7 +811,10 @@ export class BoardService {
       this.store.insert(record, now, Number.isFinite(created) ? created : now);
       imported++;
     }
-    if (imported > 0) this.log('info', `imported ${imported} task(s) from the browser's board`);
+    if (imported > 0) {
+      this.log('info', `imported ${imported} task(s) from the browser's board`);
+      this.notifyQueueChanged();
+    }
     return { imported, skipped };
   }
 
@@ -836,11 +861,7 @@ export class BoardService {
       .catch((err) => this.log('warn', `could not record the end of ${task.id}: ${messageOf(err)}`))
       .finally(() => {
         clearInterval(heartbeat);
-        try {
-          this.store.releasePathLease(task.id, this.owner);
-        } catch {
-          // Store may already be closed
-        }
+        this.safeReleasePathLease(task.id);
         stopWatching();
         this.live.delete(task.id);
         if (this.live.size === 0) {
@@ -909,6 +930,16 @@ export class BoardService {
     });
   }
 
+  private notifyQueueChanged(): void {
+    for (const listener of this.queueChangedListeners) {
+      try {
+        listener();
+      } catch (err) {
+        this.log('warn', `a queue listener failed: ${messageOf(err)}`);
+      }
+    }
+  }
+
   private notifySettled(event: SettledEvent): void {
     if (this.live.size === 0) setPrimarySlmBusy(false);
     for (const listener of this.settledListeners) {
@@ -959,6 +990,7 @@ export class BoardService {
       // Best effort: the run's outcome never depends on linking its artifacts
     }
     this.store.update(id, { status: done.status, note: done.note, result: done.result, artifactIds, finishedAt: now }, this.clock());
+    this.safeReleasePathLease(id);
     if (done.envBlocked) raiseEnvBlockedAlert(this.alerts, task, done.note);
     else this.alerts?.resolve(`env-blocked:${id}`);
     if (done.status === 'awaiting_approval') {
@@ -1084,6 +1116,7 @@ export class BoardService {
       this.log('warn', `could not plan follow-up work for '${parent.title}' (${id}): ${messageOf(err)}`);
     } finally {
       this.planningIds.delete(id);
+      this.notifyQueueChanged();
     }
   }
 
@@ -1099,6 +1132,15 @@ export class BoardService {
     this.closeRun(id, 'cancelled', note, now);
     this.store.releasePathLease(id);
     this.store.update(id, { status: task.assignee ? 'todo' : 'backlog', note, finishedAt: now }, now);
+    this.notifyQueueChanged();
+  }
+
+  private safeReleasePathLease(id: string): void {
+    try {
+      this.store.releasePathLease(id, this.owner);
+    } catch {
+      // Store may already be closed
+    }
   }
 
   private closeRun(taskId: string, status: string, detail: string, now: number): void {
@@ -1107,10 +1149,6 @@ export class BoardService {
   }
 
   // ---- helpers ----
-
-
-
-
 
   private require(id: string): TaskRecord {
     const task = this.store.get(id);
@@ -1121,11 +1159,6 @@ export class BoardService {
   private insert(record: NewTaskRecord): TaskRecord {
     return this.store.insert(record, this.clock());
   }
-
-
-
-
-
 
   /** `null` clears the assignee. An agent must be one the application can run on its own. */
   private assigneeOf(app: string, raw: unknown): Assignee | null {

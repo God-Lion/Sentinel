@@ -162,6 +162,7 @@ async function settingsRoutes({ rq, deps, tasks }: BoardRequest) {
   if (route === 'GET /api/board/settings') return sendJson(res, 200, { settings: tasks.settings() });
   if (route === 'PUT /api/board/settings') {
     const settings = tasks.saveSettings(await readJson(req));
+    autopilot?.wake();
     return sendJson(res, 200, { settings, autopilot: autopilot?.status() });
   }
   // A person changed what Autopilot may spend: it looks for work now, not at its next tick

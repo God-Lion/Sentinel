@@ -547,5 +547,124 @@ describe('Autopilot', () => {
         await fs.rm(dir, { recursive: true, force: true });
       }
     });
+
+    it('immediately picks up queued To Do tasks on creation, move to todo, human run completion, and enabling autopilot without waiting for tickMs', async () => {
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'autopilot-wake-'));
+      try {
+        const real = new BoardStore(path.join(dir, 'board.db'));
+        const l = new FakeLauncher();
+        const b = new BoardService({ store: real, launcher: l, artifactsOf: async () => [], log: () => undefined });
+        b.saveSettings({ autopilotEnabled: false, autoDerive: false });
+        // Huge tickMs ensures only event-driven wakeups can trigger pickup
+        const auto = new Autopilot({ board: b, store: real, launcher: l, tickMs: 1e9, followUpMs: 10, log: () => undefined });
+        auto.start();
+        try {
+          const until = async (check: () => boolean) => {
+            for (let i = 0; i < 200 && !check(); i++) await new Promise((r) => setTimeout(r, 10));
+            expect(check()).toBe(true);
+          };
+
+          // 1. Existing todo task starts immediately once Autopilot is switched on
+          const first = b.create('godlion', { description: 'First', assignee: { kind: 'team' } });
+          expect(real.running()).toEqual([]);
+          b.saveSettings({ autopilotEnabled: true });
+          await until(() => real.get(first.id)?.status === 'running');
+          l.finish(first.id, { report: done as never });
+          await b.settled();
+
+          // 2. Newly created todo task starts immediately when nothing is running
+          const second = b.create('godlion', { description: 'Second', assignee: { kind: 'team' } });
+          await until(() => real.get(second.id)?.status === 'running');
+          l.finish(second.id, { report: done as never });
+          await b.settled();
+
+          // 3. Backlog task moved to todo starts immediately when nothing is running
+          const third = b.create('godlion', { description: 'Third' });
+          expect(third.status).toBe('backlog');
+          b.update(third.id, { status: 'todo' });
+          await until(() => real.get(third.id)?.status === 'running');
+          l.finish(third.id, { report: done as never });
+          await b.settled();
+
+          // 4. When a human-started run finishes, Autopilot immediately picks up the next queued todo task
+          b.saveSettings({ autopilotEnabled: false });
+          const manual = b.create('godlion', { description: 'Manual', assignee: { kind: 'team' } });
+          const queued = b.create('godlion', { description: 'Queued after manual', assignee: { kind: 'team' } });
+          b.run(manual.id, 'human');
+          b.saveSettings({ autopilotEnabled: true });
+          expect(real.get(queued.id)?.status).toBe('todo');
+          l.finish(manual.id, { report: done as never });
+          await until(() => real.get(queued.id)?.status === 'running');
+          l.finish(queued.id, { report: done as never });
+          await b.settled();
+          expect(real.get(queued.id)?.status).toBe('done');
+        } finally {
+          auto.stop();
+          real.close();
+        }
+      } finally {
+        await fs.rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('re-checks the queue when a task enters To Do while a tick is already in flight', async () => {
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'autopilot-reentrant-'));
+      try {
+        const real = new BoardStore(path.join(dir, 'board.db'));
+        const l = new FakeLauncher();
+        const b = new BoardService({ store: real, launcher: l, artifactsOf: async () => [], log: () => undefined });
+        b.saveSettings({ autopilotEnabled: true, autoDerive: false });
+        let releaseIdle!: () => void;
+        let idleEntered = false;
+        const auto = new Autopilot({
+          board: b,
+          store: real,
+          launcher: l,
+          tickMs: 1e9,
+          followUpMs: 10,
+          onIdle: () =>
+            new Promise<void>((resolve) => {
+              idleEntered = true;
+              releaseIdle = resolve;
+            }),
+          log: () => undefined,
+        });
+        auto.start();
+        try {
+          const until = async (check: () => boolean) => {
+            for (let i = 0; i < 200 && !check(); i++) await new Promise((r) => setTimeout(r, 10));
+            expect(check()).toBe(true);
+          };
+          await until(() => idleEntered);
+          // A task is queued while tick() is awaiting onIdle()
+          const task = b.create('godlion', { description: 'Arrived during tick', assignee: { kind: 'team' } });
+          releaseIdle();
+          await until(() => real.get(task.id)?.status === 'running');
+          l.finish(task.id, { report: done as never });
+          await b.settled();
+          expect(real.get(task.id)?.status).toBe('done');
+        } finally {
+          auto.stop();
+          real.close();
+        }
+      } finally {
+        await fs.rm(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('slot resilience', () => {
+    it('continues to the next eligible To Do task in the same tick when the top task fails its pre-flight env probe', async () => {
+      on();
+      const blocked = todo({
+        title: 'Blocked by env',
+        priority: 2,
+        envProbes: [{ kind: 'command', command: '__definitely_missing_binary_xyz_123__' }],
+      });
+      const ready = todo({ title: 'Ready', priority: 1 });
+      await tick();
+      expect(store.get(blocked.id)?.status).toBe('blocked_by_env');
+      expect(store.running().map((t) => t.id)).toEqual([ready.id]);
+    });
   });
 });
