@@ -281,6 +281,16 @@ export async function* readChatStream(body: ReadableStream<Uint8Array>, now: () 
   );
 }
 
+function compactToolsForRetry(tools: any[] | undefined): any[] | undefined {
+  if (!tools || tools.length === 0) return tools;
+  return tools.map((t) => ({
+    ...t,
+    function: t.function
+      ? { ...t.function, description: String(t.function.description ?? '').slice(0, 120) }
+      : t.function,
+  }));
+}
+
 async function remediateLocalContextOverflow(opts: {
   baseUrl: string;
   key: string;
@@ -288,28 +298,29 @@ async function remediateLocalContextOverflow(opts: {
   initialErrText: string;
   toolsChars: number;
   maxOutputTokens?: number;
-  makeBody: (msgs: any[]) => any;
+  makeBody: (msgs: any[], retry?: boolean) => any;
   abortSignal?: AbortSignal;
 }): Promise<Response> {
-  const candidateWindows = [8192, 4096, 2560];
+  const candidateWindows = [12288, 8192, 4096];
   let errText = opts.initialErrText;
   let currentMessages = opts.initialMessages;
 
   for (let attempt = 0; attempt < 3; attempt++) {
     const prevChars = totalMessageChars(currentMessages);
     const ctxMatch = /"n_ctx":\s*(\d+)/.exec(errText) || /available context size \((\d+) tokens\)/.exec(errText);
+    const effectiveToolsChars = opts.toolsChars > 4000 ? Math.floor(opts.toolsChars * 0.5) : opts.toolsChars;
     let retryCharBudget: number;
     let labelTokens: number;
 
     if (attempt === 0 && ctxMatch) {
       const detectedCtx = Number(ctxMatch[1]);
-      const safeRetryTokenBudget = Math.max(1024, detectedCtx - (opts.maxOutputTokens || 1024) - 256);
-      retryCharBudget = Math.max(1000, Math.floor(safeRetryTokenBudget * 3.2) - opts.toolsChars);
+      const safeRetryTokenBudget = Math.max(1024, detectedCtx - Math.min(opts.maxOutputTokens || 1024, 1024) - 256);
+      retryCharBudget = Math.max(1000, Math.floor(safeRetryTokenBudget * 3.0) - effectiveToolsChars);
       labelTokens = detectedCtx;
     } else {
       const candidateCtx = candidateWindows[Math.min(attempt, candidateWindows.length - 1)];
-      const outReserve = Math.min(opts.maxOutputTokens || 1024, Math.floor(candidateCtx / 3));
-      const windowBudget = Math.max(800, Math.floor((candidateCtx - outReserve - 256) * 3.0) - opts.toolsChars);
+      const outReserve = Math.min(opts.maxOutputTokens || 1024, Math.floor(candidateCtx / 4), 1024);
+      const windowBudget = Math.max(800, Math.floor((candidateCtx - outReserve - 256) * 2.8) - effectiveToolsChars);
       const shrunkBudget = prevChars > 800 ? Math.max(800, Math.floor(prevChars * 0.6)) : 800;
       retryCharBudget = Math.min(windowBudget, shrunkBudget);
       labelTokens = candidateCtx;
@@ -323,7 +334,7 @@ async function remediateLocalContextOverflow(opts: {
     const retryRes = await fetch(`${opts.baseUrl}/chat/completions`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${opts.key}` },
-      body: JSON.stringify(opts.makeBody(currentMessages)),
+      body: JSON.stringify(opts.makeBody(currentMessages, true)),
       signal: opts.abortSignal,
     });
 
@@ -407,13 +418,13 @@ export class DeepSeekLlm extends BaseLlm {
       messages = pruneMessagesForContext(messages, initialCharBudget);
     }
 
-    const makeBody = (msgs: any[]) => {
+    const makeBody = (msgs: any[], retry = false) => {
       const b: any = {
         model: this.model,
         messages: msgs,
-        tools,
+        tools: retry && toolsChars > 4000 ? compactToolsForRetry(tools) : tools,
         temperature: cfg.temperature,
-        max_tokens: cfg.maxOutputTokens,
+        max_tokens: retry && cfg.maxOutputTokens ? Math.min(cfg.maxOutputTokens, 1024) : cfg.maxOutputTokens,
       };
       if (!local && cfg.responseMimeType === 'application/json') b.response_format = { type: 'json_object' };
       if (streaming) {

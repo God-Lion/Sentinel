@@ -278,9 +278,10 @@ export async function callOllama(
 
   // A slot on the small model: background work never takes the last one, and a person is never made to queue for long
   const lane = laneOf(options);
+  const decisionWaitMs = Math.max(1500, Number(process.env.SECONDARY_SLM_DECISION_WAIT_MS) || 4000);
   const admission = await getSlmScheduler().acquire('secondary', lane, {
     ...(options.signal && { signal: options.signal }),
-    maxWaitMs: Math.min(timeoutMs, lane === 'decision' ? 1500 : timeoutMs),
+    maxWaitMs: Math.min(timeoutMs, lane === 'decision' ? decisionWaitMs : timeoutMs),
     queue: true,
   });
   if (!admission.ok) {
