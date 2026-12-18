@@ -169,13 +169,17 @@ describe('the path policy', () => {
     ['keys/id_rsa', 'private keys'],
     ['.ssh/authorized_keys', 'SSH'],
     ['node_modules/left-pad/index.js', 'installed dependencies'],
+    ['src/core/models/types.ts', 'core model type'],
+    ['src/core/models/index.ts', 'core model type'],
+    ['src/core/config/env.ts', 'core environment exports'],
+    ['src/core/server/index.ts', 'core API server entrypoint'],
   ])('denies %s outright', (file, reason) => {
     const verdict = evaluatePath(file);
     expect(verdict).toMatchObject({ decision: 'DENY', riskScore: 1 });
     expect(verdict.reason).toContain(reason);
   });
 
-  it.each(['.env', '.env.local', '.env.production', 'config/credentials.secret.env', 'config/db_credentials.secret', 'src/secrets/vault.ts', 'prod.env'])(
+  it.each(['.env', '.env.local', '.env.production', 'config/credentials.secret.env', 'config/db_credentials.secret', 'src/secrets/vault.ts', 'prod.env', 'tsconfig.json'])(
     'requires elevation for %s',
     (file) => {
       expect(evaluatePath(file)).toMatchObject({ decision: 'REQUIRE_ELEVATION', riskScore: 0.85 });

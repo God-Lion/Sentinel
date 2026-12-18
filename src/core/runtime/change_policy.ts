@@ -81,6 +81,9 @@ const DENY_PATHS: Array<{ test: RegExp; reason: string }> = [
   { test: /(^|\/)\.ssh(\/|$)/, reason: 'SSH configuration and keys are never changed by an agent' },
   { test: /(^|\/)(id_rsa|id_dsa|id_ecdsa|id_ed25519)$|\.(pem|key|p12|pfx|jks|keystore)$/, reason: 'private keys and certificates are never written by an agent' },
   { test: /(^|\/)node_modules(\/|$)/, reason: 'installed dependencies are not edited by hand' },
+  { test: /(^|\/)src\/core\/models\/(types|index)\.ts$/, reason: 'core model type and barrel definitions are protected from agent shadowing' },
+  { test: /(^|\/)src\/core\/config\/env\.ts$/, reason: 'core environment exports are protected from agent modification' },
+  { test: /(^|\/)src\/core\/server\/index\.ts$/, reason: 'the core API server entrypoint is protected from agent modification' },
 ];
 
 /** `.env` and `.env.<anything>` except the committed examples; `*.env` too. */
@@ -90,6 +93,7 @@ const ELEVATE_PATHS: Array<{ test: RegExp; reason: string }> = [
   { test: ENV_FILE, reason: 'environment files hold credentials and need a human to change them' },
   { test: /credentials|secret/, reason: 'files named for credentials or secrets need a human to change them' },
   { test: /(^|\/)actuation\.ya?ml$/, reason: 'the policy for what Seraph may do to the house is the owner\'s to change' },
+  { test: /(^|\/)tsconfig\.json$/, reason: 'TypeScript compiler configuration changes require human elevation' },
 ];
 
 export interface PathVerdict {
