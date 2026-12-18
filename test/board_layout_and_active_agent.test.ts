@@ -264,6 +264,8 @@ describe('BoardScreen horizontal Kanban rail & active-agent layout contracts', (
 
     expect(mc).toContain("MISSION_CONTROL_DENSITY_KEY = 'studio-mission-control-density'");
     expect(mc).toContain("data-testid='mission-density-toggle'");
+    expect(mc).toContain("data-testid='mission-telemetry-ribbon'");
+    expect(mc).toContain("data-testid='executive-brief-accordion'");
     expect(mc).toContain("data-testid='codebase-picker-toggle'");
     expect(mc).toContain("data-testid='composer-advanced-accordion'");
     expect(mc).toContain("data-testid='workspace-tools-toggle'");
@@ -277,5 +279,14 @@ describe('BoardScreen horizontal Kanban rail & active-agent layout contracts', (
 
     expect(tracker).toContain("data-testid='pipeline-stages-toggle'");
     expect(tracker).toContain('defaultCollapsed');
+
+    const artifacts = readUi('components/ArtifactsHubCard.tsx');
+    expect(artifacts).toContain('DEFAULT_VISIBLE_ARTIFACTS = 6');
+    expect(artifacts).toContain("data-testid='artifacts-show-all-toggle'");
+    expect(artifacts).toContain('stripMarkdown(art.content)');
+
+    const app = readUi('App.tsx');
+    expect(app).toContain('top: 0');
+    expect(app).toContain("aria-label='Open live logs'");
   });
 });

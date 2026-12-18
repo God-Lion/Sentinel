@@ -305,7 +305,8 @@ export const App: React.FC = () => {
           position='sticky'
           elevation={0}
           sx={{
-            backgroundColor: 'rgba(3, 7, 18, 0.7)',
+            top: 0,
+            backgroundColor: 'rgba(3, 7, 18, 0.78)',
             backdropFilter: 'blur(20px)',
             borderBottom: '1px solid',
             borderColor: 'divider',
@@ -526,14 +527,15 @@ export const App: React.FC = () => {
                   <CheckCircleRoundedIcon sx={{ fontSize: 20, color: 'success.main' }} />
                 </Tooltip>
 
-                <Tooltip title={`${logs.length} sanitized log events. Click to open the live log.`}>
-                  <Chip
-                    icon={<TerminalRoundedIcon sx={{ fontSize: 16 }} />}
-                    label={`Logs: ${logs.length}`}
+                <Tooltip title={`${logs.length} sanitized log events (CWE-532). Click to open live logs.`}>
+                  <IconButton
                     size='small'
+                    aria-label='Open live logs'
                     onClick={() => setLogsOpen(true)}
-                    sx={{ backgroundColor: '#1E293B', color: '#94A3B8', cursor: 'pointer' }}
-                  />
+                    sx={{ color: '#94A3B8', '&:hover': { color: '#F8FAFC' } }}
+                  >
+                    <TerminalRoundedIcon fontSize='small' />
+                  </IconButton>
                 </Tooltip>
               </Box>
             </Toolbar>

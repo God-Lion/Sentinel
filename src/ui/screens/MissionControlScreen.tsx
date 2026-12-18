@@ -110,7 +110,9 @@ export const MissionControlScreen: React.FC = () => {
   const isCalm = density === 'calm';
   const [codebaseExpanded, setCodebaseExpanded] = useState(!isCalm);
   const [advancedExpanded, setAdvancedExpanded] = useState(!isCalm);
+  const [briefExpanded, setBriefExpanded] = useState(!isCalm);
   const prd =useAgentPipelineStore((state) => state.prd);
+  const brief = useAgentPipelineStore((state) => state.brief);
   const architectureSpec = useAgentPipelineStore((state) => state.architectureSpec);
   const qualityGate = useAgentPipelineStore((state) => state.qualityGate);
   const logCount = useAgentPipelineStore((state) => state.logs.length);
@@ -129,6 +131,7 @@ export const MissionControlScreen: React.FC = () => {
     const warRoom = next === 'war-room';
     setCodebaseExpanded(warRoom);
     setAdvancedExpanded(warRoom);
+    setBriefExpanded(warRoom);
     setToolsExpanded(warRoom);
   };
 
@@ -354,7 +357,6 @@ export const MissionControlScreen: React.FC = () => {
         </Box>
 
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
-          <ModelDispatcherStrip density={density} />
           <ToggleButtonGroup
             data-testid='mission-density-toggle'
             size='small'
@@ -377,34 +379,37 @@ export const MissionControlScreen: React.FC = () => {
             <ToggleButton value='calm'>Calm Dispatch</ToggleButton>
             <ToggleButton value='war-room'>War Room</ToggleButton>
           </ToggleButtonGroup>
-
-        {qualityGate && (
-          <Paper
-            elevation={0}
-            sx={{
-              p: 1.5,
-              px: 2.5,
-              borderRadius: '12px',
-              border: '1px solid',
-              borderColor: qualityGate.passed ? 'success.main' : 'warning.main',
-              backgroundColor: qualityGate.passed ? 'rgba(16, 185, 129, 0.08)' : 'rgba(245, 158, 11, 0.08)',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 2,
-            }}
-          >
-            <AssignmentTurnedInRoundedIcon sx={{ color: qualityGate.passed ? 'success.main' : 'warning.main' }} />
-            <Box>
-              <Typography variant='caption' sx={{ textTransform: 'uppercase', fontWeight: 700, color: qualityGate.passed ? 'success.light' : 'warning.light' }}>
-                Quality Gate Status
-              </Typography>
-              <Typography variant='subtitle2' sx={{ fontWeight: 800, color: qualityGate.passed ? 'success.main' : 'warning.main' }}>
-                Zero-Trust: {qualityGate.zeroTrustAuditPassed ? 'PASSED' : 'FLAGGED'} &bull; Tests: {!qualityGate.testValidationPassed ? 'FAILED' : qualityGate.verificationSkipped ? 'NOT RUN' : 'PASSED'}{qualityGate.filesChanged !== undefined && <> &bull; Files: {qualityGate.filesChanged}</>}
-              </Typography>
-            </Box>
-          </Paper>
-        )}
         </Box>
+      </Box>
+
+      {/* Single low-contrast telemetry ribbon: dual-model SLM strip + compact Quality Gate pill */}
+      <Box
+        data-testid='mission-telemetry-ribbon'
+        sx={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: 1.5,
+          px: 1.75,
+          py: 1,
+          borderRadius: '14px',
+          border: '1px solid rgba(148, 163, 184, 0.14)',
+          backgroundColor: 'rgba(15, 23, 42, 0.45)',
+        }}
+      >
+        <ModelDispatcherStrip density={density} />
+        {qualityGate && (
+          <Chip
+            data-testid='mission-quality-gate-pill'
+            size='small'
+            icon={<AssignmentTurnedInRoundedIcon sx={{ fontSize: 15 }} />}
+            color={qualityGate.passed ? 'success' : 'warning'}
+            variant='outlined'
+            label={`Gate: ${qualityGate.zeroTrustAuditPassed ? 'Zero-Trust OK' : 'Flagged'} · Tests: ${!qualityGate.testValidationPassed ? 'Failed' : qualityGate.verificationSkipped ? 'Not run' : 'Passed'}${qualityGate.filesChanged !== undefined ? ` · ${qualityGate.filesChanged} files` : ''}`}
+            sx={{ fontWeight: 700, fontSize: '0.72rem' }}
+          />
+        )}
       </Box>
 
       {dispatched && (
@@ -998,7 +1003,30 @@ export const MissionControlScreen: React.FC = () => {
         </Box>
       </Paper>
 
-            <ExecutiveBriefCard />
+            {brief && (
+              <Accordion
+                data-testid='executive-brief-accordion'
+                expanded={briefExpanded}
+                onChange={(_e, exp) => setBriefExpanded(exp)}
+                disableGutters
+                elevation={0}
+                sx={{
+                  borderRadius: '16px !important',
+                  border: '1px solid rgba(148, 163, 184, 0.14)',
+                  backgroundColor: 'background.paper',
+                  '&:before': { display: 'none' },
+                }}
+              >
+                <AccordionSummary expandIcon={<ExpandMoreRoundedIcon />}>
+                  <Typography variant='subtitle2' sx={{ fontWeight: 700 }}>
+                    Executive & Governance Briefing
+                  </Typography>
+                </AccordionSummary>
+                <AccordionDetails sx={{ p: 0 }}>
+                  <ExecutiveBriefCard />
+                </AccordionDetails>
+              </Accordion>
+            )}
       {/* PRD and Architecture Spec Accordions */}
       {(prd || architectureSpec) && (
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>

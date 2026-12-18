@@ -43,8 +43,11 @@ import { useTaskBoardStore } from '../hooks/useTaskBoardStore.js';
 import { taskIdOf } from '../data/taskLinks.js';
 import type { MnemoryArtifact, MnemoryArtifactEdit } from '../../profiles/shared/mnemory_types.js';
 import { copyToClipboard } from '../utils/clipboard.js';
+import { stripMarkdown } from '../utils/markdown.js';
 import type { Catalog } from '../../core/server/catalog.js';
 import { agentOptions, resolveAgent, sameAgent, type AgentDisplay } from '../data/agentDirectory.js';
+
+export const DEFAULT_VISIBLE_ARTIFACTS = 6;
 
 /** The agent an artifact is attributed to when the studio itself saves it. */
 const STUDIO_AGENT_ID = 'corporate-matrix-studio';
@@ -122,8 +125,9 @@ export const ArtifactsHubCard: React.FC<HubProps> = ({ onUseInTask, onCreateTask
   const [saveError, setSaveError] = useState<string | null>(null);
   const [copyFeedback, setCopyFeedback] = useState(false);
 
-  // History Drawer State
+  // History Drawer State & density cap
   const [historyArtifact, setHistoryArtifact] = useState<MnemoryArtifact | null>(null);
+  const [showAllArtifacts, setShowAllArtifacts] = useState(false);
 
   useEffect(() => {
     refreshArtifacts();
@@ -371,34 +375,33 @@ export const ArtifactsHubCard: React.FC<HubProps> = ({ onUseInTask, onCreateTask
           </Typography>
         </Box>
       ) : (
-        <Grid container spacing={2.5}>
-          {filteredArtifacts.map((art) => {
+        <>
+        <Grid container spacing={2}>
+          {(showAllArtifacts ? filteredArtifacts : filteredArtifacts.slice(0, DEFAULT_VISIBLE_ARTIFACTS)).map((art) => {
             const creator = display(art.createdBy || art.agentId);
             const editor = display(art.lastEditedBy || art.createdBy || art.agentId);
             const isMultiEditor = art.lastEditedBy && art.lastEditedBy !== (art.createdBy || art.agentId);
             const version = art.version || 1;
+            const preview = stripMarkdown(art.content).replace(/\s+/g, ' ').trim();
 
             return (
-              <Grid key={art.artifactId} size={{ xs: 12, md: 6, lg: 4 }}>
+              <Grid key={art.artifactId} size={{ xs: 12, md: 6 }}>
                 <Paper
                   elevation={0}
                   onClick={() => selectArtifact(art)}
                   sx={{
-                    p: 2.25,
+                    p: 2,
                     height: '100%',
                     display: 'flex',
                     flexDirection: 'column',
-                    borderRadius: '16px',
-                    border: '1px solid',
-                    borderColor: 'rgba(255, 255, 255, 0.08)',
-                    background: 'rgba(15, 23, 42, 0.65)',
+                    borderRadius: '14px',
+                    border: '1px solid rgba(148, 163, 184, 0.14)',
+                    background: 'rgba(15, 23, 42, 0.55)',
                     backdropFilter: 'blur(12px)',
                     cursor: 'pointer',
-                    transition: 'all 0.2s ease-in-out',
+                    transition: 'border-color 0.2s ease-in-out',
                     '&:hover': {
-                      transform: 'translateY(-2px)',
-                      borderColor: 'rgba(129, 140, 248, 0.5)',
-                      boxShadow: '0 8px 24px rgba(0, 0, 0, 0.4)',
+                      borderColor: 'rgba(129, 140, 248, 0.42)',
                     },
                   }}
                 >
@@ -493,7 +496,7 @@ export const ArtifactsHubCard: React.FC<HubProps> = ({ onUseInTask, onCreateTask
                       fontSize: '0.82rem',
                     }}
                   >
-                    {art.content.replace(/^#+\s+/gm, '')}
+                    {preview}
                   </Typography>
 
                   {/* Tags */}
@@ -580,6 +583,21 @@ export const ArtifactsHubCard: React.FC<HubProps> = ({ onUseInTask, onCreateTask
             );
           })}
         </Grid>
+        {filteredArtifacts.length > DEFAULT_VISIBLE_ARTIFACTS && (
+          <Box sx={{ display: 'flex', justifyContent: 'center', mt: 2 }}>
+            <Button
+              data-testid='artifacts-show-all-toggle'
+              size='small'
+              variant='outlined'
+              color='inherit'
+              onClick={() => setShowAllArtifacts((v) => !v)}
+              sx={{ borderColor: 'rgba(148, 163, 184, 0.25)', fontSize: '0.78rem' }}
+            >
+              {showAllArtifacts ? `Show fewer (${DEFAULT_VISIBLE_ARTIFACTS})` : `Show all (${filteredArtifacts.length})`}
+            </Button>
+          </Box>
+        )}
+        </>
       )}
 
       {/* Artifact Reader Drawer */}
