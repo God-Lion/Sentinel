@@ -17,6 +17,7 @@ import type { DailyLogWriter } from '../server/log_writer.js';
 import { presenceSettings, startPresence, type PresenceRuntime } from './runtime.js';
 import { attachVoiceSocket } from '../voice/ws.js';
 import { attachLocalSttSocket } from '../voice/local_stt_ws.js';
+import { attachChatSocket } from '../chat/ws.js';
 import { attachPresenceSocket } from './ws.js';
 
 export function startServerPresence(options: {
@@ -56,6 +57,7 @@ export function serveSockets(
 ): void {
   const { presence, gateway, authenticate } = options;
   if (presence) attachPresenceSocket(server, { authenticate, runtime: () => presence });
+  attachChatSocket(server, { gateway, authenticate });
   if (gateway && !/^(0|off|false|no|disabled?)$/i.test(process.env.PIPELINE_VOICE?.trim() ?? '')) {
     attachVoiceSocket(server, {
       gateway,

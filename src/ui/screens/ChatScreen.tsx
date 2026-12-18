@@ -33,6 +33,7 @@ import { useVoiceSession, type VoiceTurnMeta } from '../hooks/useVoiceSession.js
 import { AgentPipelinePath } from '../routes/path.js';
 import { ApiError, errorMessage } from '../services/apiClient.js';
 import {
+  chatWsClient,
   deleteConversation,
   downloadConversation,
   getConversation,
@@ -41,6 +42,7 @@ import {
   showVersion,
   updateConversation,
   type ChatMessage,
+  type ChatTransportState,
   type Conversation,
 } from '../services/chatApi.js';
 
@@ -139,6 +141,12 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({ serverHealth, logCount, 
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(false);
   const [orbOpen, setOrbOpen] = useState(false);
   const [dockHeight, setDockHeight] = useState(DOCK_BASE_HEIGHT + 20);
+  const [transportState, setTransportState] = useState<ChatTransportState>('connecting');
+
+  useEffect(() => chatWsClient.subscribeState(setTransportState), []);
+  useEffect(() => {
+    chatWsClient.setConversation(urlId);
+  }, [urlId]);
 
   // Artifacts attached as context for the next message
   const [attachedIds, setAttachedIds] = useState<string[]>([]);
@@ -598,6 +606,19 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({ serverHealth, logCount, 
           detail={activeStageLabel}
           progress={determinateProgress}
         />
+
+        {(transportState === 'reconnecting' || transportState === 'fallback') && (
+          <Box sx={{ display: 'flex', justifyContent: 'center', py: 0.5, px: 2 }}>
+            <Chip
+              data-testid='chat-transport-badge'
+              size='small'
+              variant='outlined'
+              color={transportState === 'reconnecting' ? 'warning' : 'default'}
+              label={transportState === 'reconnecting' ? 'Chat WS reconnecting…' : 'Chat using HTTP fallback'}
+              sx={{ height: 22, fontSize: '0.7rem' }}
+            />
+          </Box>
+        )}
 
         {/* 3. Scrollable Single-Column Main Canvas */}
         <Box

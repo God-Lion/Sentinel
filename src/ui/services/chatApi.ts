@@ -1,7 +1,9 @@
 import { ApiError, apiHeaders, apiJson, apiUrl } from './apiClient.js';
+import { chatWsClient, ChatWsUnavailableError, type ChatTransportState } from './chatWsClient.js';
 import type { ChatMessage, Conversation } from '../../core/chat/store.js';
 
-export type { ChatMessage, Conversation };
+export type { ChatMessage, ChatTransportState, Conversation };
+export { chatWsClient };
 
 /** Which saved conversation a turn belongs to (the server sends it first, so a new chat is known before its answer is). */
 export interface ChatMeta {
@@ -48,11 +50,23 @@ export function parseSseFrame(frame: string): { event: string; data: any } | und
 }
 
 /**
- * Sends a chat message and calls `onToken` with each piece of the answer as the assistant writes it. Resolves with the final reply, which
- * is authoritative: the streamed text is provisional and the caller replaces it with `reply`. A server that does not stream answers in one
- * JSON body, which is handled the same way (no `onToken` calls, just the reply).
+ * Sends a chat message over `/api/chat/ws` when live, falling back automatically to `POST /api/chat` (SSE/JSON)
+ * if WebSockets are unavailable or blocked. Calls `onToken` with each piece of the answer as the assistant writes it,
+ * and resolves with the authoritative final reply.
  */
 export async function sendChat(message: string, onToken: (delta: string) => void, options: SendOptions = {}): Promise<ChatReply> {
+  if (typeof WebSocket !== 'undefined' && typeof window !== 'undefined') {
+    try {
+      return await chatWsClient.sendTurn(message, onToken, options);
+    } catch (err) {
+      if (!(err instanceof ChatWsUnavailableError)) throw err;
+      // Fall through to HTTP SSE/JSON transport when WS is unavailable
+    }
+  }
+  return sendChatHttp(message, onToken, options);
+}
+
+async function sendChatHttp(message: string, onToken: (delta: string) => void, options: SendOptions = {}): Promise<ChatReply> {
   const { signal } = options;
   let res: Response;
   try {
