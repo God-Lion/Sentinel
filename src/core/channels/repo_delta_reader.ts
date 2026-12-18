@@ -26,15 +26,15 @@ const defaultGit: GitExec = async (root, args) =>
 
 /** Matches questions asking about recent code/repo updates, commits, or the last update. */
 const CODEBASE_UPDATE_REGEX =
-  /\b(?:what(?:'s|\s+is|\s+was|\s+are|\s+were|\s+have\s+been)?|any|do\s+you\s+have|tell\s+me\s+about|show\s+me|give\s+me)\b.*\b(?:updates?|changes?|changelog|commits?|pushes?|release\s+notes?)\b.*\b(?:code(?:base)?|repo(?:sitory)?|git|branch|yourself|your\s+code|last\s+update|recently)\b|\b(?:what(?:'s|\s+was)\s+(?:in\s+|about\s+)?(?:your\s+|the\s+)?(?:last|latest|recent)\s+(?:code\s+)?update|what\s+(?:changed|did\s+i\s+(?:just\s+)?push)\s+(?:in\s+(?:the\s+|your\s+)?(?:code(?:base)?|repo))?|update\s+from\s+your\s+code(?:base)?)\b/i;
+  /\b(?:what(?:'s|\s+is|\s+was|\s+are|\s+were|\s+have\s+been)?|any|do\s+you\s+have|tell\s+me\s+about|show\s+me|give\s+me)\b.*\b(?:updates?|changes?|changelog|commits?|pushes?|release\s+notes?)\b.*\b(?:code(?:base)?|repo(?:sitory)?|git|branch|yourself|your\s+code|last\s+update|recently)\b|\b(?:what(?:'s|\s+is|\s+was)\s+(?:in\s+|about\s+)?(?:your\s+|the\s+)?(?:new|last|latest|recent)\s+(?:code\s+)?update(?:\s+you\s+(?:got|received))?|(?:receiv(?:ed|ing)|got)\s+(?:a\s+new\s+|an\s+|the\s+)?update\b|what\s+(?:was|is)\s+(?:the\s+|that\s+)?(?:new\s+|latest\s+|last\s+)?update\s+about\b|what\s+(?:changed|did\s+i\s+(?:just\s+)?push)\s+(?:in\s+(?:the\s+|your\s+)?(?:code(?:base)?|repo))?|update\s+from\s+your\s+code(?:base)?)\b/i;
 
 /** Matches short continuation replies pointing back at the codebase ("On your codebase.", "Your code."). */
 const CODEBASE_CONTINUATION_REGEX =
   /^(?:on\s+|in\s+|about\s+|from\s+)?(?:your\s+|the\s+|my\s+)?(?:code(?:base)?|repo(?:sitory)?|git(?:\s+history)?)(?:\s+(?:updates?|changes?))?[.!\s]*$/i;
 
-/** Matches requests asking Seraph to synthesize memory/history/lessons into daily-help or roadmap ideas. */
+/** Matches requests asking Seraph to inspect or synthesize memory/history/lessons into daily-help or roadmap ideas. */
 const MEMORY_SYNTHESIS_REGEX =
-  /\b(?:analy[sz]e|review|check|read|use|synthesi[sz]e|pull|look\s+(?:at|through))\b.*\b(?:history|memor(?:y|ies)|lessons?|notes?)\b.*\b(?:ideas?|help|daily|roadmap|suggestions?|recommend\w*|improv\w*|plan|brainstorm)\b|\b(?:daily[- ]help\s+ideas?|ideas?\s+(?:to\s+help\s+me|from\s+(?:my|our)\s+(?:history|memory)))\b/i;
+  /\b(?:analy[sz]e|review|check|read|use|synthesi[sz]e|pull|look\s+(?:at|through))\b.*\b(?:history|memor(?:y|ies)|lessons?|notes?)\b.*\b(?:ideas?|help|daily|roadmap|suggestions?|recommend\w*|improv\w*|plan|brainstorm)\b|\b(?:recommend\w*|suggest\w*|ideas?)\b.*\b(?:history|memor(?:y|ies)|lessons?)\b|\b(?:what(?:'s|\s+is|\s+are)\s+in\s+(?:your|my|our)\s+(?:persistent\s+)?memor(?:y|ies)|show\s+(?:me\s+)?(?:your|my)\s+memor(?:y|ies)|what\s+(?:lessons?|memor(?:y|ies))\s+(?:do\s+you\s+have|are\s+saved))\b|\b(?:daily[- ]help\s+ideas?|ideas?\s+(?:to\s+help\s+me|from\s+(?:my|our)\s+(?:history|memory)))\b/i;
 
 /** Matches questions asking about the Graphify code/knowledge graph, chart, seed, or stats. */
 const GRAPHIFY_QUERY_REGEX =
@@ -513,11 +513,31 @@ export async function buildMemorySynthesisBrief(options: {
   }
 
   try {
-    for (const l of getLessonStore().recent(root, 4)) {
+    const store = getLessonStore();
+    let list = store.recent(root, 4);
+    if (list.length === 0) {
+      for (const ws of store.workspaces()) {
+        list = [...list, ...store.recent(ws, 4)].slice(0, 4);
+        if (list.length >= 4) break;
+      }
+    }
+    for (const l of list) {
       lessons.push(`${l.title}: ${l.text.replace(/\s+/g, ' ').trim().slice(0, 120)}`);
     }
   } catch {
     // Optional lessons
+  }
+
+  let lastFailedRun: string | undefined;
+  try {
+    const failed = getImprovementStore()
+      .recentRunsAll(10)
+      .find((r) => /fail|rollback|rolled_back|error/i.test(r.status));
+    if (failed) {
+      lastFailedRun = `${failed.profile} — ${(failed.title ?? failed.initiativeId).replace(/\s+/g, ' ').trim().slice(0, 100)} (${failed.status})`;
+    }
+  } catch {
+    // Optional improvement store
   }
 
   try {
@@ -558,8 +578,11 @@ export async function buildMemorySynthesisBrief(options: {
 
   const mdLines = [
     '**Grounded Memory & History Synthesis**',
-    ...(memories.length ? ['', '**Memories:**', ...memories.map((m) => `- ${m}`)] : []),
-    ...(lessons.length ? ['', '**Recent Lessons:**', ...lessons.map((l) => `- ${l}`)] : []),
+    '',
+    memories.length ? '**Memories (`memory.db`):**' : '**Memories (`memory.db`):** (none saved yet)',
+    ...memories.map((m) => `- ${m}`),
+    ...(lessons.length ? ['', '**Recent Lessons (`lessons.db`):**', ...lessons.map((l) => `- ${l}`)] : []),
+    ...(lastFailedRun ? ['', `**Last Failed / Rolled-Back Run (\`improvement.db\`):** ${lastFailedRun}`] : []),
     ...(recentTasks.length ? ['', '**Recent Board Tasks:**', ...recentTasks.map((t) => `- \`${t.id}\` (${t.status}): ${t.title}`)] : []),
     ...(artifacts.length ? ['', '**Recent Artifacts:**', ...artifacts.map((a) => `- \`${a.id}\`: ${a.title}`)] : []),
     '',

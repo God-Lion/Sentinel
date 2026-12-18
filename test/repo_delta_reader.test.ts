@@ -59,12 +59,20 @@ describe('Grounded Repo Delta Reader & Read-First Memory Synthesis', () => {
       'what was about your last update?',
       'I mean wha do you have an update from your codebase?',
       'what changed in the repo recently?',
+      "Could you tell me what's the new update you received?",
+      "No, you've been receiving an update. Could you tell me what was about?",
     ]) {
       expect(isCodebaseUpdateQuery(q), q).toBe(true);
       expect(isStateLookup(q, ['overview', 'recent']), q).toBe(false);
     }
     expect(isCodebaseContinuation('On your codebase.', 'Which area did you want an update on?')).toBe(true);
-    expect(isMemorySynthesisQuery('Analyze my history and memory and bring daily-help ideas')).toBe(true);
+    for (const mq of [
+      'Analyze my history and memory and bring daily-help ideas',
+      'What is in your memory?',
+      "What could you recommend me, Buzz, on your history? Buzz, on your what's in your memory?",
+    ]) {
+      expect(isMemorySynthesisQuery(mq), mq).toBe(true);
+    }
   });
 
   it('answers codebase update queries with real git SHAs and files instead of board counts or boilerplate', async () => {
