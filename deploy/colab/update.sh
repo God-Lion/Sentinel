@@ -181,6 +181,19 @@ if [ -z "$(git config user.email 2>/dev/null || true)" ]; then
   git config user.email "${GIT_BOT_EMAIL}"
   echo "✔ Set repo git user.email=${GIT_BOT_EMAIL}"
 fi
+if [ "$(git config --bool push.autoSetupRemote 2>/dev/null || true)" != "true" ]; then
+  git config push.autoSetupRemote true
+  echo "✔ Set repo git push.autoSetupRemote=true"
+fi
+if command -v gh >/dev/null 2>&1; then
+  GH_TOK="${PIPELINE_GH_TOKEN:-$(read_env_var PIPELINE_GH_TOKEN)}"
+  [ -n "${GH_TOK}" ] || GH_TOK="${GH_TOKEN:-$(read_env_var GH_TOKEN)}"
+  if [ -n "${GH_TOK}" ]; then
+    GH_TOKEN="${GH_TOK}" gh auth setup-git >/dev/null 2>&1 || true
+  elif gh auth status >/dev/null 2>&1; then
+    gh auth setup-git >/dev/null 2>&1 || true
+  fi
+fi
 
 if [ "${REFRESH_GRAPH}" -eq 1 ]; then
   if ! python3 -c "import graphify" >/dev/null 2>&1; then

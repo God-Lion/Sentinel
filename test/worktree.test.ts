@@ -5,6 +5,7 @@ import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { commitStaged, createWorktree, hasStagedChanges, removeWorktree, stageChanges } from '../src/core/runtime/worktree.js';
+import { buildGitPushArgs, resolveGitHubToken } from '../src/core/execution/pr_lifecycle.js';
 
 const run = promisify(execFile);
 const git = (cwd: string, ...args: string[]) => run('git', args, { cwd }).then((r) => r.stdout.trim());
@@ -135,5 +136,34 @@ describe('the ephemeral worktree', () => {
     const tree = await createWorktree(repo, wt, 'agent/task-1');
     expect(tree.dependenciesLinked).toBe(false);
     await removeWorktree(tree, { keepBranch: false });
+  });
+
+  it('pushes a synthetic-brain worktree commit to a remote and builds token-authenticated push args', async () => {
+    const bare = await fs.mkdtemp(path.join(os.tmpdir(), 'wt-remote-'));
+    try {
+      await git(bare, 'init', '--bare', '-q');
+      await git(repo, 'remote', 'add', 'origin', bare);
+      await git(repo, 'config', 'push.autoSetupRemote', 'true');
+
+      const tree = await createWorktree(repo, wt, 'agent/test-push');
+      await fs.writeFile(path.join(wt, 'a.txt'), 'remote push test\n');
+      await stageChanges(tree);
+      await commitStaged(tree, 'test: push as synthetic-brain');
+      await git(wt, 'push');
+
+      expect(await git(bare, 'log', 'agent/test-push', '-1', '--format=%an <%ae>')).toBe(
+        'synthetic-brain <synthetic-brain@users.noreply.github.com>'
+      );
+      await removeWorktree(tree, { keepBranch: true });
+    } finally {
+      await fs.rm(bare, { recursive: true, force: true });
+    }
+
+    expect(resolveGitHubToken({ PIPELINE_GH_TOKEN: 'tok_pipe', GH_TOKEN: 'tok_gh' })).toBe('tok_pipe');
+    expect(resolveGitHubToken({ GH_TOKEN: 'tok_gh' })).toBe('tok_gh');
+    const authArgs = buildGitPushArgs('agent/task-1', 'tok_pipe');
+    expect(authArgs[0]).toBe('-c');
+    expect(authArgs[1]).toContain('http.https://github.com/.extraheader=AUTHORIZATION: basic ');
+    expect(authArgs.slice(2)).toEqual(['push', '-u', 'origin', 'agent/task-1']);
   });
 });

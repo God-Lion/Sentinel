@@ -22,6 +22,21 @@ export interface PublishInput {
   emit: (e: ServerEvent) => void;
 }
 
+export function resolveGitHubToken(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const token = (env.PIPELINE_GH_TOKEN || env.GH_TOKEN || env.GITHUB_TOKEN || '').trim();
+  return token || undefined;
+}
+
+export function buildGitPushArgs(branch: string, token?: string): string[] {
+  const args: string[] = [];
+  if (token) {
+    const basic = Buffer.from(`x-access-token:${token}`, 'utf8').toString('base64');
+    args.push('-c', `http.https://github.com/.extraheader=AUTHORIZATION: basic ${basic}`);
+  }
+  args.push('push', '-u', 'origin', branch);
+  return args;
+}
+
 /** Returns whether a commit was made on the branch (the caller then keeps the branch when it removes the worktree). */
 export async function publishWorktree(input: PublishInput): Promise<boolean> {
   const { id, title, worktree, runRoot, originalRoot, branch, report, emit } = input;
@@ -39,11 +54,17 @@ export async function publishWorktree(input: PublishInput): Promise<boolean> {
     log('info', `Blast radius: ${blast.tier}${reasons}`);
     await commitStaged(worktree, `Auto-generated changes for task ${id}`);
     committed = true;
+    const ghToken = resolveGitHubToken();
     try {
-      await execFileAsync('git', ['push', '-u', 'origin', branch], { cwd: runRoot });
+      await execFileAsync('git', buildGitPushArgs(branch, ghToken), {
+        cwd: runRoot,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+      });
     } catch (pushErr: any) {
+      const rawMsg = String(pushErr.stderr || pushErr.message).split('\n')[0];
+      const safeMsg = ghToken ? rawMsg.replaceAll(ghToken, '***') : rawMsg;
       report.pullRequest = { branch, note: 'committed locally, push skipped', tier: blast.tier, tierReasons: blast.reasons };
-      log('warn', `Committed on local branch ${branch}; push skipped: ${String(pushErr.stderr || pushErr.message).split('\n')[0]}`);
+      log('warn', `Committed on local branch ${branch}; push skipped: ${safeMsg}`);
       return committed;
     }
     log('info', `Pushed changes to ${branch}. Creating Pull Request...`);
@@ -60,9 +81,7 @@ export async function publishWorktree(input: PublishInput): Promise<boolean> {
         `### Mutated Files:`,
         ...(report.mutatedFiles ?? []).map((f: string) => `- ${f}`),
       ].join('\n');
-      const ghEnv = process.env.PIPELINE_GH_TOKEN
-        ? { ...process.env, GH_TOKEN: process.env.PIPELINE_GH_TOKEN }
-        : process.env;
+      const ghEnv = ghToken ? { ...process.env, GH_TOKEN: ghToken } : process.env;
       const prCmd = await execFileAsync(
         'gh',
         ['pr', 'create', '--title', `[${agentName}] ${title || id}`, '--body', prBody],
