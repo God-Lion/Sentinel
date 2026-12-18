@@ -8,6 +8,7 @@
  * Why they exist: a stage used to keep only the agent's prose and fill everything else from fixed text in the YAML, so
  * the acceptance criteria the engineer was held to were the same for every initiative.
  */
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { OutputSchema } from '../pipelines/engine.js';
 
@@ -476,4 +477,217 @@ export function registerHandoffSchema(name: string, schema: z.ZodType | OutputSc
   } else {
     handoffSchemas[name] = defineOutputSchema(schema as z.ZodType);
   }
+}
+
+// ============================================================================
+// Prompt Caching: Static Prefix / Dynamic Suffix Splitting & Context Guardrails
+// ============================================================================
+
+/** Boundary separating the immutable cacheable prefix from volatile per-run / per-turn state. */
+export const HANDOFF_DYNAMIC_DELIMITER = '\n\n<!-- HANDOFF_DYNAMIC_CONTEXT -->\n\n';
+
+const CHARS_PER_TOKEN = 2.8;
+const DEFAULT_CONTEXT_TOKENS = 32_768;
+const DEFAULT_OUTPUT_RESERVE = 2048;
+const DEFAULT_PREFIX_SHARE = 0.45;
+
+function normalizeText(raw: string): string {
+  return raw
+    .replace(/\r\n/g, '\n')
+    .replace(/[ \t]+$/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function canonicalizeValue(value: unknown): unknown {
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'string') return normalizeText(value);
+  if (Array.isArray(value)) return value.map(canonicalizeValue);
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === 'object') {
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const v = (value as Record<string, unknown>)[key];
+      if (v !== undefined) sorted[key] = canonicalizeValue(v);
+    }
+    return sorted;
+  }
+  return value;
+}
+
+/**
+ * Deterministic serializer: sorts object keys recursively and normalizes line endings and trailing
+ * whitespace so retries and parallel branches never bust prompt-cache prefix hashes.
+ */
+export function canonicalSerialize(value: unknown): string {
+  if (typeof value === 'string') return normalizeText(value);
+  return JSON.stringify(canonicalizeValue(value));
+}
+
+/** Deterministic SHA-256 hex digest of a canonical static prefix + optional tool schema catalog. */
+export function computePrefixHash(staticPrefix: string, tools?: unknown): string {
+  const payload = canonicalSerialize({
+    prefix: normalizeText(staticPrefix),
+    tools: tools ?? null,
+  });
+  return createHash('sha256').update(payload).digest('hex');
+}
+
+export interface HandoffDynamicContext {
+  runId?: string;
+  stage?: string;
+  variables?: Record<string, unknown>;
+  journalDelta?: string;
+  recentErrors?: string[];
+  conversationState?: string;
+}
+
+export interface HandoffPromptInput {
+  /** Immutable role identity / system instructions. */
+  roleIdentity: string;
+  /** Profile or workflow invariants that stay constant across runs. */
+  workflowInvariants?: string | Record<string, unknown>;
+  /** Static repo/workspace rules (e.g. protected paths, conventions). */
+  workspaceRules?: string | Record<string, unknown>;
+  /** Tool schemas attached to the request (included in `prefixHash` and budget accounting). */
+  toolSchemas?: unknown[];
+  /** Volatile per-run / per-turn state placed strictly after the cache breakpoint. */
+  dynamicContext?: HandoffDynamicContext;
+  /** Override context window in tokens; defaults to LOCAL_LLM_* / OLLAMA_CONTEXT_LENGTH / 32768. */
+  maxContextTokens?: number;
+  /** Tokens reserved for model output (default 2048). */
+  maxOutputTokens?: number;
+  /** Fraction of prompt character budget allocated to the static prefix (default 0.45). */
+  prefixShare?: number;
+}
+
+export interface CacheableHandoffPrompt {
+  staticPrefix: string;
+  dynamicSuffix: string;
+  combined: string;
+  prefixHash: string;
+  budget: {
+    maxContextTokens: number;
+    maxPromptChars: number;
+    toolsChars: number;
+    prefixChars: number;
+    suffixChars: number;
+    prefixTrimmed: boolean;
+    suffixTrimmed: boolean;
+  };
+}
+
+function clampSection(text: string, maxChars: number, label: string): { text: string; trimmed: boolean } {
+  if (text.length <= maxChars) return { text, trimmed: false };
+  if (maxChars <= 64) return { text: text.slice(0, Math.max(0, maxChars)), trimmed: true };
+  const notice = `\n[...${label} clipped to context budget...]`;
+  const keep = Math.max(0, maxChars - notice.length);
+  const head = Math.floor(keep * 0.7);
+  const tail = keep - head;
+  return {
+    text: `${text.slice(0, head)}${notice}\n${text.slice(text.length - tail)}`,
+    trimmed: true,
+  };
+}
+
+function formatBlock(heading: string, value: string | Record<string, unknown> | undefined): string | null {
+  if (value === undefined) return null;
+  const serialized = typeof value === 'string' ? normalizeText(value) : canonicalSerialize(value);
+  if (!serialized) return null;
+  return `## ${heading}\n${serialized}`;
+}
+
+/**
+ * Splits a handoff prompt into an immutable cacheable static prefix and a volatile dynamic suffix,
+ * enforcing per-tier context-budget guardrails before attaching cacheable blocks.
+ */
+export function buildCacheableHandoffPrompt(
+  input: HandoffPromptInput,
+  env: NodeJS.ProcessEnv = process.env
+): CacheableHandoffPrompt {
+  const maxContextTokens =
+    input.maxContextTokens ??
+    (Number(env.LOCAL_LLM_MAX_CONTEXT_TOKENS || env.LOCAL_LLM_CONTEXT_LENGTH || env.OLLAMA_CONTEXT_LENGTH) ||
+      DEFAULT_CONTEXT_TOKENS);
+  const maxOutputTokens = input.maxOutputTokens ?? DEFAULT_OUTPUT_RESERVE;
+  const promptTokenBudget = Math.max(1024, maxContextTokens - maxOutputTokens - 512);
+  const toolsChars = input.toolSchemas?.length ? canonicalSerialize(input.toolSchemas).length : 0;
+  const maxPromptChars = Math.max(1200, Math.floor(promptTokenBudget * CHARS_PER_TOKEN) - toolsChars);
+
+  const prefixShare = Math.min(0.8, Math.max(0.2, input.prefixShare ?? DEFAULT_PREFIX_SHARE));
+  const maxPrefixChars = Math.max(400, Math.floor(maxPromptChars * prefixShare));
+
+  const rawPrefixParts = [
+    normalizeText(input.roleIdentity),
+    formatBlock('Workflow Invariants', input.workflowInvariants),
+    formatBlock('Workspace Rules', input.workspaceRules),
+  ].filter((part): part is string => Boolean(part));
+  const rawPrefix = rawPrefixParts.join('\n\n');
+  const clampedPrefix = clampSection(rawPrefix, maxPrefixChars, 'static prefix');
+
+  const dyn = input.dynamicContext;
+  const rawSuffixParts: string[] = [];
+  if (dyn) {
+    if (dyn.runId || dyn.stage) {
+      rawSuffixParts.push(
+        `## Run Context\n${canonicalSerialize({
+          ...(dyn.runId ? { runId: dyn.runId } : {}),
+          ...(dyn.stage ? { stage: dyn.stage } : {}),
+        })}`
+      );
+    }
+    if (dyn.variables && Object.keys(dyn.variables).length > 0) {
+      rawSuffixParts.push(`## Stage Variables\n${canonicalSerialize(dyn.variables)}`);
+    }
+    if (dyn.journalDelta?.trim()) {
+      rawSuffixParts.push(`## Workspace Journal Delta\n${normalizeText(dyn.journalDelta)}`);
+    }
+    if (dyn.recentErrors?.length) {
+      rawSuffixParts.push(`## Recent Errors\n${dyn.recentErrors.map((e) => `- ${normalizeText(e)}`).join('\n')}`);
+    }
+    if (dyn.conversationState?.trim()) {
+      rawSuffixParts.push(`## Conversation State\n${normalizeText(dyn.conversationState)}`);
+    }
+  }
+  const rawSuffix = rawSuffixParts.join('\n\n');
+  const remainingForSuffix = Math.max(400, maxPromptChars - clampedPrefix.text.length);
+  const clampedSuffix = clampSection(rawSuffix, remainingForSuffix, 'dynamic suffix');
+
+  const combined = clampedSuffix.text
+    ? `${clampedPrefix.text}${HANDOFF_DYNAMIC_DELIMITER}${clampedSuffix.text}`
+    : clampedPrefix.text;
+  const prefixHash = computePrefixHash(clampedPrefix.text, input.toolSchemas);
+
+  return {
+    staticPrefix: clampedPrefix.text,
+    dynamicSuffix: clampedSuffix.text,
+    combined,
+    prefixHash,
+    budget: {
+      maxContextTokens,
+      maxPromptChars,
+      toolsChars,
+      prefixChars: clampedPrefix.text.length,
+      suffixChars: clampedSuffix.text.length,
+      prefixTrimmed: clampedPrefix.trimmed,
+      suffixTrimmed: clampedSuffix.trimmed,
+    },
+  };
+}
+
+/** Splits a system prompt containing `HANDOFF_DYNAMIC_DELIMITER` into its static prefix and dynamic suffix. */
+export function splitHandoffSystemPrompt(systemText: string): {
+  staticPrefix: string;
+  dynamicSuffix: string;
+  hasSplit: boolean;
+} {
+  const idx = systemText.indexOf(HANDOFF_DYNAMIC_DELIMITER);
+  if (idx < 0) {
+    return { staticPrefix: systemText, dynamicSuffix: '', hasSplit: false };
+  }
+  return {
+    staticPrefix: systemText.slice(0, idx),
+    dynamicSuffix: systemText.slice(idx + HANDOFF_DYNAMIC_DELIMITER.length),
+    hasSplit: true,
+  };
 }

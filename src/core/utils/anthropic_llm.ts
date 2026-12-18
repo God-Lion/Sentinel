@@ -3,6 +3,7 @@
  * joins the failover ring without another dependency.
  */
 import { BaseLlm, type BaseLlmConnection, type LlmRequest, type LlmResponse } from '@google/adk';
+import { computePrefixHash, splitHandoffSystemPrompt } from '../app/handoffs.js';
 import { ProviderHttpError, parseRetryAfterHeader } from '../config/model_ring.js';
 import { toOpenAiTools } from './deepseek_llm.js';
 
@@ -79,6 +80,45 @@ export function toAnthropicTools(req: LlmRequest): any[] | undefined {
   }));
 }
 
+export interface AnthropicSystemBlock {
+  type: 'text';
+  text: string;
+  cache_control?: { type: 'ephemeral' };
+}
+
+const DEFAULT_ANTHROPIC_CACHE_MIN_CHARS = 1024;
+
+/**
+ * Formats Anthropic's `system` field with `cache_control: { type: 'ephemeral' }` on the static prefix
+ * boundary when the prompt has an explicit handoff split or meets the caching size threshold.
+ * Dynamic suffix content stays outside the cache breakpoint.
+ */
+export function buildAnthropicSystemPayload(
+  systemText: string,
+  options: { forceCache?: boolean; minCacheChars?: number; env?: NodeJS.ProcessEnv } = {}
+): { system: string | AnthropicSystemBlock[]; staticPrefix: string; cacheEnabled: boolean } {
+  const env = options.env ?? process.env;
+  const { staticPrefix, dynamicSuffix, hasSplit } = splitHandoffSystemPrompt(systemText);
+  if (/^(off|false|0|no)$/i.test(env.PIPELINE_PROMPT_CACHE?.trim() ?? '')) {
+    return { system: systemText, staticPrefix, cacheEnabled: false };
+  }
+  const envMin = Number(env.PIPELINE_ANTHROPIC_CACHE_MIN_CHARS);
+  const minChars =
+    options.minCacheChars ??
+    (Number.isFinite(envMin) && envMin >= 0 ? envMin : DEFAULT_ANTHROPIC_CACHE_MIN_CHARS);
+  const cacheEnabled = Boolean(options.forceCache || hasSplit || staticPrefix.length >= minChars);
+  if (!cacheEnabled) {
+    return { system: systemText, staticPrefix, cacheEnabled: false };
+  }
+  const blocks: AnthropicSystemBlock[] = [
+    { type: 'text', text: staticPrefix, cache_control: { type: 'ephemeral' } },
+  ];
+  if (dynamicSuffix) {
+    blocks.push({ type: 'text', text: dynamicSuffix });
+  }
+  return { system: blocks, staticPrefix, cacheEnabled: true };
+}
+
 export class AnthropicLlm extends BaseLlm {
   static override readonly supportedModels = [/^claude-.*/];
   private apiKey?: string;
@@ -102,15 +142,31 @@ export class AnthropicLlm extends BaseLlm {
 
     const { system, messages } = toAnthropicMessages(req);
     const jsonOnly = cfg.responseMimeType === 'application/json';
+    const rawTools = toAnthropicTools(req);
+    const { staticPrefix: baseStatic, dynamicSuffix: baseDynamic, hasSplit } = splitHandoffSystemPrompt(system);
+    const staticWithJson = jsonOnly ? [baseStatic, JSON_ONLY].filter(Boolean).join('\n\n') : baseStatic;
+    const assembledSystem = hasSplit && baseDynamic
+      ? `${staticWithJson}\n\n<!-- HANDOFF_DYNAMIC_CONTEXT -->\n\n${baseDynamic}`
+      : staticWithJson;
+    const sysPayload = assembledSystem
+      ? buildAnthropicSystemPayload(assembledSystem, { forceCache: cfg.promptCache === true })
+      : { system: '', staticPrefix: '', cacheEnabled: false };
+    const prefixHash = computePrefixHash(sysPayload.staticPrefix, rawTools);
+
+    // When prompt caching is active, mark the last tool schema with an ephemeral breakpoint too
+    const tools =
+      sysPayload.cacheEnabled && rawTools?.length
+        ? rawTools.map((t, i) => (i === rawTools.length - 1 ? { ...t, cache_control: { type: 'ephemeral' as const } } : t))
+        : rawTools;
+
     const body: any = {
       model: this.model,
       max_tokens: cfg.maxOutputTokens ?? DEFAULT_MAX_TOKENS,
       messages,
-      tools: toAnthropicTools(req),
+      tools,
       temperature: cfg.temperature,
     };
-    const systemText = jsonOnly ? [system, JSON_ONLY].filter(Boolean).join('\n\n') : system;
-    if (systemText) body.system = systemText;
+    if (sysPayload.system) body.system = sysPayload.system;
 
     const res = await fetch(`${this.baseUrl}/v1/messages`, {
       method: 'POST',
@@ -133,9 +189,19 @@ export class AnthropicLlm extends BaseLlm {
       else if (block.type === 'tool_use') parts.push({ functionCall: { id: block.id, name: block.name, args: block.input ?? {} } });
     }
     const usage = data.usage;
+    const cacheCreation = Number(usage?.cache_creation_input_tokens ?? 0);
+    const cacheRead = Number(usage?.cache_read_input_tokens ?? 0);
+    if (cacheCreation > 0 || cacheRead > 0) {
+      console.log(`[PromptCache] anthropic prefixHash=${prefixHash.slice(0, 12)} cache_read=${cacheRead} cache_created=${cacheCreation}`);
+    }
     yield {
       content: { role: 'model', parts },
-      customMetadata: { provider: 'anthropic' },
+      customMetadata: {
+        provider: 'anthropic',
+        prefixHash,
+        ...(cacheCreation > 0 && { cacheCreationInputTokens: cacheCreation }),
+        ...(cacheRead > 0 && { cacheReadInputTokens: cacheRead }),
+      },
       usageMetadata: usage && {
         promptTokenCount: usage.input_tokens,
         candidatesTokenCount: usage.output_tokens,

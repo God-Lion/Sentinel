@@ -4,6 +4,7 @@
  * (Groq, OpenRouter, Hugging Face, Cerebras, Mistral, Cloudflare Workers AI) — they all speak the same wire format.
  */
 import { BaseLlm, type BaseLlmConnection, type LlmRequest, type LlmResponse } from '@google/adk';
+import { computePrefixHash, splitHandoffSystemPrompt } from '../app/handoffs.js';
 import { ProviderHttpError, parseRetryAfterHeader } from '../config/model_ring.js';
 import { SlmRefusedError, currentLane, engineForBaseUrl, getSlmScheduler, markQueuedForModel } from '../models/slm_lanes.js';
 
@@ -53,7 +54,16 @@ export function toOpenAiMessages(req: LlmRequest): any[] {
   const sys = (req.config as any)?.systemInstruction;
   const sysText =
     typeof sys === 'string' ? sys : (sys?.parts ?? []).map((p: any) => p.text ?? '').join('\n');
-  if (sysText) msgs.push({ role: 'system', content: sysText });
+  if (sysText) {
+    const { staticPrefix, dynamicSuffix, hasSplit } = splitHandoffSystemPrompt(sysText);
+    if (hasSplit && dynamicSuffix) {
+      // Keep the immutable static prefix strictly at index 0 for OpenAI/DeepSeek/Ollama KV prefix caching
+      msgs.push({ role: 'system', content: staticPrefix });
+      msgs.push({ role: 'system', content: dynamicSuffix });
+    } else {
+      msgs.push({ role: 'system', content: sysText });
+    }
+  }
   let n = 0;
   for (const c of req.contents ?? []) {
     const parts: any[] = c.parts ?? [];
@@ -191,8 +201,10 @@ function completion(msg: any, usage?: any): LlmResponse {
     }
     parts.push({ functionCall: { id: tc.id, name: tc.function.name, args } });
   }
+  const cacheReadTokens = Number(usage?.prompt_tokens_details?.cached_tokens ?? usage?.prompt_cache_hit_tokens ?? 0);
   return {
     content: { role: 'model', parts },
+    ...(cacheReadTokens > 0 && { customMetadata: { cacheReadInputTokens: cacheReadTokens } }),
     usageMetadata: usage && {
       promptTokenCount: usage.prompt_tokens,
       candidatesTokenCount: usage.completion_tokens,
@@ -446,6 +458,8 @@ export class DeepSeekLlm extends BaseLlm {
     const initialCharBudget = Math.max(1500, Math.floor(promptTokenBudget * 2.8) - toolsChars);
 
     let messages = toOpenAiMessages(req);
+    const sysStaticPrefix = messages[0]?.role === 'system' && typeof messages[0].content === 'string' ? messages[0].content : '';
+    const prefixHash = computePrefixHash(sysStaticPrefix, tools);
     if (local) {
       messages = pruneMessagesForContext(messages, initialCharBudget);
     }
@@ -513,7 +527,14 @@ export class DeepSeekLlm extends BaseLlm {
       );
     }
     // Which provider answered travels with the response, so the token meter can price each call by who made it
-    const tag = (r: LlmResponse): LlmResponse => ({ ...r, customMetadata: { ...(r as { customMetadata?: object }).customMetadata, provider: this.provider } }) as LlmResponse;
+    const tag = (r: LlmResponse): LlmResponse => {
+      const existing = (r as { customMetadata?: Record<string, unknown> }).customMetadata ?? {};
+      const cacheRead = Number(existing.cacheReadInputTokens ?? 0);
+      if (cacheRead > 0 && !(r as { partial?: boolean }).partial) {
+        console.log(`[PromptCache] ${this.provider} prefixHash=${prefixHash.slice(0, 12)} cache_read=${cacheRead}`);
+      }
+      return { ...r, customMetadata: { ...existing, provider: this.provider, prefixHash } } as LlmResponse;
+    };
     if (streaming && res.body) {
       for await (const r of readChatStream(res.body)) yield tag(r);
       return;
