@@ -8,6 +8,7 @@
   "scripts": {
     "start": "node scripts/start.mjs",
     "colab:update": "bash deploy/colab/update.sh",
+    "colab:github-ssh": "bash deploy/colab/setup_github_ssh.sh",
     "session:export": "tsx scripts/export_session_bundle.ts",
     "board:reconcile": "tsx scripts/reconcile_board.ts",
     "dev": "vite",

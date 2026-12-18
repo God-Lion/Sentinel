@@ -107,6 +107,20 @@ if [ -z "${BRANCH}" ]; then
   fi
 fi
 
+SSH_REMOTE_VAL="${PIPELINE_GIT_SSH_REMOTE:-$(read_env_var PIPELINE_GIT_SSH_REMOTE)}"
+if [ "${SSH_REMOTE_VAL}" = "1" ]; then
+  mkdir -p "${HOME}/.ssh"
+  touch "${HOME}/.ssh/known_hosts"
+  if ! grep -q "github.com" "${HOME}/.ssh/known_hosts" 2>/dev/null; then
+    ssh-keyscan -t ed25519,rsa github.com >> "${HOME}/.ssh/known_hosts" 2>/dev/null || true
+  fi
+  CUR_ORIGIN="$(git remote get-url origin 2>/dev/null || true)"
+  if [[ "${CUR_ORIGIN}" =~ ^https://github\.com/([^/]+/[^/.]+)(\.git)?$ ]]; then
+    git remote set-url origin "git@github.com:${BASH_REMATCH[1]}.git"
+    echo "✔ Switched origin remote to git@github.com:${BASH_REMATCH[1]}.git"
+  fi
+fi
+
 echo "▶ Updating ${REPO_ROOT} from origin/${BRANCH}..."
 OLD_HEAD="$(git rev-parse HEAD)"
 git fetch origin "${BRANCH}"
