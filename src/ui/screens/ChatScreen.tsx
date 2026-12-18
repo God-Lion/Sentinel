@@ -50,6 +50,9 @@ export interface ChatScreenProps {
   serverHealth?: ServerHealthSummary | null;
   logCount?: number;
   onOpenLogs?: () => void;
+  githubAuthState?: 'disconnected' | 'pending_device' | 'authenticated' | 'error';
+  githubLogin?: string;
+  onOpenGithubAuth?: () => void;
 }
 
 interface UiMessage {
@@ -123,7 +126,14 @@ const NEW_CHAT = '__new__';
 const POLL_MS = 2000;
 const SEARCH_DEBOUNCE_MS = 250;
 
-export const ChatScreen: React.FC<ChatScreenProps> = ({ serverHealth, logCount, onOpenLogs }) => {
+export const ChatScreen: React.FC<ChatScreenProps> = ({
+  serverHealth,
+  logCount,
+  onOpenLogs,
+  githubAuthState,
+  githubLogin,
+  onOpenGithubAuth,
+}) => {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const urlId = params.get('c');
@@ -624,6 +634,9 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({ serverHealth, logCount, 
           serverHealth={serverHealth}
           logCount={logCount}
           onOpenLogs={onOpenLogs}
+          githubAuthState={githubAuthState}
+          githubLogin={githubLogin}
+          onOpenGithubAuth={onOpenGithubAuth}
           onNavigate={(path) => navigate(path)}
         />
 

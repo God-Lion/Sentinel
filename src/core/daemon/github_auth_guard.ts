@@ -90,13 +90,13 @@ export const defaultGitHubAuthRunner: GitHubAuthRunner = {
   },
 };
 
-function resolveGhHostsPath(homeDir: string, env: NodeJS.ProcessEnv): string {
+export function resolveGhHostsPath(homeDir: string, env: NodeJS.ProcessEnv): string {
   const xdg = env.XDG_CONFIG_HOME?.trim();
   if (xdg) return path.join(xdg, 'gh', 'hosts.yml');
   return path.join(homeDir, '.config', 'gh', 'hosts.yml');
 }
 
-function resolveDriveSecretsDir(env: NodeJS.ProcessEnv, explicit?: string): string {
+export function resolveDriveSecretsDir(env: NodeJS.ProcessEnv, explicit?: string): string {
   return explicit ?? env.PIPELINE_DRIVE_SECRETS_DIR?.trim() ?? path.join(DEFAULT_DRIVE_ROOT, 'agent_pipline_secrets');
 }
 
@@ -105,7 +105,7 @@ function resolveEnvToken(env: NodeJS.ProcessEnv): string | undefined {
   return tok || undefined;
 }
 
-async function backupHostsToDrive(ghHostsPath: string, driveSecretsDir: string): Promise<boolean> {
+export async function backupHostsToDrive(ghHostsPath: string, driveSecretsDir: string): Promise<boolean> {
   try {
     if (!(await pathExists(ghHostsPath))) return false;
     const driveParent = path.dirname(driveSecretsDir);

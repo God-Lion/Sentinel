@@ -64,3 +64,9 @@ export interface CAPModule {
   navItems?: NavItemConfig[];
   searchItems?: SearchItemConfig[];
 }
+
+export type {
+  GitHubAuthStatusResponse,
+  GitHubDeviceStartResponse,
+  GitHubDevicePollResponse,
+} from '../core/server/github_auth_service.js';

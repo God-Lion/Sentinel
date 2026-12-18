@@ -25,6 +25,7 @@ import EventRepeatRoundedIcon from '@mui/icons-material/EventRepeatRounded';
 import AutoFixHighRoundedIcon from '@mui/icons-material/AutoFixHighRounded';
 import PolicyRoundedIcon from '@mui/icons-material/PolicyRounded';
 import CheckRoundedIcon from '@mui/icons-material/CheckRounded';
+import VerifiedUserRoundedIcon from '@mui/icons-material/VerifiedUserRounded';
 import { AgentPipelinePath } from '../routes/path.js';
 
 export interface ServerHealthSummary {
@@ -48,6 +49,9 @@ export interface ChatTopHeaderProps {
   serverHealth?: ServerHealthSummary | null;
   logCount?: number;
   onOpenLogs?: () => void;
+  githubAuthState?: 'disconnected' | 'pending_device' | 'authenticated' | 'error';
+  githubLogin?: string;
+  onOpenGithubAuth?: () => void;
   onNavigate?: (path: string) => void;
 }
 
@@ -80,6 +84,9 @@ export const ChatTopHeader: React.FC<ChatTopHeaderProps> = ({
   serverHealth,
   logCount,
   onOpenLogs,
+  githubAuthState,
+  githubLogin,
+  onOpenGithubAuth,
   onNavigate,
 }) => {
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
@@ -248,6 +255,39 @@ export const ChatTopHeader: React.FC<ChatTopHeaderProps> = ({
               <TerminalRoundedIcon fontSize='small' />
             </ListItemIcon>
             <ListItemText primary={`Live logs${typeof logCount === 'number' ? ` (${logCount})` : ''}`} />
+          </MenuItem>
+        )}
+        {onOpenGithubAuth && (
+          <MenuItem
+            onClick={() => {
+              closeMenu();
+              onOpenGithubAuth();
+            }}
+          >
+            <ListItemIcon>
+              <VerifiedUserRoundedIcon
+                fontSize='small'
+                color={
+                  githubAuthState === 'authenticated'
+                    ? 'success'
+                    : githubAuthState === 'pending_device'
+                      ? 'warning'
+                      : 'inherit'
+                }
+              />
+            </ListItemIcon>
+            <ListItemText
+              primary='GitHub Auth'
+              secondary={
+                githubAuthState === 'authenticated'
+                  ? githubLogin
+                    ? `Connected (@${githubLogin})`
+                    : 'Connected'
+                  : githubAuthState === 'pending_device'
+                    ? 'Waiting for approval'
+                    : 'Not connected'
+              }
+            />
           </MenuItem>
         )}
 

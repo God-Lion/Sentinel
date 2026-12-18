@@ -552,6 +552,7 @@ export function createServer(target: InitiativeService | HostedApps | AppDirecto
     try {
       const url = new URL(req.url ?? '/', 'http://localhost');
       const isHealthCheck = req.method === 'GET' && url.pathname === '/api/health';
+      const isGithubAuthFrame = req.method === 'GET' && url.pathname === '/api/auth/github/frame';
       const isChannelWebhook = req.method === 'POST' && url.pathname.startsWith('/api/channels/webhook/');
       const isDaemonWebhook = req.method === 'POST' && url.pathname === '/api/daemon/github/webhook';
       const isExternalWebhook = isChannelWebhook || isDaemonWebhook;
@@ -562,7 +563,8 @@ export function createServer(target: InitiativeService | HostedApps | AppDirecto
         if (!isLocalRequest({ host: req.headers.host, origin: req.headers.origin, 'x-forwarded-for': req.headers['x-forwarded-for'] }, req.socket.remoteAddress)) {
           return sendJson(res, 403, { error: 'Forbidden origin' });
         }
-        if (req.headers[CLIENT_HEADER] !== 'ui') {
+        // Same-origin iframe navigations cannot attach custom headers; frame-ancestors 'self' + isLocalRequest + apiAuth protect it
+        if (!isGithubAuthFrame && req.headers[CLIENT_HEADER] !== 'ui') {
           return sendJson(res, 403, { error: `Missing ${CLIENT_HEADER} header` });
         }
         // The header above is a constant any program can send; the token is what says the caller was let in

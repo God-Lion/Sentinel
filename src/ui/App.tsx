@@ -42,6 +42,7 @@ import AutoFixHighRoundedIcon from '@mui/icons-material/AutoFixHighRounded';
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded';
 import SchoolRoundedIcon from '@mui/icons-material/SchoolRounded';
 import SmartToyRoundedIcon from '@mui/icons-material/SmartToyRounded';
+import VerifiedUserRoundedIcon from '@mui/icons-material/VerifiedUserRounded';
 
 import { BoardScreen } from './screens/BoardScreen.js';
 import { MissionControlScreen } from './screens/MissionControlScreen.js';
@@ -55,11 +56,13 @@ import { ChatScreen } from './screens/ChatScreen.js';
 import { AgentPipelinePath } from './routes/path.js';
 import { useAgentPipelineStore } from './hooks/useAgentPipelineStore.js';
 import { useActiveRunIndicator } from './hooks/useActiveRunIndicator.js';
+import { useGithubAuth } from './hooks/useGithubAuth.js';
 import { fmtMs } from './components/StatusBits.js';
 import { AgentPipelineBridge } from './services/agentPipelineBridge.js';
 import { InspectorDrawer } from './components/InspectorDrawer.js';
 import { TaskOverlays } from './components/TaskOverlays.js';
 import { SanitizedLogViewer } from './components/SanitizedLogViewer.js';
+import { GithubAuthModal } from './components/GithubAuthModal.js';
 import { ProfilePicker } from './components/ProfilePicker.js';
 import { ProfileBridge } from './services/profileApi.js';
 import { PreferencesBridge } from './services/preferencesApi.js';
@@ -224,6 +227,8 @@ export const App: React.FC = () => {
   const connectedProjectName = useAgentPipelineStore((state) => state.connectedProjectName);
   const activeRun = useActiveRunIndicator();
   const [logsOpen, setLogsOpen] = React.useState(false);
+  const [githubAuthOpen, setGithubAuthOpen] = React.useState(false);
+  const githubAuth = useGithubAuth({ autoLoad: true });
 
   const boardTabTooltip = activeRun.active
     ? `Active: ${activeRun.taskTitle || 'Task'} · ${activeRun.agentName}${activeRun.totalSteps > 0 ? ` (${activeRun.step}/${activeRun.totalSteps})` : ''} · ${fmtMs(activeRun.elapsedMs)}`
@@ -527,6 +532,33 @@ export const App: React.FC = () => {
                   <CheckCircleRoundedIcon sx={{ fontSize: 20, color: 'success.main' }} />
                 </Tooltip>
 
+                <Tooltip
+                  title={
+                    githubAuth.state === 'authenticated'
+                      ? `GitHub CLI connected${githubAuth.status?.login ? ` (@${githubAuth.status.login})` : ''}. Click to manage.`
+                      : githubAuth.state === 'pending_device'
+                        ? 'GitHub device login pending. Click to resume.'
+                        : 'GitHub CLI not authenticated. Click to sign in.'
+                  }
+                >
+                  <IconButton
+                    size='small'
+                    aria-label='GitHub CLI authentication'
+                    onClick={() => setGithubAuthOpen(true)}
+                    sx={{
+                      color:
+                        githubAuth.state === 'authenticated'
+                          ? '#34D399'
+                          : githubAuth.state === 'pending_device'
+                            ? '#FBBF24'
+                            : '#94A3B8',
+                      '&:hover': { color: '#F8FAFC' },
+                    }}
+                  >
+                    <VerifiedUserRoundedIcon fontSize='small' />
+                  </IconButton>
+                </Tooltip>
+
                 <Tooltip title={`${logs.length} sanitized log events (CWE-532). Click to open live logs.`}>
                   <IconButton
                     size='small'
@@ -589,6 +621,9 @@ export const App: React.FC = () => {
                   serverHealth={serverHealth}
                   logCount={logs.length}
                   onOpenLogs={() => setLogsOpen(true)}
+                  githubAuthState={githubAuth.state}
+                  githubLogin={githubAuth.status?.login}
+                  onOpenGithubAuth={() => setGithubAuthOpen(true)}
                 />
               }
             />
@@ -599,6 +634,11 @@ export const App: React.FC = () => {
 
         <InspectorDrawer />
         <TaskOverlays />
+        <GithubAuthModal
+          open={githubAuthOpen}
+          onClose={() => setGithubAuthOpen(false)}
+          auth={githubAuth}
+        />
         <Drawer
           anchor='right'
           open={logsOpen}

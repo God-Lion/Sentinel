@@ -16,11 +16,13 @@ import { improvementRoutes } from './improvements.js';
 import { observabilityRoutes } from './observability.js';
 import { backupRoutes } from './backups.js';
 import { sessionExportRoutes } from './session_export.js';
+import { githubAuthRoutes } from './github_auth.js';
 
 export { NEXT, APP_HEADER, type ApiContext, type ApiDeps, type ApiHandler } from './types.js';
 
 export const API_HANDLERS: readonly ApiHandler[] = [
   systemRoutes,
+  githubAuthRoutes,
   teachingRoutes,
   delegationRoutes,
   daemonRoutes,
