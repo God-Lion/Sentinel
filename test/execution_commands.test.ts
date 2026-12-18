@@ -139,10 +139,55 @@ describe('Smart Execution, Backlog Runner & Task Deduplication', () => {
     await gateway.stop();
   });
 
-  it('parses natural-language graphify refresh commands directly into run_graphify', () => {
+  it('parses natural-language, multi-clause, and voice-transcribed graphify/execution commands', () => {
     expect(parseExecutionRequest('run graphify on yourself')).toEqual({ kind: 'run_graphify' });
     expect(parseExecutionRequest('Please refresh the code graph')).toEqual({ kind: 'run_graphify' });
     expect(parseExecutionRequest('build graphify now')).toEqual({ kind: 'run_graphify' });
+    expect(parseExecutionRequest('hey, um, can you run graphify on yourself and tell me what you find?')).toEqual({ kind: 'run_graphify' });
+    expect(parseExecutionRequest('okay seraph, graphify your own codebase please')).toEqual({ kind: 'run_graphify' });
+    expect(parseExecutionRequest('uh, go ahead and run TASK-MXS12345 now')).toEqual({ kind: 'run_task', taskId: 'TASK-MXS12345' });
+    expect(parseExecutionRequest('hey, yeah, execute it now')).toEqual({ kind: 'execute_latest' });
+    expect(parseExecutionRequest('alright, kick it off', { hasRecentTask: true })).toEqual({ kind: 'execute_latest' });
+    expect(parseExecutionRequest('hey seraph, pick the best task from the backlog and run it')).toEqual({ kind: 'auto_pick' });
     expect(parseExecutionRequest('what is graphify?')).toBeUndefined();
+    expect(parseExecutionRequest('did graphify finish?')).toBeUndefined();
+    expect(parseExecutionRequest('should we run graphify?')).toBeUndefined();
+  });
+
+  it('creates and immediately starts a board task on explicit create-and-run chat/voice commands', async () => {
+    const runSpy = vi.spyOn(board, 'run');
+    const web = new WebAdapter({ timeoutMs: 15_000 });
+    const gateway = new ChannelGateway({
+      adapters: [web],
+      board,
+      launcher,
+      defaultApp: 'godlion',
+      log: () => {},
+    });
+    await gateway.start();
+
+    const reply = await web.dispatch(
+      'hey, um, create a board task to fix the typecheck error in src/foo.ts and run it now',
+      'owner',
+      { threadId: 't-create-run-1' }
+    );
+    expect(boardStore.list()).toHaveLength(1);
+    const created = boardStore.list()[0];
+    expect(created.title).toBe('fix the typecheck error in src/foo.ts');
+    expect(runSpy).toHaveBeenCalledWith(created.id, 'human');
+    expect(reply.text).toContain(created.id);
+    expect(reply.text).toMatch(/Created and started/i);
+
+    // Repeating the same create-and-run request reuses the open task instead of duplicating
+    const dupReply = await web.dispatch(
+      'make and start a task to fix the typecheck error in src/foo.ts',
+      'owner',
+      { threadId: 't-create-run-2' }
+    );
+    expect(boardStore.list()).toHaveLength(1);
+    expect(dupReply.text).toContain(created.id);
+    expect(dupReply.text).toMatch(/Reusing existing task/i);
+
+    await gateway.stop();
   });
 });

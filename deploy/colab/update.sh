@@ -188,6 +188,40 @@ ensure_env_default() {
   fi
 }
 
+enforce_env_value() {
+  local key="$1"
+  local val="$2"
+  local env_file="${REPO_ROOT}/.env"
+  [ -f "${env_file}" ] || return 0
+  local cur
+  cur="$(read_env_var "${key}")"
+  if [ "${cur}" = "${val}" ]; then
+    return 0
+  fi
+  if grep -Eq "^[[:space:]]*${key}=" "${env_file}"; then
+    python3 - "${env_file}" "${key}" "${val}" <<'PY'
+import re, sys
+from pathlib import Path
+env_path, key, val = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+lines = env_path.read_text(encoding="utf-8").splitlines()
+pat = re.compile(rf"^\s*{re.escape(key)}=")
+out = [f"{key}={val}" if pat.match(line) else line for line in lines]
+env_path.write_text("\n".join(out) + "\n", encoding="utf-8")
+PY
+    echo "✔ Enforced ${key}=${val} in .env (was: ${cur:-<empty>})"
+  else
+    echo "${key}=${val}" >> "${env_file}"
+    echo "✔ Added ${key}=${val} to .env"
+  fi
+}
+
+# Critical safety & Colab slot flags are always enforced on restart
+enforce_env_value PIPELINE_API_AUTH on
+enforce_env_value PIPELINE_SELF_IMPROVEMENT 0
+enforce_env_value PIPELINE_AUTO_HEAL 0
+enforce_env_value PIPELINE_IDLE_AUTO_EXECUTE 0
+enforce_env_value SLM_PRIMARY_SLOTS 1
+
 ensure_env_default OLLAMA_MAX_LOADED_MODELS 2
 ensure_env_default OLLAMA_CONTEXT_LENGTH 16384
 ensure_env_default OLLAMA_KV_CACHE_TYPE q8_0
@@ -199,9 +233,6 @@ ensure_env_default GODLION_ALLOWED_ROOTS "${REPO_ROOT}"
 ensure_env_default SOFTWARE_ENGINEERING_ALLOWED_ROOTS "${REPO_ROOT}"
 ensure_env_default IMPROVER_ALLOWED_ROOTS "${REPO_ROOT}"
 ensure_env_default PIPELINE_GRAPH_LIVE_REFRESH 1
-ensure_env_default PIPELINE_SELF_IMPROVEMENT 0
-ensure_env_default PIPELINE_AUTO_HEAL 0
-ensure_env_default PIPELINE_IDLE_AUTO_EXECUTE 0
 ensure_env_default PRIMARY_SLM_TIMEOUT_MS 60000
 ensure_env_default PRIMARY_SLM_FIRST_TOKEN_MS 90000
 ensure_env_default PRIMARY_SLM_STALL_MS 45000
@@ -258,16 +289,25 @@ if command -v gh >/dev/null 2>&1; then
   fi
 fi
 
-if [ "${REFRESH_GRAPH}" -eq 1 ]; then
+if [ "${REFRESH_GRAPH}" -eq 1 ] || [ ! -f "${REPO_ROOT}/graphify-out/graph.json" ]; then
+  if [ "${REFRESH_GRAPH}" -eq 0 ]; then
+    echo "▶ graphify-out/graph.json missing; building Graphify code graph..."
+  else
+    echo "▶ Refreshing Graphify code graph..."
+  fi
   if ! python3 -c "import graphify" >/dev/null 2>&1; then
     echo "▶ Installing graphifyy[mcp]..."
     (pip install -q "graphifyy[mcp]" 2>/dev/null || pip3 install -q "graphifyy[mcp]" 2>/dev/null || true)
   fi
-  echo "▶ Refreshing Graphify code graph..."
-  if command -v graphify >/dev/null 2>&1; then
-    graphify update . || true
-  elif command -v python3 >/dev/null 2>&1; then
+  if command -v python3 >/dev/null 2>&1 && python3 -c "import graphify" >/dev/null 2>&1; then
     python3 -m graphify extract src --code-only || true
+  elif command -v graphify >/dev/null 2>&1; then
+    graphify extract src --code-only || graphify update . || true
+  fi
+  if [ -f "${REPO_ROOT}/graphify-out/graph.json" ]; then
+    echo "✔ Graphify code graph ready at graphify-out/graph.json"
+  else
+    echo "⚠ graphify-out/graph.json still missing after refresh attempt."
   fi
 fi
 

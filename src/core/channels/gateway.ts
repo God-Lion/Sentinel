@@ -364,6 +364,8 @@ export class ChannelGateway {
       await handleExecutionRequest({
         req: execReq,
         board: this.board,
+        defaultApp: this.defaultApp,
+        createdBy: `${msg.channel}:${msg.userName ?? msg.userId}`,
         threadKey,
         lastAssistant,
         reply: (text, markdown) => replyToTarget({ channel: msg.channel, threadId: msg.threadId, replyTo: msg.replyTo }, text, markdown),

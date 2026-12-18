@@ -72,10 +72,15 @@ fi
 
 if [ ! -f "${REPO_ROOT}/graphify-out/graph.json" ]; then
   echo "▶ Building initial Graphify code graph..."
-  if command -v graphify >/dev/null 2>&1; then
-    graphify update . || true
-  elif command -v python3 >/dev/null 2>&1; then
+  if command -v python3 >/dev/null 2>&1 && python3 -c "import graphify" >/dev/null 2>&1; then
     python3 -m graphify extract src --code-only || true
+  elif command -v graphify >/dev/null 2>&1; then
+    graphify extract src --code-only || graphify update . || true
+  fi
+  if [ -f "${REPO_ROOT}/graphify-out/graph.json" ]; then
+    echo "✔ Built graphify-out/graph.json"
+  else
+    echo "⚠ graphify-out/graph.json was not created; run pnpm graphify:extract to inspect."
   fi
 fi
 
@@ -177,7 +182,7 @@ PRIMARY_SLM_BASE_URL=http://127.0.0.1:11434/v1
 PRIMARY_SLM_TIMEOUT_MS=60000
 PRIMARY_SLM_FIRST_TOKEN_MS=90000
 PRIMARY_SLM_STALL_MS=45000
-SLM_PRIMARY_SLOTS=2
+SLM_PRIMARY_SLOTS=1
 
 # --- Secondary Local SLM ---
 SECONDARY_SLM_MODEL=${SECONDARY_SLM_MODEL}
@@ -200,9 +205,13 @@ PIPELINE_CHAT_CONTEXT_CHARS=20000
 PIPELINE_CHAT_FOCUS_CHARS=4000
 PIPELINE_CHAT_CONTEXT_CHARS_VOICE=4000
 PIPELINE_CHAT_MAX_TOKENS=1500
-PIPELINE_VOICE_MAX_TOKENS=160
+PIPELINE_VOICE_MAX_TOKENS=260
 VOICE_SPOKEN_CHARS=450
+VOICE_BARGE_CONFIRM_MS=850
 PIPELINE_MAX_READ_CHARS=24000
+PIPELINE_RATE_LIMIT=on
+PIPELINE_RATE_LIMIT_MAX=600
+PIPELINE_RATE_LIMIT_WINDOW=60
 
 # --- Voice STT (NeMo Parakeet) & TTS (Piper) ---
 PIPELINE_VOICE=${INSTALL_VOICE_MODELS}
@@ -221,7 +230,7 @@ PIPELINE_GIT_AUTHOR_EMAIL=synthetic-brain@users.noreply.github.com
 PIPELINE_UI_HOST=0.0.0.0
 PIPELINE_UI_PORT=5173
 PIPELINE_ALLOWED_HOSTS=*
-PIPELINE_API_AUTH=off
+PIPELINE_API_AUTH=on
 EOF
   echo "✔ Wrote ${REPO_ROOT}/.env (LLM_PROVIDER=${LLM_PROVIDER_VAL})"
 fi

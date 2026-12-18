@@ -45,6 +45,7 @@ const COMMANDS: Record<string, string> = {
   '/goal': 'goal',
   '/extend': 'extend',
   '/trust': 'trust',
+  '/graphify': 'graphify',
 };
 
 export const COMMAND_REGEX = /^\/([a-z0-9_-]+)(?:\s+(.*))?$/;

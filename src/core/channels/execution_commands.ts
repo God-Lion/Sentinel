@@ -15,60 +15,108 @@ export type ExecutionRequest =
   | { kind: 'run_backlog'; pickFirst: boolean }
   | { kind: 'auto_pick' }
   | { kind: 'execute_latest' }
-  | { kind: 'run_graphify' };
+  | { kind: 'run_graphify' }
+  | { kind: 'create_and_run'; title: string; description: string };
+
+const HYPOTHETICAL_OR_QUESTION_PREFIX =
+  /^(?:what|why|how|when|where|who|which|did|does|do\s+you|have\s+you|has|is|are|was|were|should\s+we|would\s+it|could\s+it|what\s+if)\b/i;
+
+/**
+ * Strips leading voice-STT fillers, greetings, wake words, and polite request prefixes
+ * so informal/spoken commands normalize cleanly before deterministic command matching.
+ */
+export function stripSpokenLead(text: string): string {
+  let s = (text || '').trim();
+  const leadPattern =
+    /^(?:(?:hey|hi|hello|yo|ok(?:ay)?|alright|well|so|um+|uh+|uhh+|erm+|like|yeah|yep|sure|seraph|assistant|please|just|actually|now)\b[\s,.:;-]*|(?:can|could|would|will)\s+you(?:\s+please)?\b[\s,.:;-]*|go\s+ahead(?:\s+and)?\b[\s,.:;-]*)+/i;
+  s = s.replace(leadPattern, '').trim();
+  return s;
+}
 
 const RUN_TASK_ID_REGEX =
-  /^(?:please\s+)?(?:execute|run|start|launch|kick\s*off)\s+(?:task\s+)?(TASK-[A-Z0-9]{3,})\b/i;
+  /^(?:execute|run|start|launch|kick\s*off|retry|resume|work\s+on)\s+(?:task\s+)?(TASK-[A-Z0-9]{3,})\b/i;
 
 const RUN_BACKLOG_REGEX =
-  /^(?:please\s+)?(?:execute|run|start|launch|kick\s*off|process|work\s+on)\s+(?:(?:what(?:'s|\s+is)\s+in|everything\s+in|all\s+in|the\s+item\s+in|the\s+task\s+in|the\s+top|the\s+first|the\s+next|top|first|next)?\s*(?:the\s+)?backlog(?:\s+(?:item|task|items|tasks))?)\W*$/i;
+  /^(?:execute|run|start|launch|kick\s*off|process|work\s+on)\s+(?:(?:what(?:'s|\s+is)\s+in|everything\s+in|all\s+in|the\s+item\s+in|the\s+task\s+in|the\s+top|the\s+first|the\s+next|top|first|next)?\s*(?:the\s+)?backlog(?:\s+(?:item|task|items|tasks))?)(?:\s+(?:now|please|right\s+now))*\W*$/i;
 
 const AUTO_PICK_REGEX =
-  /^(?:please\s+)?(?:auto[- ]?pick(?:\s+(?:one|a\s+task|from\s+(?:the\s+)?backlog))?|(?:pick|start|run|execute|launch|do)\s+(?:the\s+)?(?:best|top|highest[- ](?:impact|priority)|next|first)\s+(?:one|task|item|proposal|ideation(?:\s+proposal)?|backlog\s+(?:item|task))(?:\s+(?:and\s+(?:run|execute|start|launch|work\s+on|keep\s+working(?:\s+autonomously)?|do\s+it|move\s+it\s+to\s+to-?do).*)?)?|pick\s+one\s+and\s+(?:run|execute|start|launch|keep\s+working).*|keep\s+working\s+autonomously(?:\s+on\s+(?:the\s+)?(?:best|next)\s+(?:one|task|proposal))?)\W*$/i;
+  /^(?:auto[- ]?pick(?:\s+(?:one|a\s+task|from\s+(?:the\s+)?backlog))?|(?:pick|start|run|execute|launch|do)\s+(?:the\s+)?(?:best|top|highest[- ](?:impact|priority)|next|first)\s+(?:one|task|item|proposal|ideation(?:\s+proposal)?|backlog\s+(?:item|task))(?:\s+(?:from\s+(?:the\s+)?backlog\s*)?(?:and\s+(?:run|execute|start|launch|work\s+on|keep\s+working(?:\s+autonomously)?|do\s+it|move\s+it\s+to\s+to-?do).*)?)?|pick\s+one(?:\s+from\s+(?:the\s+)?backlog)?\s+and\s+(?:run|execute|start|launch|keep\s+working).*|keep\s+working\s+autonomously(?:\s+on\s+(?:the\s+)?(?:best|next)\s+(?:one|task|proposal))?)\W*$/i;
 
 const PICK_FIRST_BACKLOG_REGEX = /\b(?:top|first|next)\b/i;
 
 const EXECUTE_LATEST_REGEX =
-  /^(?:(?:please|ok(?:ay)?|yes|yeah|yep|go\s+ahead(?:\s+and)?|started?,?\s+i\s+mean)\s+)*(?:executed?|run|started?|launch(?:ed)?|kick\s*off)(?:\s+(?:it|that|this|the\s+task|that\s+task|the\s+last\s+task))?(?:\s+(?:now|immediately|right\s+now|please))?\W*$/i;
+  /^(?:started?,?\s+i\s+mean\s+)?(?:executed?|run|started?|launch(?:ed)?|kick\s*off|start\s+working\s+on|delegate)(?:\s+(?:it|that|this|the\s+task|that\s+task|the\s+last\s+task))?(?:\s+(?:now|immediately|right\s+now|please))?\W*$/i;
 
 const AFFIRMATIVE_DO_IT_REGEX =
-  /^(?:(?:yes|yeah|yep|sure|ok(?:ay)?|alright|please)[,.\s]+)*(?:do\s+it|go\s+ahead(?:\s+and\s+do\s+it)?|proceed)(?:\s+(?:now|please))?\W*$/i;
+  /^(?:do\s+it|proceed|kick\s+it\s+off|get\s+started(?:\s+on\s+(?:it|that|this))?)(?:\s+(?:now|please|right\s+now))?\W*$/i;
 
 const RUN_GRAPHIFY_REGEX =
-  /^(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:run|refresh|rebuild|build|update|extract|generate)\s+(?:the\s+)?(?:graphify(?:\s+(?:code\s+)?graph)?|code\s+graph)(?:\s+(?:on\s+(?:yourself|this\s+(?:repo|codebase|workspace)|the\s+(?:repo|codebase|workspace))|now|please))*\W*$/i;
+  /\b(?:(?:run|refresh|rebuild|build|update|extract|generate|re-?index)\s+(?:the\s+|your\s+|our\s+)?(?:graph[\s-]?ify(?:\s+(?:code\s+)?graph)?|code\s+graph)|graph[\s-]?ify\s+(?:yourself|this\s+(?:repo|codebase|workspace)|the\s+(?:repo|codebase|workspace)|your\s+(?:own\s+)?(?:code|codebase|repo)))\b/i;
+
+const CREATE_AND_RUN_PREFIX_REGEX =
+  /^(?:create|make|queue|add|open)\s+and\s+(?:run|start|execute|launch)\s+(?:a\s+|an\s+)?(?:board\s+)?(?:task|ticket)\s*(?:to|for|:)?\s+(.+)$/i;
+
+const CREATE_THEN_RUN_REGEX =
+  /^(?:create|make|queue|add|open)\s+(?:a\s+|an\s+)?(?:board\s+)?(?:task|ticket)\s*(?:to|for|:)\s+(.+?)(?:,?\s+and\s+(?:run|start|execute|launch|kick\s*off)\s+(?:it|that|this|the\s+task)(?:\s+(?:now|immediately|right\s+now|please))?)\W*$/i;
 
 const ASSISTANT_EXECUTION_HINT_REGEX = /\b(?:TASK-[A-Z0-9]{3,}|auto[- ]?pick|run\s+TASK-[A-Z0-9]{3,})\b/i;
+
+function clipTaskTitle(body: string): string {
+  const flat = body.replace(/\s+/g, ' ').replace(/[.?!,\s]+$/, '').trim();
+  return flat.length > 160 ? `${flat.slice(0, 157)}...` : flat;
+}
 
 export interface ParseExecutionContext {
   hasRecentTask?: boolean;
   lastAssistant?: string;
 }
 
-/** Parses explicit natural-language execution commands (`execute it`, `run what's in the backlog`, `run TASK-...`, `auto-pick`, contextual `do it`). */
+/** Parses explicit natural-language & voice-transcribed execution commands deterministically. */
 export function parseExecutionRequest(text: string, ctx?: ParseExecutionContext): ExecutionRequest | undefined {
   const trimmed = (text || '').trim();
   if (!trimmed || trimmed.startsWith('/')) return undefined;
+  if (HYPOTHETICAL_OR_QUESTION_PREFIX.test(trimmed)) return undefined;
 
-  const idMatch = RUN_TASK_ID_REGEX.exec(trimmed);
+  const normalized = stripSpokenLead(trimmed);
+  if (!normalized) return undefined;
+  if (HYPOTHETICAL_OR_QUESTION_PREFIX.test(normalized)) return undefined;
+
+  const idMatch = RUN_TASK_ID_REGEX.exec(normalized);
   if (idMatch) return { kind: 'run_task', taskId: idMatch[1].toUpperCase() };
 
-  if (RUN_GRAPHIFY_REGEX.test(trimmed)) {
+  const createAndRunPrefix = CREATE_AND_RUN_PREFIX_REGEX.exec(normalized);
+  if (createAndRunPrefix) {
+    const body = clipTaskTitle(createAndRunPrefix[1]);
+    if (body.length >= 4) {
+      return { kind: 'create_and_run', title: body, description: trimmed };
+    }
+  }
+
+  const createThenRun = CREATE_THEN_RUN_REGEX.exec(normalized);
+  if (createThenRun) {
+    const body = clipTaskTitle(createThenRun[1]);
+    if (body.length >= 4) {
+      return { kind: 'create_and_run', title: body, description: trimmed };
+    }
+  }
+
+  if (RUN_GRAPHIFY_REGEX.test(normalized)) {
     return { kind: 'run_graphify' };
   }
 
-  if (RUN_BACKLOG_REGEX.test(trimmed)) {
-    return { kind: 'run_backlog', pickFirst: PICK_FIRST_BACKLOG_REGEX.test(trimmed) };
+  if (RUN_BACKLOG_REGEX.test(normalized)) {
+    return { kind: 'run_backlog', pickFirst: PICK_FIRST_BACKLOG_REGEX.test(normalized) };
   }
 
-  if (AUTO_PICK_REGEX.test(trimmed)) {
+  if (AUTO_PICK_REGEX.test(normalized)) {
     return { kind: 'auto_pick' };
   }
 
-  if (EXECUTE_LATEST_REGEX.test(trimmed)) {
+  if (EXECUTE_LATEST_REGEX.test(normalized)) {
     return { kind: 'execute_latest' };
   }
 
-  if (AFFIRMATIVE_DO_IT_REGEX.test(trimmed)) {
+  if (AFFIRMATIVE_DO_IT_REGEX.test(normalized)) {
     const hasHint = Boolean(ctx?.hasRecentTask || (ctx?.lastAssistant && ASSISTANT_EXECUTION_HINT_REGEX.test(ctx.lastAssistant)));
     if (hasHint) {
       return { kind: 'execute_latest' };
@@ -192,7 +240,9 @@ function tryLaunchTask(
 
 export interface ExecuteRequestOptions {
   req: ExecutionRequest;
-  board?: Pick<BoardService, 'get' | 'snapshot' | 'run'>;
+  board?: Pick<BoardService, 'get' | 'snapshot' | 'run'> & Partial<Pick<BoardService, 'create'>>;
+  defaultApp?: string;
+  createdBy?: string;
   threadKey: string;
   reply: (text: string, markdown?: string) => Promise<void>;
   now?: number;
@@ -213,6 +263,45 @@ export async function handleExecutionRequest(options: ExecuteRequestOptions): Pr
   if (!board) {
     await reply('The task board is not enabled on this server, so there is nothing to execute.');
     return { launched: false };
+  }
+
+  if (req.kind === 'create_and_run') {
+    const targetApp = options.defaultApp || 'godlion';
+    const dup = findDuplicateBoardTask(board, req.title, targetApp, { now: options.now });
+    if (dup) {
+      rememberThreadTask(threadKey, dup.task.id, dup.task.title, options.now);
+      if (CLAIMABLE_STATUSES.has(dup.task.status)) {
+        const res = tryLaunchTask(board, dup.task);
+        await reply(
+          res.ok ? `Reused existing task "${dup.task.title}" (${dup.task.id}) and started run ${res.initiativeId}.` : res.text,
+          res.ok ? res.markdown : undefined
+        );
+        return res.ok ? { launched: true, taskId: dup.task.id, initiativeId: res.initiativeId } : { launched: false, taskId: dup.task.id };
+      }
+      await replyWithReusedTask(board, dup.task, false, reply);
+      return { launched: false, taskId: dup.task.id };
+    }
+    if (!board.create) {
+      await reply('This board handle cannot create new tasks directly.');
+      return { launched: false };
+    }
+    const created = board.create(targetApp, {
+      title: req.title,
+      description: req.description,
+      status: 'todo',
+      createdBy: options.createdBy || 'human',
+    });
+    rememberThreadTask(threadKey, created.id, created.title, options.now);
+    const res = tryLaunchTask(board, created);
+    if (res.ok) {
+      await reply(
+        `Created and started "${created.title}" (${created.id}, run ${res.initiativeId}, profile: ${created.app}).`,
+        `🚀 **Created & Started** \`${created.id}\` — **${created.title}**\n- **Run ID:** \`${res.initiativeId}\`\n- **Profile:** \`${created.app}\``
+      );
+      return { launched: true, taskId: created.id, initiativeId: res.initiativeId };
+    }
+    await reply(`Created "${created.title}" (${created.id}), but ${res.text.charAt(0).toLowerCase()}${res.text.slice(1)}`);
+    return { launched: false, taskId: created.id };
   }
 
   if (req.kind === 'run_task') {

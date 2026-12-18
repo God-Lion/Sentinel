@@ -45,6 +45,88 @@ def http_code(url: str, headers: list[str] | None = None) -> str:
         return ""
 
 
+ENFORCED_COLAB_ENV = {
+    "PIPELINE_API_AUTH": "on",
+    "PIPELINE_SELF_IMPROVEMENT": "0",
+    "PIPELINE_AUTO_HEAL": "0",
+    "PIPELINE_IDLE_AUTO_EXECUTE": "0",
+    "SLM_PRIMARY_SLOTS": "1",
+}
+
+
+def read_env_var(root: Path, key: str) -> str:
+    env_file = root / ".env"
+    if not env_file.is_file():
+        return ""
+    pat = re.compile(rf"^\s*{re.escape(key)}=(.*)$")
+    val = ""
+    for line in env_file.read_text(encoding="utf-8", errors="replace").splitlines():
+        m = pat.match(line)
+        if m:
+            val = m.group(1).strip().strip('"').strip("'")
+    return val
+
+
+def enforce_colab_env(root: Path) -> None:
+    env_file = root / ".env"
+    if not env_file.is_file():
+        return
+    lines = env_file.read_text(encoding="utf-8", errors="replace").splitlines()
+    changed = False
+    for key, target in ENFORCED_COLAB_ENV.items():
+        pat = re.compile(rf"^\s*{re.escape(key)}=(.*)$")
+        found = False
+        for i, line in enumerate(lines):
+            m = pat.match(line)
+            if m:
+                found = True
+                cur = m.group(1).strip().strip('"').strip("'")
+                if cur != target:
+                    lines[i] = f"{key}={target}"
+                    print(f"✔ Enforced {key}={target} in .env (was: {cur or '<empty>'})")
+                    changed = True
+        if not found:
+            lines.append(f"{key}={target}")
+            print(f"✔ Added {key}={target} to .env")
+            changed = True
+    if changed:
+        env_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def ensure_graphify(root: Path, force: bool = False) -> None:
+    graph_path = root / "graphify-out" / "graph.json"
+    if graph_path.is_file() and not force:
+        return
+    print("▶ Building Graphify code graph..." if not force else "▶ Refreshing Graphify code graph...")
+    for cmd in (
+        [sys.executable, "-m", "graphify", "extract", "src", "--code-only"],
+        ["graphify", "extract", "src", "--code-only"],
+    ):
+        try:
+            res = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True, timeout=120)
+            if res.returncode == 0 and graph_path.is_file():
+                print("✔ Graphify code graph ready at graphify-out/graph.json")
+                return
+        except Exception:
+            continue
+    if not graph_path.is_file():
+        print("⚠ graphify-out/graph.json not created; run `pnpm graphify:extract` or `/graphify` once ready.")
+
+
+def health_headers(root: Path, env: dict[str, str]) -> list[str]:
+    headers = ["x-pipeline-client: ui"]
+    auth_val = (env.get("PIPELINE_API_AUTH") or read_env_var(root, "PIPELINE_API_AUTH") or "on").strip().lower()
+    if auth_val not in ("off", "0", "false", "no", "disable", "disabled"):
+        token = (env.get("PIPELINE_API_TOKEN") or read_env_var(root, "PIPELINE_API_TOKEN")).strip()
+        if not token:
+            token_file = root / "db" / "api-token"
+            if token_file.is_file():
+                token = token_file.read_text(encoding="utf-8", errors="replace").strip()
+        if token:
+            headers.append(f"x-pipeline-token: {token}")
+    return headers
+
+
 def tail_log(path: Path, lines: int = 30) -> str:
     if not path.exists():
         return ""
@@ -60,6 +142,7 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=5173, help="Vite UI port (default: 5173).")
     parser.add_argument("--api-port", type=int, default=8787, help="API server port (default: 8787).")
     parser.add_argument("--timeout", type=int, default=60, help="Seconds to wait for server readiness (default: 60).")
+    parser.add_argument("--refresh-graph", action="store_true", help="Force-refresh graphify-out/graph.json before starting.")
     args = parser.parse_args()
 
     use_iframe = args.iframe
@@ -67,6 +150,8 @@ def main() -> int:
     log_file = log_path(root)
 
     stop_existing()
+    enforce_colab_env(root)
+    ensure_graphify(root, force=args.refresh_graph)
 
     ssh_script = root / "deploy" / "colab" / "setup_github_ssh.sh"
     if ssh_script.is_file():
@@ -79,6 +164,8 @@ def main() -> int:
     env["PIPELINE_UI_HOST"] = "0.0.0.0"
     env["PIPELINE_UI_PORT"] = str(args.port)
     env["PIPELINE_ALLOWED_HOSTS"] = env.get("PIPELINE_ALLOWED_HOSTS") or "*"
+    for k, v in ENFORCED_COLAB_ENV.items():
+        env[k] = v
 
     print(f"▶ Starting agent_pipline in {root} (log: {log_file})...")
     with log_file.open("w", encoding="utf-8") as fh:
@@ -95,7 +182,7 @@ def main() -> int:
     deadline = time.time() + args.timeout
     while time.time() < deadline:
         if not api_ready:
-            api_ready = http_code(f"http://127.0.0.1:{args.api_port}/api/health", ["x-pipeline-client: ui"]) == "200"
+            api_ready = http_code(f"http://127.0.0.1:{args.api_port}/api/health", health_headers(root, env)) == "200"
         if not ui_ready:
             ui_ready = http_code(f"http://127.0.0.1:{args.port}/") in ("200", "304")
         if api_ready and ui_ready:
