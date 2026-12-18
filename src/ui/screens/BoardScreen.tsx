@@ -1,5 +1,5 @@
 import { stripMarkdown } from '../utils/markdown.js';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Box from '@mui/material/Box';
 import Typography from '@mui/material/Typography';
 import Paper from '@mui/material/Paper';
@@ -24,12 +24,14 @@ import VisibilityRoundedIcon from '@mui/icons-material/VisibilityRounded';
 import SubdirectoryArrowLeftRoundedIcon from '@mui/icons-material/SubdirectoryArrowLeftRounded';
 import PlaylistAddCheckRoundedIcon from '@mui/icons-material/PlaylistAddCheckRounded';
 import StopRoundedIcon from '@mui/icons-material/StopRounded';
+import SmartToyRoundedIcon from '@mui/icons-material/SmartToyRounded';
 import Alert from '@mui/material/Alert';
 import { useAgentPipelineStore } from '../hooks/useAgentPipelineStore.js';
 import { useTaskBoardStore, type BoardTask, type TaskStatus } from '../hooks/useTaskBoardStore.js';
+import { useNow } from '../hooks/useNow.js';
 import { TaskEditorDialog, type TaskDraft } from '../components/TaskEditorDialog.js';
 import { PipelineStepper } from '../components/PipelineStepper.js';
-import { StatusIcon } from '../components/StatusBits.js';
+import { StatusIcon, fmtMs } from '../components/StatusBits.js';
 import { StopRunButton } from '../components/StopRunButton.js';
 import { AutopilotBar } from '../components/AutopilotBar.js';
 import { GoalsPanel } from '../components/GoalsPanel.js';
@@ -37,6 +39,7 @@ import { GroomingPanel } from '../components/GroomingPanel.js';
 import { TrustPanel } from '../components/TrustPanel.js';
 import { QuickSuggestions } from '../components/QuickSuggestions.js';
 import { prettyName } from '../data/pipelineMap.js';
+import { resolveActiveAgent, type ActiveAgentInfo } from '../data/activeAgent.js';
 import { ProfileBridge } from '../services/profileApi.js';
 import { useBriefStore } from '../hooks/useBriefStore.js';
 import { BRIEF_DISCLAIMER, chipFor } from '../data/briefs.js';
@@ -66,14 +69,35 @@ const relTime = (iso: string) => {
   return `${Math.floor(s / 86400)}d ago`;
 };
 
+const LIVE_PULSE_SX = {
+  width: 8,
+  height: 8,
+  borderRadius: '50%',
+  backgroundColor: '#818cf8',
+  boxShadow: '0 0 0 0 rgba(129, 140, 248, 0.7)',
+  flexShrink: 0,
+  animation: 'agentPulse 1.6s ease-out infinite',
+  '@keyframes agentPulse': {
+    '0%': { boxShadow: '0 0 0 0 rgba(129, 140, 248, 0.7)' },
+    '70%': { boxShadow: '0 0 0 6px rgba(129, 140, 248, 0)' },
+    '100%': { boxShadow: '0 0 0 0 rgba(129, 140, 248, 0)' },
+  },
+} as const;
+
+const formatActiveAgentNames = (agent: ActiveAgentInfo | null): string =>
+  agent ? agent.names.join(', ') : '';
+
 /** Live stage/progress of the shared ADK pipeline, shown on the running card and the status strip. */
-const useLiveProgress = () => {
+const useLiveProgress = (task?: BoardTask | null) => {
   const dagNodes = useAgentPipelineStore((s) => s.dagNodes);
   const agentRuns = useAgentPipelineStore((s) => s.agentRuns);
+  const catalog = useAgentPipelineStore((s) => s.catalog);
+  const logs = useAgentPipelineStore((s) => s.logs);
   const finished = dagNodes.filter((n) => n.status === 'completed').length;
   const current = dagNodes.find((n) => n.status === 'running') ?? dagNodes.find((n) => n.status === 'idle');
   const working = Object.values(agentRuns).filter((r) => r.status === 'running');
   const lastTool = working.flatMap((r) => r.toolCalls).sort((a, b) => b.at - a.at)[0];
+  const activeAgent = resolveActiveAgent({ dagNodes, agentRuns, catalog, logs, task });
   return {
     finished,
     total: dagNodes.length,
@@ -81,6 +105,7 @@ const useLiveProgress = () => {
     currentName: current?.name ?? 'Finishing up',
     step: Math.min(finished + 1, dagNodes.length),
     workers: working.map((r) => prettyName(r.name)),
+    activeAgent,
     lastTool,
   };
 };
@@ -109,7 +134,13 @@ const TaskCard: React.FC<{
   // On the personal assistant's board every profile's tasks are together, so each card says whose it is
   const showProfile = useTaskBoardStore((s) => s.scope === 'all');
   const openInspector = useAgentPipelineStore((s) => s.openInspector);
-  const progress = useLiveProgress();
+  const isRunning = task.status === 'running';
+  const progress = useLiveProgress(isRunning ? task : null);
+  const now = useNow(isRunning);
+  const elapsedMs = isRunning
+    ? Math.max(0, now - (progress.activeAgent?.startedAt ?? (task.startedAt ? new Date(task.startedAt).getTime() : now)))
+    : 0;
+  const activeAgentLabel = formatActiveAgentNames(progress.activeAgent) || progress.currentName;
   // Prepared while the system was quiet; only for ideas still waiting (the store keeps no others)
   const brief = useBriefStore((s) => s.byTask[task.id]);
   const briefChip = brief ? chipFor(brief) : null;
@@ -131,8 +162,63 @@ const TaskCard: React.FC<{
       }}
       onDragStart={(e) => e.dataTransfer.setData('text/task-id', task.id)}
       elevation={0}
-      sx={{ p: 1.75, borderRadius: '12px', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: 1, '&:hover': { borderColor: 'rgba(129,140,248,0.5)' } }}
+      sx={{
+        p: 1.75,
+        borderRadius: '12px',
+        cursor: 'pointer',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 1,
+        borderColor: isRunning ? 'rgba(129,140,248,0.45)' : undefined,
+        '&:hover': { borderColor: 'rgba(129,140,248,0.6)' },
+      }}
     >
+      {isRunning && (
+        <Box
+          data-testid='card-active-agent'
+          role='button'
+          tabIndex={0}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (progress.current) openInspector({ kind: 'step', id: progress.current.id });
+          }}
+          onKeyDown={(e) => {
+            if ((e.key === 'Enter' || e.key === ' ') && progress.current) {
+              e.preventDefault();
+              e.stopPropagation();
+              openInspector({ kind: 'step', id: progress.current.id });
+            }
+          }}
+          sx={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 0.75,
+            px: 1,
+            py: 0.6,
+            borderRadius: '8px',
+            backgroundColor: 'rgba(129,140,248,0.16)',
+            border: '1px solid rgba(129,140,248,0.38)',
+            cursor: 'pointer',
+            '&:hover': { backgroundColor: 'rgba(129,140,248,0.24)' },
+          }}
+        >
+          <Box sx={LIVE_PULSE_SX} />
+          <Typography variant='caption' sx={{ fontWeight: 800, color: '#c7d2fe', letterSpacing: '0.03em', flexShrink: 0 }}>
+            RUNNING
+          </Typography>
+          <Typography variant='caption' sx={{ color: 'rgba(199,210,254,0.65)', flexShrink: 0 }}>
+            &middot;
+          </Typography>
+          <SmartToyRoundedIcon sx={{ fontSize: 14, color: '#a5b4fc', flexShrink: 0 }} />
+          <Typography variant='caption' sx={{ fontWeight: 700, color: '#f8fafc', minWidth: 0, flexGrow: 1 }} noWrap>
+            {activeAgentLabel}
+          </Typography>
+          <Typography variant='caption' sx={{ fontFamily: 'monospace', color: '#a5b4fc', fontSize: '0.68rem', flexShrink: 0 }}>
+            {fmtMs(elapsedMs)}
+          </Typography>
+        </Box>
+      )}
+
       <Typography variant='subtitle2' sx={{ fontWeight: 700, lineHeight: 1.3 }}>
         {task.title}
       </Typography>
@@ -143,39 +229,26 @@ const TaskCard: React.FC<{
         </Typography>
       )}
 
-      {task.status === 'running' && (
+      {isRunning && (
         <Box onClick={(e) => e.stopPropagation()}>
-          <Box
-            role='button'
-            tabIndex={0}
-            onClick={() => progress.current && openInspector({ kind: 'step', id: progress.current.id })}
-            onKeyDown={(e) => {
-              if ((e.key === 'Enter' || e.key === ' ') && progress.current) {
-                e.preventDefault();
-                openInspector({ kind: 'step', id: progress.current.id });
-              }
-            }}
-            sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mb: 0.75, cursor: 'pointer', borderRadius: '6px', '&:hover': { backgroundColor: 'rgba(255,255,255,0.05)' } }}
-          >
-            <StatusIcon status='running' size={14} />
-            <Typography variant='caption' sx={{ fontWeight: 600 }} noWrap>
+          <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, mb: 0.5 }}>
+            <Typography variant='caption' color='text.secondary' sx={{ fontWeight: 600 }} noWrap>
               {progress.currentName}
+            </Typography>
+            <Typography variant='caption' color='text.secondary' sx={{ fontFamily: 'monospace', flexShrink: 0 }}>
+              {progress.total > 0 ? `${progress.step}/${progress.total}` : 'Starting'}
             </Typography>
           </Box>
           <PipelineStepper />
-          <Typography variant='caption' color='text.secondary' sx={{ display: 'block', mt: 0.5 }} noWrap>
-            Step {progress.step} of {progress.total}
-            {progress.workers.length > 0 && ` · ${progress.workers.join(', ')}`}
-          </Typography>
           {progress.lastTool && (
-            <Typography variant='caption' color='text.disabled' sx={{ display: 'block', fontFamily: 'monospace' }} noWrap>
+            <Typography variant='caption' color='text.disabled' sx={{ display: 'block', mt: 0.5, fontFamily: 'monospace' }} noWrap>
               {progress.lastTool.tool}({progress.lastTool.args})
             </Typography>
           )}
         </Box>
       )}
 
-      {task.note && task.status !== 'running' && (
+      {task.note && !isRunning && (
         <Typography
           variant='caption'
           sx={{ color: task.status === 'failed' ? 'error.light' : 'text.secondary', display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}
@@ -184,7 +257,19 @@ const TaskCard: React.FC<{
         </Typography>
       )}
 
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
+      {/* Static metadata demoted to a muted footer row so it does not compete with live execution state */}
+      <Box
+        data-testid='card-metadata-footer'
+        sx={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 0.5,
+          flexWrap: 'wrap',
+          pt: 0.75,
+          borderTop: '1px solid rgba(255, 255, 255, 0.06)',
+          opacity: isRunning ? 0.72 : 0.9,
+        }}
+      >
         {brief && briefChip && (
           <Tooltip title={`${brief.summary} ${BRIEF_DISCLAIMER}`}>
             <Chip
@@ -197,11 +282,11 @@ const TaskCard: React.FC<{
             />
           </Tooltip>
         )}
-        {showProfile && <Chip label={task.app} size='small' color='secondary' variant='outlined' sx={{ height: 20, fontSize: '0.68rem', fontWeight: 700 }} />}
-        {assigneeLabel(task) && <Chip label={assigneeLabel(task)} size='small' color='info' variant='outlined' sx={{ height: 20, fontSize: '0.68rem' }} />}
-        {task.highImpact && <Chip label={task.approvalLabel || (task.approverRole ? `${task.approverRole} gate` : 'Approval gate')} size='small' color='warning' variant='outlined' sx={{ height: 20, fontSize: '0.68rem' }} />}
-        {task.autonomous && !task.highImpact && <Chip label='Autonomous' size='small' color='success' variant='outlined' sx={{ height: 20, fontSize: '0.68rem' }} />}
-        {ORIGIN_LABEL[task.origin] && <Chip label={ORIGIN_LABEL[task.origin]} size='small' variant='outlined' sx={{ height: 20, fontSize: '0.68rem' }} />}
+        {showProfile && <Chip label={task.app} size='small' variant='outlined' sx={{ height: 20, fontSize: '0.66rem', fontWeight: 600, color: 'text.secondary', borderColor: 'rgba(148,163,184,0.28)' }} />}
+        {assigneeLabel(task) && <Chip label={assigneeLabel(task)} size='small' variant='outlined' sx={{ height: 20, fontSize: '0.66rem', color: 'text.secondary', borderColor: 'rgba(148,163,184,0.28)' }} />}
+        {task.highImpact && <Chip label={task.approvalLabel || (task.approverRole ? `${task.approverRole} gate` : 'Approval gate')} size='small' color='warning' variant='outlined' sx={{ height: 20, fontSize: '0.66rem' }} />}
+        {task.autonomous && !task.highImpact && <Chip label='Autonomous' size='small' color='success' variant='outlined' sx={{ height: 20, fontSize: '0.66rem' }} />}
+        {ORIGIN_LABEL[task.origin] && <Chip label={ORIGIN_LABEL[task.origin]} size='small' variant='outlined' sx={{ height: 20, fontSize: '0.66rem', color: 'text.secondary', borderColor: 'rgba(148,163,184,0.22)' }} />}
         {task.parentTaskId && (
           <Chip
             icon={<SubdirectoryArrowLeftRoundedIcon sx={{ fontSize: '0.9rem !important' }} />}
@@ -211,11 +296,11 @@ const TaskCard: React.FC<{
               e.stopPropagation();
               openTask(task.parentTaskId);
             }}
-            sx={{ height: 20, fontSize: '0.68rem', fontFamily: 'monospace' }}
+            sx={{ height: 20, fontSize: '0.66rem', fontFamily: 'monospace' }}
           />
         )}
-        <Chip label={task.targetDirectory} size='small' sx={{ height: 20, fontSize: '0.68rem', fontFamily: 'monospace' }} />
-        <Typography variant='caption' color='text.disabled' sx={{ ml: 'auto' }}>
+        <Chip label={task.targetDirectory} size='small' sx={{ height: 20, fontSize: '0.66rem', fontFamily: 'monospace', color: 'text.secondary', backgroundColor: 'rgba(148,163,184,0.1)' }} />
+        <Typography variant='caption' color='text.disabled' sx={{ ml: 'auto', fontSize: '0.68rem' }}>
           {relTime(task.updatedAt)}
         </Typography>
       </Box>
@@ -357,7 +442,26 @@ export const BoardScreen: React.FC = () => {
   const logs = useAgentPipelineStore((s) => s.logs);
   const connectedProjectName = useAgentPipelineStore((s) => s.connectedProjectName);
   const openInspector = useAgentPipelineStore((s) => s.openInspector);
-  const progress = useLiveProgress();
+  const maxConcurrent = useTaskBoardStore((s) => s.settings?.maxConcurrentTasks ?? 1);
+  const runningTasks = tasks.filter((t) => t.status === 'running');
+  const running = runningTasks[0];
+  const busy = runningTasks.length >= maxConcurrent;
+  const progress = useLiveProgress(running ?? null);
+  const now = useNow(Boolean(running));
+  const bannerElapsedMs = running
+    ? Math.max(0, now - (progress.activeAgent?.startedAt ?? (running.startedAt ? new Date(running.startedAt).getTime() : now)))
+    : 0;
+  const bannerAgentName = formatActiveAgentNames(progress.activeAgent) || progress.currentName;
+
+  const railRef = useRef<HTMLDivElement | null>(null);
+  const columnRefs = useRef<Partial<Record<TaskStatus, HTMLDivElement | null>>>({});
+
+  const jumpToColumn = (status: TaskStatus) => {
+    const rail = railRef.current;
+    const colEl = columnRefs.current[status];
+    if (!rail || !colEl) return;
+    rail.scrollTo({ left: Math.max(0, colEl.offsetLeft - rail.offsetLeft), behavior: 'smooth' });
+  };
 
   const [prompt, setPrompt] = useState('');
   const [showOptions, setShowOptions] = useState(false);
@@ -380,10 +484,6 @@ export const BoardScreen: React.FC = () => {
     return () => clearInterval(timer);
   }, [refreshBriefs]);
 
-  const maxConcurrent = useTaskBoardStore((s) => s.settings?.maxConcurrentTasks ?? 1);
-  const runningTasks = tasks.filter((t) => t.status === 'running');
-  const running = runningTasks[0];
-  const busy = runningTasks.length >= maxConcurrent;
   // The profiles on a board that spans them, and the tasks left after the profile filter (a profile that has gone is not filtered on)
   // The board's own tasks and the work delegated to other profiles, together; only the board's own count as running or busy above
   const everything = [...delegated, ...tasks];
@@ -545,16 +645,51 @@ export const BoardScreen: React.FC = () => {
       <Paper elevation={0} sx={{ p: 2, px: 2.5, borderRadius: '16px', borderColor: busy ? 'primary.main' : undefined }}>
         {running ? (
           <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap' }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
               <StatusIcon status='running' size={24} />
               <Box sx={{ minWidth: 0, flex: '1 1 280px' }}>
                 <Typography variant='subtitle2' sx={{ fontWeight: 700 }} noWrap>
                   Working on: {running.title}
                 </Typography>
-                <Typography variant='caption' color='text.secondary'>
-                  {progress.currentName} &middot; step {progress.step} of {progress.total}
-                  {progress.workers.length > 0 && ` · ${progress.workers.join(', ')} working`}
-                </Typography>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', mt: 0.5 }}>
+                  <Chip
+                    data-testid='banner-active-agent'
+                    size='small'
+                    icon={<Box sx={{ ...LIVE_PULSE_SX, ml: '6px !important' }} />}
+                    label={
+                      progress.activeAgent?.model
+                        ? `Active Agent: ${bannerAgentName} · ${progress.activeAgent.model}`
+                        : `Active Agent: ${bannerAgentName}`
+                    }
+                    onClick={() => progress.current && openInspector({ kind: 'step', id: progress.current.id })}
+                    sx={{
+                      height: 24,
+                      fontWeight: 700,
+                      fontSize: '0.74rem',
+                      color: '#eef2ff',
+                      backgroundColor: 'rgba(129,140,248,0.2)',
+                      border: '1px solid rgba(129,140,248,0.48)',
+                      cursor: progress.current ? 'pointer' : 'default',
+                      '&:hover': { backgroundColor: 'rgba(129,140,248,0.3)' },
+                    }}
+                  />
+                  <Typography variant='caption' color='text.secondary' sx={{ fontWeight: 600 }}>
+                    {progress.currentName} &middot; Step {progress.step} of {progress.total}
+                  </Typography>
+                  <Chip
+                    data-testid='banner-elapsed-timer'
+                    size='small'
+                    variant='outlined'
+                    label={fmtMs(bannerElapsedMs)}
+                    sx={{
+                      height: 22,
+                      fontFamily: 'monospace',
+                      fontSize: '0.7rem',
+                      color: '#a5b4fc',
+                      borderColor: 'rgba(129,140,248,0.32)',
+                    }}
+                  />
+                </Box>
               </Box>
               <Button size='small' variant='outlined' startIcon={<VisibilityRoundedIcon />} onClick={() => openTask(running.id)}>
                 Watch live
@@ -597,7 +732,7 @@ export const BoardScreen: React.FC = () => {
         </Box>
       )}
 
-      {/* Kanban filter bar */}
+      {/* Kanban filter bar + compact horizontal column-jump strip */}
       <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1.5 }}>
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
           <Chip label={`All (${shown.length})`} size='small' color={statusFilter === 'all' ? 'primary' : 'default'} onClick={() => setStatusFilter('all')} sx={{ fontWeight: 700, cursor: 'pointer' }} />
@@ -617,21 +752,79 @@ export const BoardScreen: React.FC = () => {
             );
           })}
         </Box>
-        {statusFilter !== 'all' && (
+        {statusFilter === 'all' ? (
+          <Box
+            data-testid='kanban-jump-strip'
+            aria-label='Jump to column'
+            sx={{ display: 'flex', alignItems: 'center', gap: 0.5, flexWrap: 'wrap' }}
+          >
+            <Typography variant='caption' color='text.disabled' sx={{ fontWeight: 700, mr: 0.5 }}>
+              Jump:
+            </Typography>
+            {visibleColumns.map((col) => (
+              <Button
+                key={col.status}
+                size='small'
+                color='inherit'
+                onClick={() => jumpToColumn(col.status)}
+                sx={{
+                  minWidth: 0,
+                  px: 1,
+                  py: 0.25,
+                  fontSize: '0.72rem',
+                  color: 'text.secondary',
+                  borderRadius: '8px',
+                  gap: 0.5,
+                  '&:hover': { color: 'text.primary', backgroundColor: 'rgba(255,255,255,0.06)', transform: 'none' },
+                }}
+              >
+                <Box sx={{ width: 7, height: 7, borderRadius: '50%', backgroundColor: col.color, flexShrink: 0 }} />
+                {col.label}
+              </Button>
+            ))}
+          </Box>
+        ) : (
           <Button size='small' color='inherit' onClick={() => setStatusFilter('all')} sx={{ fontSize: '0.75rem' }}>
             Show all columns
           </Button>
         )}
       </Box>
 
-      {/* Kanban */}
-      <Box sx={{ display: 'grid', gridTemplateColumns: statusFilter !== 'all' ? '1fr' : { xs: '1fr', md: 'repeat(2, 1fr)', xl: 'repeat(3, 1fr)' }, gap: 2, alignItems: 'start' }}>
+      {/* Kanban horizontal single-row rail */}
+      <Box
+        ref={railRef}
+        data-testid='kanban-rail'
+        sx={
+          statusFilter === 'all'
+            ? {
+                display: 'flex',
+                flexDirection: 'row',
+                flexWrap: 'nowrap',
+                alignItems: 'flex-start',
+                gap: 2,
+                overflowX: 'auto',
+                pb: 2,
+                scrollSnapType: { xs: 'x mandatory', md: 'x proximity' },
+                overscrollBehaviorX: 'contain',
+                WebkitOverflowScrolling: 'touch',
+              }
+            : {
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 2,
+              }
+        }
+      >
         {visibleColumns.filter((col) => statusFilter === 'all' || col.status === statusFilter).map((col) => {
           const items = shown.filter((t) => t.status === col.status);
           const addDraft: TaskDraft | null = col.status === 'backlog' || col.status === 'todo' ? { runNow: false, status: col.status } : col.status === 'running' ? { runNow: true } : null;
           return (
             <Box
               key={col.status}
+              ref={(el: HTMLDivElement | null) => {
+                columnRefs.current[col.status] = el;
+              }}
+              data-testid={`kanban-column-${col.status}`}
               onDragOver={(e) => {
                 e.preventDefault();
                 setDragOver(col.status);
@@ -639,23 +832,51 @@ export const BoardScreen: React.FC = () => {
               onDragLeave={() => setDragOver((d) => (d === col.status ? null : d))}
               onDrop={(e) => onDrop(e, col.status)}
               sx={{
-                p: 1.5,
+                ...(statusFilter === 'all'
+                  ? {
+                      width: { xs: 'min(86vw, 330px)', sm: 320, xl: 340 },
+                      minWidth: 300,
+                      maxWidth: 360,
+                      flexShrink: 0,
+                      scrollSnapAlign: 'start',
+                    }
+                  : {
+                      width: '100%',
+                    }),
                 borderRadius: '16px',
-                minHeight: 160,
+                minHeight: 220,
+                maxHeight: 'calc(100vh - 260px)',
                 backgroundColor: dragOver === col.status ? 'rgba(129,140,248,0.16)' : 'rgba(148,163,184,0.08)',
                 border: '1px solid',
                 borderColor: dragOver === col.status ? 'primary.main' : 'rgba(148,163,184,0.24)',
                 display: 'flex',
                 flexDirection: 'column',
-                gap: 1.25,
+                overflow: 'hidden',
               }}
             >
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                <Box sx={{ width: 10, height: 10, borderRadius: '50%', backgroundColor: col.color }} />
-                <Typography variant='subtitle2' sx={{ fontWeight: 800 }}>
+              {/* Sticky column header */}
+              <Box
+                data-testid={`kanban-column-header-${col.status}`}
+                sx={{
+                  position: 'sticky',
+                  top: 0,
+                  zIndex: 2,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 1,
+                  px: 1.5,
+                  py: 1.25,
+                  borderBottom: '1px solid rgba(148,163,184,0.14)',
+                  backgroundColor: 'rgba(15, 23, 42, 0.82)',
+                  backdropFilter: 'blur(8px)',
+                  flexShrink: 0,
+                }}
+              >
+                <Box sx={{ width: 10, height: 10, borderRadius: '50%', backgroundColor: col.color, flexShrink: 0 }} />
+                <Typography variant='subtitle2' sx={{ fontWeight: 800 }} noWrap>
                   {col.label}
                 </Typography>
-                <Chip label={items.length} size='small' sx={{ height: 20, ml: 'auto' }} />
+                <Chip label={items.length} size='small' sx={{ height: 20, ml: 'auto', flexShrink: 0 }} />
                 {addDraft && (
                   <Tooltip title={col.status === 'running' ? 'Add a task and run it now' : col.status === 'todo' ? 'Add a task to To Do' : 'Add a task to the backlog'}>
                     <IconButton size='small' aria-label={`Add task to ${col.label}`} onClick={() => setCreating(addDraft)}>
@@ -665,40 +886,55 @@ export const BoardScreen: React.FC = () => {
                 )}
               </Box>
 
-              {col.status === 'backlog' && (
-                <TextField
-                  size='small'
-                  placeholder='Add a task and press Enter'
-                  value={quickTitle}
-                  onChange={(e) => setQuickTitle(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      quickAdd();
-                    }
-                  }}
-                  slotProps={{
-                    htmlInput: { 'aria-label': 'Quick add a task to the backlog' },
-                    input: {
-                      endAdornment: (
-                        <InputAdornment position='end'>
-                          <IconButton size='small' aria-label='Add task' disabled={!quickTitle.trim()} onClick={quickAdd}>
-                            <SubdirectoryArrowLeftRoundedIcon fontSize='small' />
-                          </IconButton>
-                        </InputAdornment>
-                      ),
-                    },
-                  }}
-                />
-              )}
+              {/* Per-column internal vertical scroll */}
+              <Box
+                data-testid={`kanban-column-body-${col.status}`}
+                sx={{
+                  flex: 1,
+                  minHeight: 0,
+                  overflowY: 'auto',
+                  p: 1.5,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 1.25,
+                  overscrollBehaviorY: 'auto',
+                }}
+              >
+                {col.status === 'backlog' && (
+                  <TextField
+                    size='small'
+                    placeholder='Add a task and press Enter'
+                    value={quickTitle}
+                    onChange={(e) => setQuickTitle(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        quickAdd();
+                      }
+                    }}
+                    slotProps={{
+                      htmlInput: { 'aria-label': 'Quick add a task to the backlog' },
+                      input: {
+                        endAdornment: (
+                          <InputAdornment position='end'>
+                            <IconButton size='small' aria-label='Add task' disabled={!quickTitle.trim()} onClick={quickAdd}>
+                              <SubdirectoryArrowLeftRoundedIcon fontSize='small' />
+                            </IconButton>
+                          </InputAdornment>
+                        ),
+                      },
+                    }}
+                  />
+                )}
 
-              {items.length === 0 ? (
-                <Typography variant='caption' color='text.disabled' sx={{ py: 1 }}>
-                  {col.hint}
-                </Typography>
-              ) : (
-                items.map((t) => (t.external ? <DelegationCard key={t.id} task={t} /> : <TaskCard key={t.id} task={t} busy={busy} onEdit={setEditing} />))
-              )}
+                {items.length === 0 ? (
+                  <Typography variant='caption' color='text.disabled' sx={{ py: 1 }}>
+                    {col.hint}
+                  </Typography>
+                ) : (
+                  items.map((t) => (t.external ? <DelegationCard key={t.id} task={t} /> : <TaskCard key={t.id} task={t} busy={busy} onEdit={setEditing} />))
+                )}
+              </Box>
             </Box>
           );
         })}

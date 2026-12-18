@@ -27,6 +27,7 @@ import { AgentPipelinePath } from '../routes/path.js';
 import { artifactsOfTask } from '../data/taskLinks.js';
 import { useNow } from '../hooks/useNow.js';
 import { prettyName } from '../data/pipelineMap.js';
+import { resolveActiveAgent } from '../data/activeAgent.js';
 import { StatusIcon, fmtMs, type ActivityStatus } from './StatusBits.js';
 import { StopRunButton } from './StopRunButton.js';
 import { TaskBriefCard } from './TaskBriefCard.js';
@@ -103,6 +104,7 @@ const stepIcon = (status: string) => {
 const LiveProgress: React.FC<{ task: BoardTask }> = ({ task }) => {
   const dagNodes = useAgentPipelineStore((s) => s.dagNodes);
   const agentRuns = useAgentPipelineStore((s) => s.agentRuns);
+  const catalog = useAgentPipelineStore((s) => s.catalog);
   const logs = useAgentPipelineStore((s) => s.logs);
   const openInspector = useAgentPipelineStore((s) => s.openInspector);
   const now = useNow(true);
@@ -110,10 +112,26 @@ const LiveProgress: React.FC<{ task: BoardTask }> = ({ task }) => {
   const started = task.startedAt ? new Date(task.startedAt).getTime() : now;
   const liveLogs = logs.filter((l) => l.at >= started).slice(0, 30);
   const finished = dagNodes.filter((n) => n.status === 'completed').length;
+  const activeAgent = resolveActiveAgent({ dagNodes, agentRuns, catalog, logs, task });
 
   return (
     <>
       <Section title={`Live progress (${finished}/${dagNodes.length} steps, ${fmtMs(now - started)})`}>
+        {activeAgent && (
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', mb: 1.25 }}>
+            <Chip
+              data-testid='drawer-active-agent'
+              size='small'
+              color='primary'
+              label={
+                activeAgent.model
+                  ? `Active Agent: ${activeAgent.names.join(', ')} · ${activeAgent.model}`
+                  : `Active Agent: ${activeAgent.names.join(', ')}`
+              }
+              sx={{ fontWeight: 700, fontSize: '0.74rem' }}
+            />
+          </Box>
+        )}
         {dagNodes.map((n) => {
           const working = Object.values(agentRuns).filter((r) => r.dagId === n.id && r.status === 'running');
           const st: ActivityStatus = n.status === 'idle' ? 'queued' : n.status;

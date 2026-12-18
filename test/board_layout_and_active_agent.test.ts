@@ -1,0 +1,175 @@
+import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { resolveActiveAgent } from '../src/ui/data/activeAgent.js';
+import { dagFromCatalog } from '../src/ui/hooks/useAgentPipelineStore.js';
+import type { Catalog } from '../src/core/server/catalog.js';
+
+const readUi = (rel: string) => readFileSync(join(process.cwd(), 'src', 'ui', rel), 'utf8');
+
+const makeCatalog = (): Catalog => ({
+  profile: 'test-studio',
+  workspaceRoot: '/workspace',
+  workflow: 'default',
+  agents: [
+    { id: 'TriageAgent', definition: 'triage', description: 'Triages work', tools: [], model: 'gemini-2.5-flash', instruction: '' },
+    { id: 'CtoAgent', definition: 'cto', description: 'Tech lead', tools: [], model: 'inherit', instruction: '' },
+    { id: 'CisoAgent', definition: 'ciso', description: 'Security lead', tools: [], model: 'inherit', instruction: '' },
+    { id: 'ProductManagerAgent', definition: 'product-manager', description: 'PM', tools: [], model: 'inherit', instruction: '' },
+  ],
+  personas: [],
+  workflows: [
+    {
+      id: 'default',
+      stages: [
+        { id: 'triage', label: 'Triage', node: 'TriageNode', agent: 'TriageAgent' },
+        { id: 'technical_planning', label: 'Technical Planning', node: 'CtoNode', agent: 'CtoAgent' },
+        { id: 'security_audit', label: 'Security Audit', node: 'CisoNode', agent: 'CisoAgent' },
+        { id: 'product_management', label: 'Product Management', node: 'ProductManagerNode', agent: 'ProductManagerAgent' },
+      ],
+      approvals: [],
+      lanes: [
+        { kind: 'stage', stages: ['triage'], nodes: ['TriageNode'], agents: ['TriageAgent'] },
+        { kind: 'stage', stages: ['technical_planning', 'security_audit'], nodes: ['CtoNode', 'CisoNode'], agents: ['CtoAgent', 'CisoAgent'] },
+        { kind: 'stage', stages: ['product_management'], nodes: ['ProductManagerNode'], agents: ['ProductManagerAgent'] },
+      ],
+    },
+  ],
+  presets: [],
+  verificationPolicy: '',
+} as unknown as Catalog);
+
+describe('resolveActiveAgent', () => {
+  const catalog = makeCatalog();
+
+  it('prefers live running agent events and includes parallel workers', () => {
+    const dagNodes = dagFromCatalog(catalog);
+    dagNodes[1] = { ...dagNodes[1], status: 'running', startedAt: 1000 };
+
+    const info = resolveActiveAgent({
+      dagNodes,
+      catalog,
+      agentRuns: {
+        CtoAgent: { name: 'CtoAgent', kind: 'agent', dagId: dagNodes[1].id, status: 'running', startedAt: 1100, attempts: 1, toolCalls: [] },
+        CisoAgent: { name: 'CisoAgent', kind: 'agent', dagId: dagNodes[1].id, status: 'running', startedAt: 1200, attempts: 1, toolCalls: [] },
+      },
+      task: { status: 'running', startedAt: new Date(1000).toISOString(), assignee: { kind: 'team' } },
+    });
+
+    expect(info?.source).toBe('live-agent');
+    expect(info?.name).toBe('CisoAgent');
+    expect(info?.names).toEqual(['CisoAgent', 'CtoAgent']);
+  });
+
+  it('maps a live running workflow node to its bound catalog agent and surfaces model override', () => {
+    const dagNodes = dagFromCatalog(catalog);
+    const first = dagNodes[0];
+    dagNodes[0] = { ...first, status: 'running', startedAt: 2000 };
+
+    const info = resolveActiveAgent({
+      dagNodes,
+      catalog,
+      agentRuns: {
+        TriageNode: { name: 'TriageNode', kind: 'node', dagId: first.id, status: 'running', startedAt: 2050, attempts: 1, toolCalls: [] },
+      },
+      task: { status: 'running', startedAt: new Date(2000).toISOString(), assignee: { kind: 'team' } },
+    });
+
+    expect(info?.source).toBe('live-node');
+    expect(info?.name).toBe('TriageAgent');
+    expect(info?.model).toBe('gemini-2.5-flash');
+  });
+
+  it('falls back to the latest non-system run log entry when no live agent event arrived yet', () => {
+    const dagNodes = dagFromCatalog(catalog);
+    const startedAt = new Date(5000).toISOString();
+
+    const info = resolveActiveAgent({
+      dagNodes,
+      catalog,
+      agentRuns: {},
+      logs: [
+        { id: '2', timestamp: '12:00:02', level: 'info', component: 'Orchestrator', message: 'tick', at: 5200 },
+        { id: '1', timestamp: '12:00:01', level: 'info', component: 'ProductManagerAgent', message: 'drafting', at: 5100 },
+      ],
+      task: { status: 'running', startedAt, assignee: { kind: 'team' } },
+    });
+
+    expect(info?.source).toBe('log-fallback');
+    expect(info?.name).toBe('ProductManagerAgent');
+  });
+
+  it('falls back to the catalog workflow stage mapping when neither events nor logs exist yet', () => {
+    const dagNodes = dagFromCatalog(catalog);
+    const info = resolveActiveAgent({
+      dagNodes,
+      catalog,
+      agentRuns: {},
+      logs: [],
+      task: { status: 'running', startedAt: new Date(6000).toISOString(), assignee: { kind: 'team' } },
+    });
+
+    expect(info?.source).toBe('stage-mapping');
+    expect(info?.name).toBeTruthy();
+  });
+
+  it('falls back to an explicit single-agent assignee when no catalog is loaded yet', () => {
+    const info = resolveActiveAgent({
+      dagNodes: [],
+      catalog: null,
+      agentRuns: {},
+      logs: [],
+      task: { status: 'running', startedAt: new Date(7000).toISOString(), assignee: { kind: 'agent', agentId: 'code-reviewer' } },
+    });
+
+    expect(info?.source).toBe('assignee');
+    expect(info?.name).toBe('code-reviewer');
+  });
+
+  it('returns null once the task is no longer running', () => {
+    const dagNodes = dagFromCatalog(catalog);
+    const info = resolveActiveAgent({
+      dagNodes,
+      catalog,
+      agentRuns: {
+        TriageAgent: { name: 'TriageAgent', kind: 'agent', dagId: '1', status: 'running', startedAt: 1000, attempts: 1, toolCalls: [] },
+      },
+      task: { status: 'done', startedAt: new Date(1000).toISOString(), assignee: { kind: 'team' } },
+    });
+
+    expect(info).toBeNull();
+  });
+});
+
+describe('BoardScreen horizontal Kanban rail & active-agent layout contracts', () => {
+  const board = readUi('screens/BoardScreen.tsx');
+
+  it('renders columns in a single non-wrapping horizontal rail with horizontal overflow', () => {
+    expect(board).toContain("data-testid='kanban-rail'");
+    expect(board).toContain("flexDirection: 'row'");
+    expect(board).toContain("flexWrap: 'nowrap'");
+    expect(board).toContain("overflowX: 'auto'");
+    expect(board).toContain("overscrollBehaviorX: 'contain'");
+  });
+
+  it('gives each column a clamped desktop width, sticky header, and internal vertical scroll', () => {
+    expect(board).toContain('minWidth: 300');
+    expect(board).toContain('maxWidth: 360');
+    expect(board).toContain('flexShrink: 0');
+    expect(board).toContain("maxHeight: 'calc(100vh - 260px)'");
+    expect(board).toContain("position: 'sticky'");
+    expect(board).toContain("overflowY: 'auto'");
+  });
+
+  it('provides a compact column-jump strip next to the filter pills', () => {
+    expect(board).toContain("data-testid='kanban-jump-strip'");
+    expect(board).toContain('jumpToColumn(col.status)');
+  });
+
+  it('surfaces dedicated Active Agent badges in the banner and In Progress card with muted metadata footer', () => {
+    expect(board).toContain("data-testid='banner-active-agent'");
+    expect(board).toContain("data-testid='banner-elapsed-timer'");
+    expect(board).toContain("data-testid='card-active-agent'");
+    expect(board).toContain("data-testid='card-metadata-footer'");
+  });
+});

@@ -53,6 +53,7 @@ import { ImprovementsScreen } from './screens/ImprovementsScreen.js';
 import { CorporateGovernanceScreen } from './screens/CorporateGovernanceScreen.js';
 import { ChatScreen } from './screens/ChatScreen.js';
 import { AgentPipelinePath } from './routes/path.js';
+import { resolveActiveAgent } from './data/activeAgent.js';
 import { useAgentPipelineStore } from './hooks/useAgentPipelineStore.js';
 import { AgentPipelineBridge } from './services/agentPipelineBridge.js';
 import { InspectorDrawer } from './components/InspectorDrawer.js';
@@ -221,8 +222,11 @@ export const App: React.FC = () => {
   const connectedProjectFolder = useAgentPipelineStore((state) => state.connectedProjectFolder);
   const connectedProjectName = useAgentPipelineStore((state) => state.connectedProjectName);
   const dagNodes = useAgentPipelineStore((state) => state.dagNodes);
+  const agentRuns = useAgentPipelineStore((state) => state.agentRuns);
+  const catalog = useAgentPipelineStore((state) => state.catalog);
   const openInspector = useAgentPipelineStore((state) => state.openInspector);
   const currentStep = dagNodes.find((n) => n.status === 'running');
+  const activeAgent = executionState === 'running' ? resolveActiveAgent({ dagNodes, agentRuns, catalog, logs }) : null;
   const [logsOpen, setLogsOpen] = React.useState(false);
 
   // Live Backend & LLM Health State
@@ -462,11 +466,19 @@ export const App: React.FC = () => {
                   <Tooltip title='The team is working. Click to see what the current step is doing.'>
                     <Chip
                       icon={<SyncRoundedIcon sx={{ fontSize: 16, animation: 'spin 1.5s linear infinite', '@keyframes spin': { to: { transform: 'rotate(360deg)' } } }} />}
-                      label={currentStep ? `Step ${currentStep.id}/${dagNodes.length} · ${currentStep.name}` : 'Working'}
+                      label={
+                        activeAgent
+                          ? currentStep
+                            ? `Step ${currentStep.id}/${dagNodes.length} · ${activeAgent.name}`
+                            : `Agent: ${activeAgent.name}`
+                          : currentStep
+                            ? `Step ${currentStep.id}/${dagNodes.length} · ${currentStep.name}`
+                            : 'Working'
+                      }
                       color='primary'
                       size='small'
                       onClick={() => currentStep && openInspector({ kind: 'step', id: currentStep.id })}
-                      sx={{ maxWidth: 260, cursor: 'pointer' }}
+                      sx={{ maxWidth: 280, cursor: 'pointer' }}
                     />
                   </Tooltip>
                 )}
