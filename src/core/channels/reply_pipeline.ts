@@ -87,8 +87,15 @@ export function historyMessages(
 
 /** The answer to "what are you doing?": the task in focus, if any, and what the snapshot has on it. */
 export function statusReply(turn: ChatTurn): string {
-  const { vitals, fromSnapshot } = turn;
-  const running = vitals.currentFocus;
+  const { vitals, board, fromSnapshot } = turn;
+  const runningTasks = board?.snapshot().tasks.filter((t) => t.status === 'running') ?? [];
+  const isRoutineFocus = Boolean(vitals.currentFocus?.taskId?.startsWith('routine-'));
+  const running =
+    runningTasks.length > 0
+      ? { taskId: runningTasks[0].id, title: runningTasks[0].title }
+      : !board || isRoutineFocus
+        ? vitals.currentFocus
+        : undefined;
   const detail = fromSnapshot ? `\n\n${fromSnapshot}` : '';
   if (running) {
     const energyInfo = vitals.metabolism.frontierEnabled
@@ -97,6 +104,39 @@ export function statusReply(turn: ChatTurn): string {
     return `I received your message. I am currently processing "${running.title}"${running.taskId ? ` [${running.taskId}]` : ''}${energyInfo}. Use /status or /tasks to view live progress.${detail}`;
   }
   return `I received your message. There are no active tasks or routines processing right now. The pipeline is idle, vigilant, and ready for your requests. Send me a prompt or /help to see what we can do together.${detail}`;
+}
+
+/**
+ * Matches conversational model claims that work is being initiated/executed right now
+ * (e.g., "I'm initiating these steps now", "I have queued/started the sync") without
+ * actual tool or board backing.
+ */
+const UNBACKED_EXECUTION_CLAIM =
+  /\b(?:(?:i'?m|i\s+am|we'?re|we\s+are)\s+(?:initiating|starting|kicking\s+off|launching|executing|running|triggering|dispatching)\s+(?:these|those|the|this|a\s+)?[\w\s-]{0,40}?\b(?:now|right\s+now|immediately)|(?:i\s+have|i'?ve|we\s+have|we'?ve)\s+(?:initiated|started|launched|executed|triggered|dispatched|queued|created)\s+(?:these|those|the|this|a\s+)?(?:[\w-]+\s+){0,2}(?:steps|tasks?|sweep|sync|protocol|workflow|pipeline|run|initiative)|(?:initiating|executing)\s+(?:these|those|the)\s+(?:steps|tasks?)\s+now)\b/i;
+
+const BACKED_ID_REGEX = /\b(?:TASK-[A-Z0-9]{6,}|run:[a-z0-9-]{4,})\b/gi;
+
+/**
+ * Prevents conversational SLM replies from falsely claiming that tasks or workflows were
+ * started/initiated when no real board task or workflow run ID backs the claim.
+ */
+export function guardUnbackedExecutionClaim(
+  content: string,
+  board?: ReturnType<typeof getBoardService>
+): string {
+  if (!UNBACKED_EXECUTION_CLAIM.test(content)) return content;
+
+  const snapshot = board?.snapshot();
+  const runningCount = snapshot?.tasks.filter((t) => t.status === 'running').length ?? 0;
+  const citedIds = content.match(BACKED_ID_REGEX) ?? [];
+
+  if (citedIds.length > 0 && snapshot) {
+    const existingIds = new Set(snapshot.tasks.map((t) => t.id.toUpperCase()));
+    const hasBackedTask = citedIds.some((id) => existingIds.has(id.toUpperCase()));
+    if (hasBackedTask) return content;
+  }
+
+  return `${content}\n\n⚠️ Note: No board task or workflow run was actually queued or started by this chat reply (Active Runs: ${runningCount}). To execute work on the board, use \`/task <title>\` or explicitly ask to queue a task.`;
 }
 
 /**
@@ -422,7 +462,7 @@ async function acceptModelReply(
     if (direct) return direct;
   }
   recordChatOutcome({ escalated: false, success: true, durationMs: modelDurationMs });
-  return content;
+  return guardUnbackedExecutionClaim(content, turn.board);
 }
 
 /** Stage 4: Deterministic fallback when model produces no output */

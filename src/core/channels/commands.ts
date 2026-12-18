@@ -35,23 +35,40 @@ export async function handleSlashCommand(command: string, args: Record<string, u
       const energyDesc = frontierActive
         ? `${vitals.metabolism.energyPercent}% ($${vitals.metabolism.spentTodayUsd} / $${vitals.metabolism.dailyBudgetUsd})`
         : 'Unmetered (Local SLMs Active — Frontier Disabled)';
-      const focusDesc = vitals.currentFocus ? `"${vitals.currentFocus.title}" (${vitals.currentFocus.taskId})` : 'Idle / Vigilant';
 
       const board = getBoardService();
       const snapshot = board?.snapshot();
       const runningTasks = snapshot?.tasks.filter((t) => t.status === 'running') ?? [];
-      const activeRunIds = runningTasks.length > 0
-        ? runningTasks.map((t) => t.id).join(', ')
-        : (vitals.currentFocus?.taskId ? vitals.currentFocus.taskId : 'None');
+      const isRoutineFocus = Boolean(vitals.currentFocus?.taskId?.startsWith('routine-'));
+      // Never show a stale board-task focus when the live board reports 0 running tasks
+      const liveFocus =
+        runningTasks.length > 0
+          ? { taskId: runningTasks[0].id, title: runningTasks[0].title }
+          : !board || isRoutineFocus
+            ? vitals.currentFocus
+            : undefined;
 
-      const settings = board?.settings();
+      const focusDesc = liveFocus ? `"${liveFocus.title}" (${liveFocus.taskId})` : 'Idle / Vigilant';
+      const activeRunIds =
+        runningTasks.length > 0
+          ? runningTasks.map((t) => t.id).join(', ')
+          : liveFocus?.taskId
+            ? liveFocus.taskId
+            : 'None';
+
+      const stateReason =
+        runningTasks.length === 0 && !liveFocus && /^Executing active task\b/i.test(vitals.stateReason)
+          ? 'Idle / Vigilant — no active runs'
+          : vitals.stateReason;
+
+      const settings = typeof board?.settings === 'function' ? board.settings() : undefined;
       const autopilotActive = settings ? settings.autopilotEnabled !== false : true;
       const autopilotDesc = autopilotActive ? 'Active' : 'Standby / Paused';
 
       return [
         '📊 *System Vitals & Pipeline Status*',
         '',
-        `• *Consciousness State*: ${vitals.state} (${vitals.stateReason})`,
+        `• *Consciousness State*: ${vitals.state} (${stateReason})`,
         `• *Frontier Energy*: ${energyDesc}`,
         `• *Current Focus*: ${focusDesc}`,
         `• *Active Run IDs*: ${activeRunIds}`,

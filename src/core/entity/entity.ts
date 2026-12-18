@@ -229,10 +229,15 @@ export class Entity {
       }
     }
 
+    const liveStateReason =
+      !currentFocus && /^Executing active task\b/i.test(this.stateReason)
+        ? 'Idle / Vigilant — no active runs'
+        : this.stateReason;
+
     return {
       name: this.name,
       state: this.state,
-      stateReason: this.stateReason,
+      stateReason: liveStateReason,
       ...(this.quarantine && { quarantine: { ...this.quarantine } }),
       uptimeSeconds: Math.floor((now - this.startedAt) / 1000),
       timestamp: now,
@@ -300,6 +305,11 @@ export class Entity {
     if (vitals.currentFocus && !vitals.currentFocus.taskId?.startsWith('routine-')) {
       this.transitionState('AWAKE', `Executing active task "${vitals.currentFocus.title}" (${vitals.currentFocus.taskId})`);
       return;
+    }
+
+    // Clear stale task-execution reason once no task is running
+    if (!vitals.currentFocus && this.state === 'AWAKE' && /^Executing active task\b/i.test(this.stateReason)) {
+      this.stateReason = 'Idle / Vigilant — no active runs';
     }
 
     // A held workspace stays on alert until a check passes: a quiet spell is not evidence

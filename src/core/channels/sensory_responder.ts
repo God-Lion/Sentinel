@@ -91,36 +91,8 @@ export class SensoryResponder {
         ].join('\n');
       }
 
-      case 'status': {
-        const entity = getEntity();
-        const vitals = entity.getVitals();
-        const frontierActive = vitals.metabolism.frontierEnabled;
-        const energyDesc = frontierActive
-          ? `${vitals.metabolism.energyPercent}% ($${vitals.metabolism.spentTodayUsd} / $${vitals.metabolism.dailyBudgetUsd})`
-          : 'Unmetered (Local SLMs Active — Frontier Disabled)';
-        const focusDesc = vitals.currentFocus ? `"${vitals.currentFocus.title}" (${vitals.currentFocus.taskId})` : 'Idle / Vigilant';
-
-        const board = getBoardService();
-        const snapshot = board?.snapshot();
-        const runningTasks = snapshot?.tasks.filter((t) => t.status === 'running') ?? [];
-        const activeRunIds = runningTasks.length > 0
-          ? runningTasks.map((t) => t.id).join(', ')
-          : (vitals.currentFocus?.taskId ? vitals.currentFocus.taskId : 'None');
-
-        const settings = typeof board?.settings === 'function' ? board.settings() : undefined;
-        const autopilotActive = settings ? settings.autopilotEnabled !== false : true;
-        const autopilotDesc = autopilotActive ? 'Active' : 'Standby / Paused';
-
-        return [
-          '📊 *System Vitals & Pipeline Status*',
-          '',
-          `• *Consciousness State*: ${vitals.state} (${vitals.stateReason})`,
-          `• *Frontier Energy*: ${energyDesc}`,
-          `• *Current Focus*: ${focusDesc}`,
-          `• *Active Run IDs*: ${activeRunIds}`,
-          `• *Autopilot State*: ${autopilotDesc}`,
-        ].join('\n');
-      }
+      case 'status':
+        return handleSlashCommand('status', args);
 
       default:
         return handleSlashCommand(command, args);
