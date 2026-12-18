@@ -10,7 +10,7 @@ import { cleanReferenceIds, resolveReferences, withReferences } from '../artifac
 import { mnemoryClient } from '../../memory/mnemory/client.js';
 import { getLastModelAttribution } from '../../channels/model_attribution.js';
 
-function attributionFields(sessionId: string, outbound: unknown): {
+function attributionFields(sessionId: string | undefined, outbound: unknown): {
   model: string;
   provider: 'primary' | 'secondary' | 'reflex';
   lane?: 'decision' | 'agent' | 'background';
