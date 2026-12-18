@@ -143,8 +143,20 @@ if [ "${OLD_HEAD}" != "${NEW_HEAD}" ]; then
   fi
 fi
 
-if [ "${FORCE_INSTALL}" -eq 1 ] || [ "${MANIFEST_CHANGED}" -eq 1 ]; then
-  echo "▶ Installing dependencies with pnpm..."
+DEPS_MISSING=0
+if [ ! -d "${REPO_ROOT}/node_modules" ] || \
+   [ ! -d "${REPO_ROOT}/node_modules/jose" ] || \
+   [ ! -d "${REPO_ROOT}/node_modules/tsx" ] || \
+   [ ! -d "${REPO_ROOT}/node_modules/better-sqlite3" ]; then
+  DEPS_MISSING=1
+fi
+
+if [ "${FORCE_INSTALL}" -eq 1 ] || [ "${MANIFEST_CHANGED}" -eq 1 ] || [ "${DEPS_MISSING}" -eq 1 ]; then
+  if [ "${DEPS_MISSING}" -eq 1 ] && [ "${FORCE_INSTALL}" -eq 0 ] && [ "${MANIFEST_CHANGED}" -eq 0 ]; then
+    echo "⚠ Missing required packages in node_modules (e.g. jose/tsx); restoring with pnpm install..."
+  else
+    echo "▶ Installing dependencies with pnpm..."
+  fi
   pnpm install --frozen-lockfile || pnpm install
 fi
 
@@ -161,7 +173,7 @@ ensure_env_default() {
 
 ensure_env_default OLLAMA_MAX_LOADED_MODELS 2
 ensure_env_default OLLAMA_CONTEXT_LENGTH 16384
-ensure_env_default OLLAMA_KV_CACHE_TYPE q8_0
+ensure_env_default OLLAMA_KV_CACHE_TYPE q4_0
 ensure_env_default LOCAL_LLM_CONTEXT_LENGTH 16384
 ensure_env_default PIPELINE_WORKSPACE "${REPO_ROOT}"
 ensure_env_default PIPELINE_ALLOWED_ROOTS "${REPO_ROOT}"
@@ -336,10 +348,14 @@ if [ -n "${OLD_PIDS}" ]; then
   done
 fi
 
-if [ "${START_MJS_RUNNING}" -eq 1 ]; then
+if [ "${START_MJS_RUNNING}" -eq 1 ] && [ -n "${OLD_PIDS}" ]; then
   echo "▶ Waiting for scripts/start.mjs to respawn the API server..."
 else
-  echo "▶ Starting API server directly in background (log: ${LOG_FILE})..."
+  if [ "${START_MJS_RUNNING}" -eq 1 ]; then
+    echo "⚠ scripts/start.mjs is running but no API server PID was alive (likely halted after crash loop); starting API server directly..."
+  else
+    echo "▶ Starting API server directly in background (log: ${LOG_FILE})..."
+  fi
   nohup pnpm exec tsx src/server/index.ts >> "${LOG_FILE}" 2>&1 &
 fi
 
