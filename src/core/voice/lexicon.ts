@@ -27,7 +27,7 @@ const BUILT_IN: Array<[RegExp, string]> = [
   [/\badiation\b/gi, 'ideation'],
   [/\bideation\s+proposols?\b/gi, 'ideation proposals'],
   [/\bwhat\s+is\s+king\s+(?:currently\s+)?running\b/gi, 'what is currently running'],
-  [/\btell\s+me\s+a\s+drug\b/gi, 'tell me a joke'],
+  [/\btell\s+me\s+a\s+drugs?\b/gi, 'tell me a joke'],
 ];
 
 let extra: Array<[RegExp, string]> | undefined;

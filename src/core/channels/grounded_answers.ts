@@ -21,6 +21,7 @@ import { ASSISTANT_NAME } from './identity.js';
 import { dispatchPrompt } from './slm_dispatcher.js';
 import { getSlmScheduler } from '../models/slm_lanes.js';
 import { getLastModelAttribution, recordModelAttribution } from './model_attribution.js';
+import { SECONDARY_SLM_MODEL } from '../config/env.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -162,7 +163,7 @@ export async function summarizeBacklogBrief(options: {
   const deterministic = readBacklogBrief(options);
   const { text, board, threadKey } = options;
   const wantsSummary = /\b(?:summari[sz]e|briefing|plain|explain|group|overview)\b/i.test(text);
-  const secModel = (process.env.SECONDARY_SLM_MODEL || '').trim();
+  const secModel = (process.env.SECONDARY_SLM_MODEL || SECONDARY_SLM_MODEL || '').trim();
   const hasSecondary = Boolean(secModel && !/^(off|false|0|none)$/i.test(secModel));
   if (!board || !wantsSummary || !hasSecondary || process.env.VITEST) {
     return deterministic;
@@ -226,6 +227,9 @@ export function isModelAttributionQuery(text: string): boolean {
   return MODEL_ATTRIBUTION_QUERY_REGEX.test(trimmed);
 }
 
+const MODEL_PROOF_REQUEST_REGEX =
+  /\b(?:prove\s+it|make\s+an?\s+action\s+to\s+prove|test\s+(?:the\s+)?(?:secondary|primary)|ping\s+(?:the\s+)?(?:secondary|primary)|verify\s+(?:the\s+)?(?:secondary|primary))\b/i;
+
 export function readModelAttributionBrief(threadKey?: string): { text: string; markdown: string } {
   const last = getLastModelAttribution(threadKey);
   const telemetry = getSlmScheduler().modelTelemetry();
@@ -241,6 +245,51 @@ export function readModelAttributionBrief(threadKey?: string): { text: string; m
     `- **Secondary (S):** \`${s.model}\` — ${s.state} (inflight ${s.inflight}/${s.slots}${s.loadedInVram ? ', VRAM warm' : ''})`,
   ];
   const markdown = mdLines.join('\n');
+  return { text: markdown.replace(/\*\*/g, '').replace(/`/g, ''), markdown };
+}
+
+/**
+ * Answers model attribution questions directly from telemetry, and when the owner asks to "prove it",
+ * runs a live read-only ping on the requested local SLM and reports the real engine + latency.
+ */
+export async function answerModelAttribution(
+  text: string,
+  threadKey?: string
+): Promise<{ text: string; markdown: string }> {
+  const wantsProof = MODEL_PROOF_REQUEST_REGEX.test(text);
+  const secModel = (process.env.SECONDARY_SLM_MODEL || SECONDARY_SLM_MODEL || '').trim();
+  const hasSecondary = Boolean(secModel && !/^(off|false|0|none)$/i.test(secModel));
+
+  if (!wantsProof || process.env.VITEST) {
+    return readModelAttributionBrief(threadKey);
+  }
+
+  const preferSecondary = !/\bprimary\b/i.test(text) && hasSecondary;
+  const startedAt = Date.now();
+  let proofLine: string;
+  try {
+    const res = await dispatchPrompt('Reply with a single short sentence confirming you are online.', {
+      lane: 'decision',
+      preferSecondary,
+      directResponse: true,
+      temperature: 0,
+      maxTokens: 40,
+      timeoutMs: 6_000,
+    });
+    const latencyMs = Date.now() - startedAt;
+    const provider = res.routedToSecondary ? 'secondary' : 'primary';
+    recordModelAttribution(
+      { model: res.model, provider, lane: 'decision', latencyMs, at: Date.now() },
+      threadKey
+    );
+    const snippet = res.content.replace(/\s+/g, ' ').trim().slice(0, 120);
+    proofLine = `- **Live probe:** \`${res.model}\` (**${provider}**, ${latencyMs} ms) replied: "${snippet}"`;
+  } catch (err: any) {
+    proofLine = `- **Live probe failed:** ${err?.message ?? String(err)}`;
+  }
+
+  const base = readModelAttributionBrief(threadKey);
+  const markdown = `${base.markdown}\n${proofLine}`;
   return { text: markdown.replace(/\*\*/g, '').replace(/`/g, ''), markdown };
 }
 
@@ -529,7 +578,7 @@ export async function tryHandleGroundedAnswer(options: {
 
   if (isModelAttributionQuery(trimmedText)) {
     onRouteChat();
-    const res = readModelAttributionBrief(threadKey);
+    const res = await answerModelAttribution(trimmedText, threadKey);
     await reply(res.text, res.markdown);
     return true;
   }

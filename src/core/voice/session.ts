@@ -109,7 +109,7 @@ export interface VoiceSessionOptions {
   cacheFillers?: boolean;
   /**
    * How long a person must keep talking over the answer before it is stopped for good. Until then the voice is only turned down, and
-   * comes back if they stop without saying anything. 0 stops it the moment they start. Default 600 (`VOICE_BARGE_CONFIRM_MS`).
+   * comes back if they stop without saying anything. 0 stops it the moment they start. Default 850 (`VOICE_BARGE_CONFIRM_MS`).
    */
   bargeConfirmMs?: number;
 }
@@ -193,7 +193,7 @@ export class VoiceSession {
     this.audioLeadMs = options.audioLeadMs ?? fromEnv('VOICE_AUDIO_LEAD_MS', 3000);
     this.floor = new Floor(() => this.userHasFloor(), this.clock);
     this.duck = new Duck({
-      confirmMs: options.bargeConfirmMs ?? fromEnv('VOICE_BARGE_CONFIRM_MS', 600),
+      confirmMs: options.bargeConfirmMs ?? fromEnv('VOICE_BARGE_CONFIRM_MS', 850),
       talking: () => this.vad.speaking,
       recognizing: () => this.recognizing,
       show: (ducked) => this.options.send({ type: 'duck', ducked }),

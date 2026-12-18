@@ -8,6 +8,22 @@ import { getChatStore } from '../../chat/store.js';
 import { ChatError, openTurn, type SavedTurn, type SessionSync } from '../../chat/turn.js';
 import { cleanReferenceIds, resolveReferences, withReferences } from '../artifact_references.js';
 import { mnemoryClient } from '../../memory/mnemory/client.js';
+import { getLastModelAttribution } from '../../channels/model_attribution.js';
+
+function attributionFields(sessionId: string, outbound: unknown): {
+  model: string;
+  provider: 'primary' | 'secondary' | 'reflex';
+  lane?: 'decision' | 'agent' | 'background';
+  latencyMs?: number;
+} {
+  const attr = getLastModelAttribution(sessionId);
+  const recent = attr && Date.now() - attr.at < 15_000 ? attr : undefined;
+  return {
+    model: String((outbound as any)?.model ?? recent?.model ?? 'channel-gateway'),
+    provider: recent ? recent.provider : 'reflex',
+    ...(recent ? { lane: recent.lane, latencyMs: Math.round(recent.latencyMs) } : {}),
+  };
+}
 
 function gatewayOf(ctx: ServerRouteContext): ChannelGateway | undefined {
   const channels = ctx.services?.channels;
@@ -53,7 +69,7 @@ async function streamTurn(res: ServerRouteContext['res'], webAdapter: WebAdapter
       reply: outbound.text,
       markdown: outbound.markdown,
       card: outbound.card,
-      model: (outbound as any).model ?? 'channel-gateway',
+      ...attributionFields(turn.sessionId, outbound),
       fallback: (outbound as any).fallback ?? false,
       ...turn.persisted,
     });
@@ -146,7 +162,7 @@ export const route: ServerRoute = {
           reply: outbound.text,
           markdown: outbound.markdown,
           card: outbound.card,
-          model: (outbound as any).model ?? 'channel-gateway',
+          ...attributionFields(sessionId, outbound),
           fallback: (outbound as any).fallback ?? false,
           ...persisted,
         });
