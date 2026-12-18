@@ -16,6 +16,7 @@ import { EmailPoller } from './email_poller.js';
 import { HealthMonitor } from './health.js';
 import { ProcessWatchdog } from './watchdog.js';
 import { ChannelGateway } from '../channels/gateway.js';
+import { GitHubAuthMonitor, sharedGitHubAuthMonitor } from './github_auth_guard.js';
 
 export class DaemonManager {
   private readonly options: DaemonOptions;
@@ -26,6 +27,7 @@ export class DaemonManager {
   private readonly emailPoller?: EmailPoller;
   private readonly health: HealthMonitor;
   private readonly watchdog: ProcessWatchdog;
+  private readonly githubAuth: GitHubAuthMonitor;
   private running = false;
 
   constructor(options: DaemonOptions = {}, server?: http.Server, gateway?: ChannelGateway) {
@@ -57,8 +59,9 @@ export class DaemonManager {
       }
     }
 
-    // 2. Initialize Watchdog
+    // 2. Initialize Watchdog & GitHub CLI Auth Monitor
     this.watchdog = new ProcessWatchdog(options.watchdog);
+    this.githubAuth = sharedGitHubAuthMonitor;
 
     // 3. Initialize HealthMonitor
     this.health = new HealthMonitor({
@@ -66,6 +69,7 @@ export class DaemonManager {
       gateway: this.gateway,
       poller: this.poller,
       watchdog: this.watchdog,
+      githubAuth: this.githubAuth,
     });
   }
 
@@ -84,8 +88,11 @@ export class DaemonManager {
     if (this.running) return;
     this.running = true;
 
-    // 1. Start Watchdog
+    // 1. Start Watchdog & GitHub CLI Auth Monitor
     this.watchdog.start();
+    if (process.env.NODE_ENV !== 'test') {
+      this.githubAuth.start();
+    }
 
     // 2. Start Channel Gateway if present
     if (this.gateway && !this.gateway.running) {
@@ -113,8 +120,9 @@ export class DaemonManager {
       await this.gateway.stop();
     }
 
-    // 3. Stop Watchdog
+    // 3. Stop Watchdog & GitHub CLI Auth Monitor
     this.watchdog.stop();
+    this.githubAuth.stop();
 
     // 4. Close HTTP Server if managed
     if (this.server && this.server.listening) {

@@ -71,6 +71,9 @@ def main() -> int:
     ssh_script = root / "deploy" / "colab" / "setup_github_ssh.sh"
     if ssh_script.is_file():
         subprocess.run(["bash", str(ssh_script), "--restore-only"], cwd=str(root), check=False)
+    gh_auth_script = root / "deploy" / "colab" / "setup_github_auth.sh"
+    if gh_auth_script.is_file():
+        subprocess.run(["bash", str(gh_auth_script), "--restore-only"], cwd=str(root), check=False)
 
     env = os.environ.copy()
     env["PIPELINE_UI_HOST"] = "0.0.0.0"

@@ -3,6 +3,7 @@ import { listBriefs } from '../../runtime/idle_board.js';
 import { getSlmScheduler } from '../../models/slm_lanes.js';
 import { ServiceError, describeLlm } from '../initiative_service.js';
 import { mnemoryClient } from '../../memory/mnemory/client.js';
+import { sharedGitHubAuthMonitor } from '../../daemon/github_auth_guard.js';
 import type { ChannelId } from '../../channels/types.js';
 import { NEXT, type ApiHandler } from './types.js';
 
@@ -54,6 +55,7 @@ export const systemRoutes: ApiHandler = async (rq, deps) => {
       claudeCode: process.env.ANTHROPIC_API_KEY && process.env.MOCK_CLAUDE_CODE !== 'true' ? 'configured' : 'simulated',
       // Whether what the agents remember outlives a restart, and what is held (the Mnemory server is probed, never written to)
       memory: mnemoryClient.status(),
+      ...(sharedGitHubAuthMonitor.getStatus() ? { githubAuth: sharedGitHubAuthMonitor.getStatus() } : {}),
     });
   }
 

@@ -13,12 +13,14 @@ import type {
 import type { EventPoller } from './event_poller.js';
 import type { ProcessWatchdog } from './watchdog.js';
 import type { ChannelGateway } from '../channels/gateway.js';
+import type { GitHubAuthMonitor } from './github_auth_guard.js';
 
 export interface HealthMonitorOptions {
   server?: http.Server;
   gateway?: ChannelGateway;
   poller?: EventPoller;
   watchdog?: ProcessWatchdog;
+  githubAuth?: GitHubAuthMonitor;
 }
 
 export class HealthMonitor {
@@ -27,12 +29,14 @@ export class HealthMonitor {
   private gateway?: ChannelGateway;
   private poller?: EventPoller;
   private watchdog?: ProcessWatchdog;
+  private githubAuth?: GitHubAuthMonitor;
 
   constructor(options: HealthMonitorOptions = {}) {
     this.server = options.server;
     this.gateway = options.gateway;
     this.poller = options.poller;
     this.watchdog = options.watchdog;
+    this.githubAuth = options.githubAuth;
   }
 
   attachSubsystems(options: HealthMonitorOptions): void {
@@ -40,6 +44,7 @@ export class HealthMonitor {
     if (options.gateway) this.gateway = options.gateway;
     if (options.poller) this.poller = options.poller;
     if (options.watchdog) this.watchdog = options.watchdog;
+    if (options.githubAuth) this.githubAuth = options.githubAuth;
   }
 
   /**
@@ -104,6 +109,17 @@ export class HealthMonitor {
       };
       if (wd.status === 'recovering') {
         warnings.push('Watchdog is currently executing recovery');
+      }
+    }
+
+    // 5. GitHub CLI Auth
+    if (this.githubAuth) {
+      const gh = this.githubAuth.getStatus();
+      if (gh) {
+        subsystems.githubAuth = gh;
+        if (gh.installed && !gh.authenticated) {
+          warnings.push(`GitHub CLI is not authenticated (${gh.error ?? 'run pnpm colab:github-auth'})`);
+        }
       }
     }
 

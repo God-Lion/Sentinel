@@ -112,6 +112,14 @@ export interface SubsystemHealth {
     restarts: number;
     lastHeartbeat: number;
   };
+  githubAuth?: {
+    installed: boolean;
+    authenticated: boolean;
+    source: string;
+    restored: boolean;
+    checkedAt: number;
+    error?: string;
+  };
 }
 
 export interface DaemonHealth {

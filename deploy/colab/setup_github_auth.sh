@@ -27,6 +27,7 @@ cd "${REPO_ROOT}"
 TOKEN_ARG=""
 STATUS_ONLY=0
 FORCE_LOGIN=0
+RESTORE_ONLY=0
 DRIVE_ROOT="/content/drive/MyDrive"
 DRIVE_SECRETS_DIR="${PIPELINE_DRIVE_SECRETS_DIR:-${DRIVE_ROOT}/agent_pipline_secrets}"
 GH_HOSTS="${HOME}/.config/gh/hosts.yml"
@@ -50,15 +51,20 @@ while [ $# -gt 0 ]; do
       FORCE_LOGIN=1
       shift
       ;;
+    --restore-only)
+      RESTORE_ONLY=1
+      shift
+      ;;
     -h|--help)
       cat <<'EOF'
 Usage: bash deploy/colab/setup_github_auth.sh [OPTIONS]
 
 Options:
-  --token <pat>  Authenticate non-interactively with a GitHub Personal Access Token
-  --status       Verify current gh auth status without prompting to log in
-  --force        Re-authenticate even if gh is already logged in
-  -h, --help     Show this help message
+  --token <pat>   Authenticate non-interactively with a GitHub Personal Access Token
+  --status        Verify current gh auth status without prompting to log in
+  --restore-only  Non-interactive restore from Drive or PIPELINE_GH_TOKEN/GH_TOKEN only
+  --force         Re-authenticate even if gh is already logged in
+  -h, --help      Show this help message
 EOF
       exit 0
       ;;
@@ -138,6 +144,8 @@ fi
 if [ -n "${TOKEN_VAL}" ]; then
   echo "▶ Authenticating GitHub CLI non-interactively via token..."
   printf '%s\n' "${TOKEN_VAL}" | gh auth login -h github.com -p ssh --with-token
+elif [ "${RESTORE_ONLY}" -eq 1 ]; then
+  exit 0
 else
   echo ""
   echo "================================================================================"

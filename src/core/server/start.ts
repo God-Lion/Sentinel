@@ -18,6 +18,7 @@ import { captureConsole } from './console_tee.js';
 import { DailyLogWriter, resolveLogDir, resolveLogMode, resolveLogPruneHour, resolveLogRetentionDays } from './log_writer.js';
 import { DEFAULT_PORT, createServer } from './index.js';
 import { InitiativeService, describeLlm } from './initiative_service.js';
+import { sharedGitHubAuthMonitor } from '../daemon/github_auth_guard.js';
 
 export interface StartServerOptions {
   /** The one application to host. Give this, or `apps`. */
@@ -120,8 +121,19 @@ export function startServer(options: StartServerOptions): http.Server {
         console.log(`${b.allowedRootsSetting}=*: ${banner.length > 1 ? `${b.name} initiatives` : 'initiatives'} may target any folder on this machine (unset it to confine them to the workspace).`);
       }
     }
+    if (process.env.NODE_ENV !== 'test') {
+      sharedGitHubAuthMonitor.start();
+      void sharedGitHubAuthMonitor.checkNow().then((gh) => {
+        if (gh.authenticated) {
+          console.log(`GitHub CLI auth: ready (${gh.source}${gh.restored ? ', auto-restored' : ''})`);
+        } else if (gh.installed) {
+          console.warn(`GitHub CLI auth: not authenticated (${gh.error ?? 'run pnpm colab:github-auth or set PIPELINE_GH_TOKEN'})`);
+        }
+      }).catch(() => {});
+    }
   });
   server.on('close', () => {
+    sharedGitHubAuthMonitor.stop();
     // Anything the shutdown prints still lands in the file; give it a moment to be written before the console is released
     void logWriter.flush().finally(stopConsoleLog);
   });

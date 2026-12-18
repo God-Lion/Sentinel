@@ -108,8 +108,9 @@ if [ -z "${BRANCH}" ]; then
   fi
 fi
 
-# Auto-restore GitHub SSH key & gh auth from Google Drive when available
+# Auto-restore GitHub SSH key & gh auth from Google Drive or .env token when available
 bash "${SCRIPT_DIR}/setup_github_ssh.sh" --restore-only || true
+bash "${SCRIPT_DIR}/setup_github_auth.sh" --restore-only || true
 
 SSH_REMOTE_VAL="${PIPELINE_GIT_SSH_REMOTE:-$(read_env_var PIPELINE_GIT_SSH_REMOTE)}"
 if [ "${SSH_REMOTE_VAL}" = "1" ]; then
