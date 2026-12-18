@@ -12,6 +12,7 @@ export interface PersistedActiveRun {
   agentNames: string[];
   model?: string;
   stageName: string;
+  nextStageName?: string;
   step: number;
   totalSteps: number;
   startedAt: number;
@@ -26,6 +27,7 @@ export interface ActiveRunIndicator {
   agentNames: string[];
   model?: string;
   stageName: string;
+  nextStageName?: string;
   step: number;
   totalSteps: number;
   stepId?: string;
@@ -135,6 +137,8 @@ export function useActiveRunIndicator(targetTask?: BoardTask | null): ActiveRunI
   const totalSteps = dagNodes.length || cached?.totalSteps || 0;
   const step = dagNodes.length > 0 ? Math.min(finished + 1, dagNodes.length) : (cached?.step ?? 1);
   const stageName = current?.name ?? cached?.stageName ?? 'Working';
+  const currentIdx = current ? dagNodes.findIndex((n) => n.id === current.id) : -1;
+  const nextStageName = currentIdx >= 0 && currentIdx + 1 < dagNodes.length ? dagNodes[currentIdx + 1].name : undefined;
 
   // Prefer live resolved agent over cache; fall back to cached agent name when re-hydrating
   const useResolved = Boolean(resolved && (resolved.source === 'live-agent' || resolved.source === 'live-node' || !cached || cached.taskId !== taskId));
@@ -182,6 +186,7 @@ export function useActiveRunIndicator(targetTask?: BoardTask | null): ActiveRunI
     agentNames,
     model,
     stageName,
+    nextStageName,
     step,
     totalSteps,
     stepId: current?.id,

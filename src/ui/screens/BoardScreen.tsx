@@ -160,12 +160,13 @@ const TaskCard: React.FC<{
           <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, mb: 0.5 }}>
             <Typography variant='caption' color='text.secondary' sx={{ fontWeight: 600 }} noWrap>
               {indicator.stageName}
+              {indicator.nextStageName ? ` → ${indicator.nextStageName}` : ''}
             </Typography>
             <Typography variant='caption' color='text.secondary' sx={{ fontFamily: 'monospace', flexShrink: 0 }}>
               {indicator.totalSteps > 0 ? `${indicator.step}/${indicator.totalSteps}` : 'Starting'}
             </Typography>
           </Box>
-          <PipelineStepper />
+          <PipelineStepper isRunning={isRunning} activeStep={indicator.step} />
           {indicator.lastTool && (
             <Typography variant='caption' color='text.disabled' sx={{ display: 'block', mt: 0.5, fontFamily: 'monospace' }} noWrap>
               {indicator.lastTool.tool}({indicator.lastTool.args})
@@ -612,7 +613,7 @@ export const BoardScreen: React.FC = () => {
             </Box>
             {/* Dedicated full-width row so the segmented progress bar never overlaps the title or Active Agent pill */}
             <Box data-testid='banner-stepper-row' sx={{ width: '100%', pt: 0.25, overflow: 'hidden' }}>
-              <PipelineStepper height={6} />
+              <PipelineStepper height={6} isRunning={Boolean(running || activeRun.active)} activeStep={activeRun.step} />
             </Box>
           </Box>
         ) : (

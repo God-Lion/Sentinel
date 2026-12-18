@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { resolveActiveAgent } from '../src/ui/data/activeAgent.js';
 import { readPersistedActiveRun, writePersistedActiveRun } from '../src/ui/hooks/useActiveRunIndicator.js';
+import { resolveStepVisualStatus } from '../src/ui/components/PipelineStepper.js';
 import { dagFromCatalog } from '../src/ui/hooks/useAgentPipelineStore.js';
 import type { Catalog } from '../src/core/server/catalog.js';
 
@@ -223,5 +224,28 @@ describe('BoardScreen horizontal Kanban rail & active-agent layout contracts', (
     expect(app).toContain('px: { xs: 2, sm: 3, md: 4, xl: 6 }');
     expect(app).toContain('<ActiveAgentBadge');
     expect(app).toContain("data-testid='topbar-status-strip'");
+  });
+
+  it('lights up and blinks the active step even before an explicit node started event arrives', () => {
+    // When all DAG nodes are still idle on a running task at step 1/9, step 1 must show as running
+    expect(resolveStepVisualStatus({ status: 'idle' }, 1, { isRunning: true, activeStep: 1, hasExplicitRunning: false })).toBe('running');
+    expect(resolveStepVisualStatus({ status: 'idle' }, 2, { isRunning: true, activeStep: 1, hasExplicitRunning: false })).toBe('idle');
+
+    // At step 3/9 fallback, steps 1-2 show as completed, step 3 as running, step 4 as idle
+    expect(resolveStepVisualStatus({ status: 'idle' }, 1, { isRunning: true, activeStep: 3, hasExplicitRunning: false })).toBe('completed');
+    expect(resolveStepVisualStatus({ status: 'idle' }, 3, { isRunning: true, activeStep: 3, hasExplicitRunning: false })).toBe('running');
+    expect(resolveStepVisualStatus({ status: 'idle' }, 4, { isRunning: true, activeStep: 3, hasExplicitRunning: false })).toBe('idle');
+
+    // Explicit failed / completed / paused states always win
+    expect(resolveStepVisualStatus({ status: 'failed' }, 2, { isRunning: true, activeStep: 2, hasExplicitRunning: true })).toBe('failed');
+    expect(resolveStepVisualStatus({ status: 'completed' }, 1, { isRunning: true, activeStep: 2, hasExplicitRunning: true })).toBe('completed');
+
+    const stepper = readUi('components/PipelineStepper.tsx');
+    expect(stepper).toContain("running: '#8b5cf6'");
+    expect(stepper).toContain("completed: '#10b981'");
+    expect(stepper).toContain("failed: '#ef4444'");
+    expect(stepper).toContain('stepBlink 1.1s ease-in-out infinite');
+    expect(stepper).toContain("aria-current={isActive ? 'step' : undefined}");
+    expect(stepper).toContain('@media (prefers-reduced-motion: reduce)');
   });
 });
