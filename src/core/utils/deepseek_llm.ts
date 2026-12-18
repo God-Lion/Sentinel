@@ -443,6 +443,20 @@ export class DeepSeekLlm extends BaseLlm {
       signal: abortSignal,
     });
 
+    // Transient local Ollama 5xx recovery (runner reload / KV-cache pressure): pause briefly and retry once with a trimmed prompt
+    if (!res.ok && local && res.status >= 500 && res.status <= 503) {
+      const firstErr = (await res.text()).slice(0, 300);
+      console.warn(`[LocalLLM] Transient HTTP ${res.status} from local server (${firstErr}). Retrying once with trimmed prompt...`);
+      await new Promise((r) => setTimeout(r, process.env.VITEST ? 10 : 1500));
+      const trimmed = pruneMessagesForContext(messages, Math.max(1200, Math.floor(initialCharBudget * 0.7)));
+      res = await fetch(`${this.baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+        body: JSON.stringify(makeBody(trimmed, true)),
+        signal: abortSignal,
+      });
+    }
+
     // Reactive remediation on context size exceed (e.g. LM Studio / Ollama 400 context overflow)
     if (!res.ok && local && res.status === 400) {
       const errText = await res.text();

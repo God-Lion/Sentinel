@@ -186,4 +186,41 @@ describe('Local LLM Context Auto-Remediation', () => {
       globalThis.fetch = originalFetch;
     }
   });
+
+  it('retries once with a trimmed prompt when local Ollama returns a transient 500 error', async () => {
+    let calls = 0;
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn().mockImplementation(async () => {
+      calls++;
+      if (calls === 1) {
+        return new Response('{"error":"llama runner process has terminated"}', { status: 500 });
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { role: 'assistant', content: 'Recovered after 500' } }],
+          usage: { prompt_tokens: 120, completion_tokens: 10, total_tokens: 130 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }) as any;
+
+    try {
+      const llm = new DeepSeekLlm({
+        model: 'gemma4:12b',
+        provider: 'local',
+        baseUrl: 'http://127.0.0.1:11434/v1',
+        apiKey: 'local',
+      });
+      const responses: any[] = [];
+      for await (const res of llm.generateContentAsync({
+        contents: [{ role: 'user', parts: [{ text: 'A'.repeat(2000) }] }],
+      } as any)) {
+        responses.push(res);
+      }
+      expect(calls).toBe(2);
+      expect(responses[0].content.parts[0].text).toBe('Recovered after 500');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });

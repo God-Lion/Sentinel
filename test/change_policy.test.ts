@@ -6,6 +6,7 @@ import {
   setWorkspaceRoot,
   setRepoPath,
   writeWorkspaceFile,
+  runClaudeCode,
   evaluateZeroTrustPolicy,
   beginWorkspaceJournal,
   endWorkspaceJournal,
@@ -211,6 +212,12 @@ describe('the path policy', () => {
   it('is an error to assert on a denied path, and silent for anything else', () => {
     expect(() => assertNotDenied('.git/HEAD')).toThrow(PolicyViolation);
     expect(() => assertNotDenied('config/db_credentials.secret')).not.toThrow();
+  });
+
+  it('blocks runClaudeCode from targeting policy-denied paths even in mock mode', async () => {
+    await expect(
+      runClaudeCode({ prompt: 'Create src/core/models/types.ts with new interfaces' })
+    ).rejects.toThrow(PolicyViolation);
   });
 });
 

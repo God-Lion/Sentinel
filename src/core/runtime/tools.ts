@@ -547,6 +547,14 @@ export async function runClaudeCode(params: ClaudeCodeExecutionParams): Promise<
   const cwd = resolveWorkspacePath(targetRoot, workingDir);
   await assertNoSymlinkEscape(targetRoot, cwd);
   assertWritable(cwd);
+  assertNotDenied(path.relative(targetRoot, cwd).split(path.sep).join('/'));
+
+  // Reject prompts targeting policy-denied paths (e.g. src/core/models/types.ts, .git/, .ssh/, node_modules/)
+  const promptPaths = prompt.match(/(?:^|[\s'"`(\[])(?:\.?\/)?(?:[\w.-]+[\\/])+[\w.-]+/g) ?? [];
+  for (const raw of promptPaths) {
+    const cleaned = raw.replace(/^[\s'"`(\[]+/, '').replace(/['"`,;:\])]+$/, '').replace(/\\/g, '/');
+    if (cleaned) assertNotDenied(cleaned);
+  }
 
   // Security guardrail: Reject prompts attempting workspace escape or shell command injection
   if (
