@@ -289,11 +289,14 @@ export const App: React.FC = () => {
     navigate(targets[newValue]);
   };
 
+  const isChatRoute = location.pathname.includes('/chat');
+
   return (
     <ThemeProvider theme={enterpriseTheme}>
       <CssBaseline />
       <Box sx={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', backgroundColor: 'background.default' }}>
-        {/* Navigation Bar */}
+        {/* Navigation Bar (hidden on /chat, which uses its own decluttered 52dp header & overflow menu) */}
+        {!isChatRoute && (
         <AppBar
           position='sticky'
           elevation={0}
@@ -519,9 +522,14 @@ export const App: React.FC = () => {
             </Toolbar>
           </Container>
         </AppBar>
+        )}
 
         {/* Main Content Area */}
-        <Container maxWidth='xl' sx={{ py: 3, flexGrow: 1, minWidth: 0, px: { xs: 2, md: 3 } }}>
+        <Container
+          maxWidth={isChatRoute ? false : 'xl'}
+          disableGutters={isChatRoute}
+          sx={isChatRoute ? { p: 0, flexGrow: 1, minWidth: 0 } : { py: 3, flexGrow: 1, minWidth: 0, px: { xs: 2, md: 3 } }}
+        >
           {/* WCAG 2.1 AA Accessible Live Status Announcer */}
           <Box
             component='div'
@@ -555,7 +563,16 @@ export const App: React.FC = () => {
             <Route path={AgentPipelinePath.schedules} element={<SchedulesScreen />} />
             <Route path={AgentPipelinePath.improvements} element={<ImprovementsScreen />} />
             <Route path={AgentPipelinePath.corporateGovernance} element={<CorporateGovernanceScreen />} />
-            <Route path={AgentPipelinePath.chat} element={<ChatScreen />} />
+            <Route
+              path={AgentPipelinePath.chat}
+              element={
+                <ChatScreen
+                  serverHealth={serverHealth}
+                  logCount={logs.length}
+                  onOpenLogs={() => setLogsOpen(true)}
+                />
+              }
+            />
             <Route path='/agent-pipeline/identity-pam' element={<Navigate to={AgentPipelinePath.corporateGovernance} replace />} />
             <Route path='*' element={<Navigate to={AgentPipelinePath.board} replace />} />
           </Routes>
