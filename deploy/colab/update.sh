@@ -169,8 +169,13 @@ ensure_env_default GODLION_ALLOWED_ROOTS "${REPO_ROOT}"
 ensure_env_default SOFTWARE_ENGINEERING_ALLOWED_ROOTS "${REPO_ROOT}"
 ensure_env_default IMPROVER_ALLOWED_ROOTS "${REPO_ROOT}"
 ensure_env_default PIPELINE_GRAPH_LIVE_REFRESH 1
-ensure_env_default PIPELINE_SELF_IMPROVEMENT 1
+ensure_env_default PIPELINE_SELF_IMPROVEMENT 0
+ensure_env_default PIPELINE_AUTO_HEAL 0
 ensure_env_default PIPELINE_IDLE_AUTO_EXECUTE 0
+ensure_env_default PRIMARY_SLM_TIMEOUT_MS 60000
+ensure_env_default PRIMARY_SLM_FIRST_TOKEN_MS 90000
+ensure_env_default PRIMARY_SLM_STALL_MS 45000
+ensure_env_default SECONDARY_SLM_TIMEOUT_MS 30000
 ensure_env_default VOICE_SLM_PROVIDER primary
 ensure_env_default CLASSIFY_SLM_PROVIDER secondary
 ensure_env_default PIPELINE_CHAT_THINKING auto
@@ -181,7 +186,7 @@ ensure_env_default PIPELINE_CHAT_CONTEXT_CHARS_VOICE 4000
 ensure_env_default PIPELINE_CHAT_MAX_TOKENS 1500
 ensure_env_default PIPELINE_VOICE_MAX_TOKENS 260
 ensure_env_default VOICE_SPOKEN_CHARS 450
-ensure_env_default INTENT_CLASSIFIER_TIMEOUT_MS 10000
+ensure_env_default INTENT_CLASSIFIER_TIMEOUT_MS 15000
 ensure_env_default PIPELINE_MAX_READ_CHARS 24000
 ensure_env_default PIPELINE_GIT_AUTHOR_NAME synthetic-brain
 ensure_env_default PIPELINE_GIT_AUTHOR_EMAIL synthetic-brain@users.noreply.github.com
@@ -190,12 +195,20 @@ GIT_BOT_NAME="${PIPELINE_GIT_AUTHOR_NAME:-$(read_env_var PIPELINE_GIT_AUTHOR_NAM
 GIT_BOT_EMAIL="${PIPELINE_GIT_AUTHOR_EMAIL:-$(read_env_var PIPELINE_GIT_AUTHOR_EMAIL)}"
 GIT_BOT_NAME="${GIT_BOT_NAME:-synthetic-brain}"
 GIT_BOT_EMAIL="${GIT_BOT_EMAIL:-synthetic-brain@users.noreply.github.com}"
-if [ -z "$(git config user.name 2>/dev/null || true)" ]; then
-  git config user.name "${GIT_BOT_NAME}"
+if [ -z "$(git config --global user.name 2>/dev/null || true)" ]; then
+  git config --global user.name "${GIT_BOT_NAME}"
+  echo "✔ Set global git user.name=${GIT_BOT_NAME}"
+fi
+if [ -z "$(git config --global user.email 2>/dev/null || true)" ]; then
+  git config --global user.email "${GIT_BOT_EMAIL}"
+  echo "✔ Set global git user.email=${GIT_BOT_EMAIL}"
+fi
+if [ -z "$(git config --local user.name 2>/dev/null || true)" ]; then
+  git config --local user.name "${GIT_BOT_NAME}"
   echo "✔ Set repo git user.name=${GIT_BOT_NAME}"
 fi
-if [ -z "$(git config user.email 2>/dev/null || true)" ]; then
-  git config user.email "${GIT_BOT_EMAIL}"
+if [ -z "$(git config --local user.email 2>/dev/null || true)" ]; then
+  git config --local user.email "${GIT_BOT_EMAIL}"
   echo "✔ Set repo git user.email=${GIT_BOT_EMAIL}"
 fi
 if [ "$(git config --bool push.autoSetupRemote 2>/dev/null || true)" != "true" ]; then

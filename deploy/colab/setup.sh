@@ -163,7 +163,8 @@ GODLION_ALLOWED_ROOTS=${REPO_ROOT}
 SOFTWARE_ENGINEERING_ALLOWED_ROOTS=${REPO_ROOT}
 IMPROVER_ALLOWED_ROOTS=${REPO_ROOT}
 PIPELINE_GRAPH_LIVE_REFRESH=1
-PIPELINE_SELF_IMPROVEMENT=1
+PIPELINE_SELF_IMPROVEMENT=0
+PIPELINE_AUTO_HEAL=0
 PIPELINE_IDLE_AUTO_EXECUTE=0
 
 # --- GPU ---
@@ -172,14 +173,16 @@ CUDA_VISIBLE_DEVICES=0
 # --- Primary Local SLM ---
 PRIMARY_SLM_MODEL=${PRIMARY_SLM_MODEL}
 PRIMARY_SLM_BASE_URL=http://127.0.0.1:11434/v1
-PRIMARY_SLM_TIMEOUT_MS=30000
+PRIMARY_SLM_TIMEOUT_MS=60000
+PRIMARY_SLM_FIRST_TOKEN_MS=90000
+PRIMARY_SLM_STALL_MS=45000
 SLM_PRIMARY_SLOTS=2
 
 # --- Secondary Local SLM ---
 SECONDARY_SLM_MODEL=${SECONDARY_SLM_MODEL}
 SECONDARY_SLM_BASE_URL=http://127.0.0.1:11434/v1
-SECONDARY_SLM_TIMEOUT_MS=15000
-INTENT_CLASSIFIER_TIMEOUT_MS=10000
+SECONDARY_SLM_TIMEOUT_MS=30000
+INTENT_CLASSIFIER_TIMEOUT_MS=15000
 SLM_SECONDARY_SLOTS=2
 OLLAMA_NUM_PARALLEL=2
 OLLAMA_MAX_LOADED_MODELS=2
@@ -221,11 +224,17 @@ EOF
   echo "✔ Wrote ${REPO_ROOT}/.env (LLM_PROVIDER=${LLM_PROVIDER_VAL})"
 fi
 
-if [ -z "$(git config user.name 2>/dev/null || true)" ]; then
-  git config user.name "synthetic-brain"
+if [ -z "$(git config --global user.name 2>/dev/null || true)" ]; then
+  git config --global user.name "synthetic-brain"
 fi
-if [ -z "$(git config user.email 2>/dev/null || true)" ]; then
-  git config user.email "synthetic-brain@users.noreply.github.com"
+if [ -z "$(git config --global user.email 2>/dev/null || true)" ]; then
+  git config --global user.email "synthetic-brain@users.noreply.github.com"
+fi
+if [ -z "$(git config --local user.name 2>/dev/null || true)" ]; then
+  git config --local user.name "synthetic-brain"
+fi
+if [ -z "$(git config --local user.email 2>/dev/null || true)" ]; then
+  git config --local user.email "synthetic-brain@users.noreply.github.com"
 fi
 git config push.autoSetupRemote true
 bash "${SCRIPT_DIR}/setup_github_ssh.sh" --restore-only || true

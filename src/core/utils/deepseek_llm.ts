@@ -399,7 +399,8 @@ export class DeepSeekLlm extends BaseLlm {
     const promptTokenBudget = Math.max(2048, envCtx - maxOutputTokens - 512);
     const tools = toOpenAiTools(req);
     const toolsChars = tools ? JSON.stringify(tools).length : 0;
-    const initialCharBudget = Math.max(1500, Math.floor(promptTokenBudget * 3.4) - toolsChars);
+    // Code, JSON, and log dumps tokenize denser than prose (~2.6-3.0 chars/token), so use a conservative 2.8 ratio
+    const initialCharBudget = Math.max(1500, Math.floor(promptTokenBudget * 2.8) - toolsChars);
 
     let messages = toOpenAiMessages(req);
     if (local) {
