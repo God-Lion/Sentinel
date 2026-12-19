@@ -166,6 +166,76 @@ export function sanitizeVoiceReply(
   return buildVoiceBriefing(board, vitals);
 }
 
+/**
+ * A compact, read-only receipt of live board state that chat replies can quote
+ * instead of inventing status prose. Every field comes from the board snapshot
+ * or entity vitals, never from the model's imagination.
+ */
+export interface StatusReceipt {
+  running: Array<{ id: string; title: string; app: string; startedAt?: string }>;
+  awaitingApproval: Array<{ id: string; title: string; app: string }>;
+  todoCount: number;
+  backlogCount: number;
+  finished: Array<{ id: string; title: string; status: string; mutatedFiles: number }>;
+  activeRuns: number;
+}
+
+/** Builds a deterministic receipt of live board state. Never throws. */
+export function buildStatusReceipt(board?: ReturnType<typeof getBoardService>): StatusReceipt {
+  const snap = board?.snapshot();
+  const tasks: BoardTask[] = snap?.tasks ?? [];
+  const vitals = getEntity().getVitals();
+
+  const running = tasks
+    .filter((t) => t.status === 'running')
+    .map((t) => ({ id: t.id, title: t.title, app: t.app, startedAt: t.startedAt }));
+
+  const awaitingApproval = tasks
+    .filter((t) => t.status === 'awaiting_approval')
+    .map((t) => ({ id: t.id, title: t.title, app: t.app }));
+
+  const finished = tasks
+    .filter((t) => t.status === 'done' || t.status === 'failed')
+    .sort((a, b) => Date.parse(b.finishedAt ?? b.updatedAt) - Date.parse(a.finishedAt ?? a.updatedAt))
+    .slice(0, 5)
+    .map((t) => ({
+      id: t.id,
+      title: t.title,
+      status: t.status,
+      mutatedFiles: t.result?.mutatedFiles?.length ?? 0,
+    }));
+
+  return {
+    running,
+    awaitingApproval,
+    todoCount: tasks.filter((t) => t.status === 'todo').length,
+    backlogCount: tasks.filter((t) => t.status === 'backlog').length,
+    finished,
+    activeRuns: tasks.filter((t) => t.status === 'running').length,
+  };
+}
+
+/** Renders a StatusReceipt as a compact text block for injection into chat replies. */
+export function renderStatusReceipt(receipt: StatusReceipt): string {
+  const lines: string[] = [];
+
+  if (receipt.running.length > 0) {
+    lines.push(`*Active runs:* ${receipt.running.map((r) => `\`${r.id}\` "${r.title}" (${r.app})`).join('; ')}`);
+  }
+
+  if (receipt.awaitingApproval.length > 0) {
+    lines.push(`*Awaiting approval:* ${receipt.awaitingApproval.map((r) => `\`${r.id}\` "${r.title}"`).join('; ')}`);
+  }
+
+  lines.push(`*Queue:* ${receipt.todoCount} to-do, ${receipt.backlogCount} backlog`);
+
+  if (receipt.finished.length > 0) {
+    lines.push(`*Recent:* ${receipt.finished.map((r) => `\`${r.id}\` "${r.title}" → ${r.status} (${r.mutatedFiles} files)`).join('; ')}`);
+  }
+
+  return lines.join('\n');
+}
+
 /** The answer to "what are you doing?": the task in focus, if any, and what the snapshot has on it. */
 export function statusReply(turn: ChatTurn, voice = false): string {
   const { vitals, board, fromSnapshot } = turn;
@@ -183,9 +253,11 @@ export function statusReply(turn: ChatTurn, voice = false): string {
     const energyInfo = vitals.metabolism.frontierEnabled
       ? ` (frontier energy: ${vitals.metabolism.energyPercent}%)`
       : '';
-    return `I received your message. I am currently processing "${running.title}"${running.taskId ? ` [${running.taskId}]` : ''}${energyInfo}. Use /status or /tasks to view live progress.${detail}`;
+    const receipt = renderStatusReceipt(buildStatusReceipt(board));
+    return `I received your message. I am currently processing "${running.title}"${running.taskId ? ` [${running.taskId}]` : ''}${energyInfo}.\n\n${receipt}${detail}`;
   }
-  return `I received your message. There are no active tasks or routines processing right now. The pipeline is idle, vigilant, and ready for your requests. Send me a prompt or /help to see what we can do together.${detail}`;
+  const receipt = renderStatusReceipt(buildStatusReceipt(board));
+  return `I received your message. There are no active tasks or routines processing right now. The pipeline is idle, vigilant, and ready for your requests.\n\n${receipt}${detail}`;
 }
 
 /**
@@ -221,7 +293,8 @@ export function guardUnbackedExecutionClaim(
     if (hasBackedTask) return content;
   }
 
-  return `${content}\n\n⚠️ Note: Nothing was queued or started by this chat reply (Active Runs: ${runningCount}). Say \`run TASK-...\` or \`auto-pick\` to move one to To Do.`;
+  const receipt = renderStatusReceipt(buildStatusReceipt(board));
+  return `${content}\n\n⚠️ Note: Nothing was queued or started by this chat reply (Active Runs: ${runningCount}). Say \`run TASK-...\` or \`auto-pick\` to move one to To Do.\n\n${receipt}`;
 }
 
 /**
