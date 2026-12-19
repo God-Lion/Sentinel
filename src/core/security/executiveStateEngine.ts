@@ -1,10 +1,17 @@
 /**
  * Human Approval Gate (formerly Executive State Engine) enforcing fail-closed
  * governance, multi-party ratification, and anti-spoofing cryptographic attestation.
- * 
+ *
  * Supports configurable reviewer roles (e.g. 'admin' | 'reviewer' | 'owner')
  * while maintaining domain-agnostic state transitions.
+ *
+ * Approval/review decisions must carry a HMAC-SHA256 signature computed over the
+ * decision payload (`id`, `type`, `approved`, `reviewer`, `approverRole`) using the
+ * `PIPELINE_APPROVAL_SIGNING_SECRET`. The old `sig_valid_` prefix check is intentionally
+ * removed: a signature that does not verify fails closed to ABORTED.
  */
+
+import * as crypto from 'crypto';
 
 export type OrchestratorState =
   | 'DRAFT'
@@ -67,13 +74,44 @@ export interface IExecutiveStateEngine {
 
 export type IHumanApprovalGate = IExecutiveStateEngine;
 
+/** Secret used to sign and verify approval decisions. Random per process unless `PIPELINE_APPROVAL_SIGNING_SECRET` is set. */
+export function approvalSigningSecretFromEnv(env: NodeJS.ProcessEnv = process.env): string {
+  return env.PIPELINE_APPROVAL_SIGNING_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
+}
+
+/** What a caller signs to authorize an approval or review decision. Callers (UI, CLI, tests) use this to produce a valid signature. */
+export function computeDecisionSignature(
+  initiativeId: string,
+  actionType: 'APPROVAL_DECISION' | 'REVIEW_DECISION',
+  approved: boolean,
+  reviewer: string,
+  secret: string,
+  approverRole?: string
+): string {
+  const payload: Record<string, unknown> = { id: initiativeId, type: actionType, approved, reviewer };
+  if (approverRole !== undefined) payload.approverRole = approverRole;
+  return crypto.createHmac('sha256', secret).update(JSON.stringify(payload)).digest('hex');
+}
+
+/** Constant-time verification of a decision signature. */
+export function verifyDecisionSignature(
+  ctx: InitiativeContext,
+  action: Extract<StateAction, { type: 'APPROVAL_DECISION' | 'REVIEW_DECISION' }>,
+  secret: string
+): boolean {
+  if (typeof action.signature !== 'string' || action.signature.length === 0) return false;
+  const expected = computeDecisionSignature(ctx.id, action.type, action.approved ?? false, action.reviewer, secret, action.approverRole);
+  const given = Buffer.from(action.signature, 'hex');
+  const expectedBuf = Buffer.from(expected, 'hex');
+  return given.length === expectedBuf.length && crypto.timingSafeEqual(given, expectedBuf);
+}
+
 /**
  * Deterministic State Engine enforcing fail-closed Human Approval governance.
  */
 export class HumanApprovalGate implements IExecutiveStateEngine {
   public static readonly AUTHORIZED_APPROVER_ID = 'human-approver';
   public static readonly DEFAULT_AUTHORIZED_ROLES: string[] = ['admin', 'reviewer', 'owner', 'human-approver'];
-  public static readonly SIGNATURE_PREFIX = 'sig_valid_';
 
   /**
    * Pure predicate: Returns true if the state is a terminal, immutable state.
@@ -129,18 +167,19 @@ export class HumanApprovalGate implements IExecutiveStateEngine {
         }
 
         const requiredRole = ctx.approverRole;
-        // Security Invariant 1: Reviewer verification (anti-spoofing)
+        const secret = approvalSigningSecretFromEnv();
+
+        // Security Invariant 1: Reviewer verification (anti-spoofing).
+        // `human-` prefix names are no longer auto-authorized: only roles in DEFAULT_AUTHORIZED_ROLES,
+        // AUTHORIZED_APPROVER_ID, or a matching requiredRole/approverRole may decide.
         const isAuthorizedReviewer =
           action.reviewer === this.AUTHORIZED_APPROVER_ID ||
           (requiredRole !== undefined && (action.reviewer === requiredRole || action.approverRole === requiredRole)) ||
-          (requiredRole === undefined && (this.DEFAULT_AUTHORIZED_ROLES.includes(action.reviewer) || action.reviewer.startsWith('human-')));
+          (requiredRole === undefined && this.DEFAULT_AUTHORIZED_ROLES.includes(action.reviewer));
 
-        // Security Invariant 2: Cryptographic signature validation (must have non-empty body past prefix)
-        const isValidSignature =
-          typeof action.signature === 'string' &&
-          action.signature.startsWith(this.SIGNATURE_PREFIX) &&
-          action.signature.trim().length > this.SIGNATURE_PREFIX.length &&
-          action.signature.slice(this.SIGNATURE_PREFIX.length).trim().length > 0;
+        // Security Invariant 2: Cryptographic signature verification (HMAC-SHA256 over the decision payload).
+        // Replaces the old `sig_valid_` prefix check, which accepted any string past the prefix.
+        const isValidSignature = verifyDecisionSignature(next, action, secret);
 
         const suspState = next.state;
 

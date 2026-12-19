@@ -6,6 +6,9 @@
  * content), so a row that is edited or removed from the middle shows up in `verify()`. It is tamper-evident, not tamper-proof:
  * someone who can rewrite the whole file can rewrite the chain. There is no update or delete here except `prune`, which drops
  * the oldest rows past a limit (the chain then starts at the oldest row kept).
+ *
+ * The hash now also binds `hop_index`, `attenuation_hash`, `payload_digest` and `idempotency_key` so that a multi-hop A2A
+ * delegation cannot be replayed, attenuated, or swapped without breaking the chain.
  */
 import { createHash } from 'node:crypto';
 import type Database from 'better-sqlite3';
@@ -30,6 +33,10 @@ interface Row {
   timestamp: string;
   prev_hash: string;
   hash: string;
+  hop_index: number | null;
+  attenuation_hash: string | null;
+  payload_digest: string | null;
+  idempotency_key: string | null;
 }
 
 export const DEFAULT_MAX_AUDIT_ROWS = 200_000;
@@ -37,9 +44,25 @@ export const DEFAULT_MAX_AUDIT_ROWS = 200_000;
 const PRUNE_EVERY = 500;
 const GENESIS = '0'.repeat(64);
 
-const hashOf = (prev: string, job: AuditLogArchivalJob, taskTree: string): string =>
+const hashOf = (prev: string, job: AuditLogArchivalJob): string =>
   createHash('sha256')
-    .update(JSON.stringify([prev, job.runId, job.tenantId, job.workflowName, taskTree, job.tokenCount, job.durationMs, job.actorId, job.timestamp]))
+    .update(
+      JSON.stringify([
+        prev,
+        job.runId,
+        job.tenantId,
+        job.workflowName,
+        JSON.stringify(job.taskTree ?? {}),
+        job.tokenCount,
+        job.durationMs,
+        job.actorId,
+        job.timestamp,
+        job.hopIndex ?? null,
+        job.attenuationHash ?? null,
+        job.payloadDigest ?? null,
+        job.idempotencyKey ?? null,
+      ])
+    )
     .digest('hex');
 
 const toRow = (r: Row): AuditRow => ({
@@ -52,6 +75,10 @@ const toRow = (r: Row): AuditRow => ({
   durationMs: r.duration_ms,
   actorId: r.actor_id,
   timestamp: r.timestamp,
+  hopIndex: r.hop_index ?? undefined,
+  attenuationHash: r.attenuation_hash ?? undefined,
+  payloadDigest: r.payload_digest ?? undefined,
+  idempotencyKey: r.idempotency_key ?? undefined,
   prevHash: r.prev_hash,
   hash: r.hash,
 });
@@ -81,11 +108,16 @@ export class AuditStore {
           duration_ms INTEGER NOT NULL,
           actor_id TEXT NOT NULL,
           timestamp TEXT NOT NULL,
+          hop_index INTEGER,
+          attenuation_hash TEXT,
+          payload_digest TEXT,
+          idempotency_key TEXT,
           prev_hash TEXT NOT NULL,
           hash TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS audit_by_run ON audit_log (run_id);
         CREATE INDEX IF NOT EXISTS audit_by_workflow ON audit_log (workflow_name, id);
+        CREATE INDEX IF NOT EXISTS audit_by_idempotency ON audit_log (idempotency_key);
       `);
     }
     return this.conn;
@@ -103,13 +135,28 @@ export class AuditStore {
       const last = this.db.prepare('SELECT hash FROM audit_log ORDER BY id DESC LIMIT 1').get() as { hash: string } | undefined;
       const prevHash = last?.hash ?? GENESIS;
       const taskTree = JSON.stringify(job.taskTree ?? {});
-      const hash = hashOf(prevHash, job, taskTree);
+      const hash = hashOf(prevHash, job);
       const info = this.db
         .prepare(
-          `INSERT INTO audit_log (run_id, tenant_id, workflow_name, task_tree, token_count, duration_ms, actor_id, timestamp, prev_hash, hash)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO audit_log (run_id, tenant_id, workflow_name, task_tree, token_count, duration_ms, actor_id, timestamp, hop_index, attenuation_hash, payload_digest, idempotency_key, prev_hash, hash)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
-        .run(job.runId, job.tenantId, job.workflowName, taskTree, job.tokenCount, job.durationMs, job.actorId, job.timestamp, prevHash, hash);
+        .run(
+          job.runId,
+          job.tenantId,
+          job.workflowName,
+          taskTree,
+          job.tokenCount,
+          job.durationMs,
+          job.actorId,
+          job.timestamp,
+          job.hopIndex ?? null,
+          job.attenuationHash ?? null,
+          job.payloadDigest ?? null,
+          job.idempotencyKey ?? null,
+          prevHash,
+          hash
+        );
       this.lastHash = hash;
       if (++this.sincePrune >= PRUNE_EVERY) {
         this.sincePrune = 0;
@@ -153,7 +200,7 @@ export class AuditStore {
       const row = toRow(r);
       // The first row kept is trusted for its predecessor (older rows may have been pruned)
       if (prev !== undefined && row.prevHash !== prev) return { ok: false, checked, brokenAt: row.id };
-      if (hashOf(row.prevHash, row, r.task_tree) !== row.hash) return { ok: false, checked, brokenAt: row.id };
+      if (hashOf(row.prevHash, row) !== row.hash) return { ok: false, checked, brokenAt: row.id };
       prev = row.hash;
       checked++;
     }

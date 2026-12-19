@@ -15,7 +15,15 @@ import {
   HumanApprovalGate,
   ExecutiveStateEngine,
   InitiativeContext,
+  computeDecisionSignature,
+  approvalSigningSecretFromEnv,
 } from '../src/core/security/executiveStateEngine.js';
+
+const DAG_SIGNING_SECRET = 'dag-test-secret-12345';
+
+beforeEach(() => {
+  process.env.PIPELINE_APPROVAL_SIGNING_SECRET = DAG_SIGNING_SECRET;
+});
 import {
   createWorkflowHost,
   HostOverrides,
@@ -75,7 +83,7 @@ describe('Domain-Agnostic Architecture Decoupling', () => {
         approved: true,
         reviewer: 'editor',
         approverRole: 'editor',
-        signature: 'sig_valid_editor_key_9981',
+        signature: computeDecisionSignature('init-101', 'APPROVAL_DECISION', true, 'editor', DAG_SIGNING_SECRET, 'editor'),
       });
 
       expect(ctx.state).toBe('EXECUTING');
@@ -101,7 +109,7 @@ describe('Domain-Agnostic Architecture Decoupling', () => {
         approved: true,
         reviewer: 'intern',
         approverRole: 'intern',
-        signature: 'sig_valid_intern_key',
+        signature: computeDecisionSignature('init-102', 'APPROVAL_DECISION', true, 'intern', DAG_SIGNING_SECRET, 'intern'),
       });
 
       // Fail-closed invariant aborts execution
@@ -127,7 +135,7 @@ describe('Domain-Agnostic Architecture Decoupling', () => {
         approved: false,
         reviewer: 'reviewer',
         approverRole: 'reviewer',
-        signature: 'sig_valid_rev_123',
+        signature: computeDecisionSignature('init-103', 'APPROVAL_DECISION', false, 'reviewer', DAG_SIGNING_SECRET, 'reviewer'),
         reason: 'Missing safety evaluation benchmarks.',
       });
 
@@ -163,7 +171,7 @@ describe('Domain-Agnostic Architecture Decoupling', () => {
         type: 'APPROVAL_DECISION',
         approved: true,
         reviewer: 'human-approver',
-        signature: 'sig_valid_corp_token',
+        signature: computeDecisionSignature('corp-200', 'APPROVAL_DECISION', true, 'human-approver', DAG_SIGNING_SECRET),
       });
 
       expect(ctx.state).toBe('EXECUTING');

@@ -1,23 +1,58 @@
 /**
- * Sealing the Context: an HMAC over the trace id and the principal, so the dispatcher can tell that the identity a task claims is the
- * one the assistant set. Without it, anything that can build an A2A message (a model asked to write one, a remote peer) could claim
- * to be the owner. The history and variables are not sealed: they change on every hop and carry no authority.
+ * Sealing the Context: an HMAC over the trace id, tenant, principal, and constraints, so the dispatcher can tell that
+ * the identity a task claims is the one the assistant set. Without it, anything that can build an A2A message (a model
+ * asked to write one, a remote peer) could claim to be the owner. The history and variables are not sealed: they change
+ * on every hop and carry no authority.
+ *
+ * The seal binds together:
+ *   - `trace_id`          so a context cannot be replayed under a different trace
+ *   - `tenant_id`         so a context cannot be replayed across tenants
+ *   - `hop_index`         so a context cannot be replayed past the hop budget
+ *   - `idempotency_key`   so a mutating delegation cannot be replayed with a different deduplication key
+ *   - `principal` (id, roles, attributes) so the caller identity cannot be swapped
+ *   - `constraints`       so the classification / approval requirements cannot be downgraded
+ *
+ * A version marker is included so old-format seals (computed before the tenant and constraints binding existed) fail
+ * closed under the new verifier instead of verifying against a truncated canonical form.
  *
  * The secret is per process unless `PIPELINE_A2A_CONTEXT_SECRET` fixes it (several processes, or tasks that outlive a restart).
  */
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHmac, createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { A2AContext } from './types.js';
 
-/** A canonical form of the principal: key order and role order do not change it. */
+export const SEAL_VERSION = 2;
+
+/** Canonical form of the sealed context. Stable key order and sorted arrays/roles make the HMAC deterministic. */
 function canonical(context: A2AContext): string {
   const { id, roles, attributes } = context.principal;
   const attrs = Object.keys(attributes)
     .sort()
     .map((k) => [k, attributes[k]]);
-  return JSON.stringify({ trace: context.trace_id, id, roles: [...roles].sort(), attrs });
+  const constraintsHash = createHash('sha256')
+    .update(
+      JSON.stringify({
+        classification: context.constraints.classification,
+        forbidden_actions: [...context.constraints.forbidden_actions].sort(),
+        require_approval: context.constraints.require_approval,
+        deadline_at: context.constraints.deadline_at,
+      })
+    )
+    .digest('hex');
+  return JSON.stringify({
+    v: SEAL_VERSION,
+    trace: context.trace_id,
+    tenant: context.tenant_id ?? '',
+    hop: context.hop_index,
+    idem: context.idempotency_key ?? '',
+    id,
+    roles: [...roles].sort(),
+    attrs,
+    constraints: constraintsHash,
+  });
 }
 
-const mac = (context: A2AContext, secret: string): string => createHmac('sha256', secret).update(canonical(context)).digest('hex');
+const mac = (context: A2AContext, secret: string): string =>
+  createHmac('sha256', secret).update(canonical(context)).digest('hex');
 
 export function sealContext(context: A2AContext, secret: string): A2AContext {
   return { ...context, seal: mac(context, secret) };
@@ -30,4 +65,5 @@ export function verifySeal(context: A2AContext, secret: string): boolean {
   return given.length === expected.length && timingSafeEqual(given, expected);
 }
 
-export const contextSecretFromEnv = (env: NodeJS.ProcessEnv = process.env): string => env.PIPELINE_A2A_CONTEXT_SECRET?.trim() || randomBytes(32).toString('hex');
+export const contextSecretFromEnv = (env: NodeJS.ProcessEnv = process.env): string =>
+  env.PIPELINE_A2A_CONTEXT_SECRET?.trim() || randomBytes(32).toString('hex');

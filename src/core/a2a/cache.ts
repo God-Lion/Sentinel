@@ -56,7 +56,17 @@ export function contextFingerprint(task: A2ATaskMessage): string {
         ? value.map(stable)
         : value;
   return createHash('sha256')
-    .update(JSON.stringify(stable({ target: task.payload.target, input: task.payload.input, variables: task.context.variables, expected: task.payload.expected_output ?? '' })))
+    .update(
+      JSON.stringify(
+        stable({
+          tenant: task.context.tenant_id ?? '',
+          target: task.payload.target,
+          input: task.payload.input,
+          variables: task.context.variables,
+          expected: task.payload.expected_output ?? '',
+        })
+      )
+    )
     .digest('hex')
     .slice(0, 24);
 }

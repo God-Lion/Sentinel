@@ -33,7 +33,7 @@ import { screenAll, stringsIn } from './guard.js';
 import type { CapabilityRegistry, RegistryEntry } from './registry.js';
 import { BreakerSet, DEFAULT_RETRY, backoffDelay, isTransientError, type BreakerOptions, type RetryPolicy } from './resilience.js';
 import { calculateEntropyScore } from '../config/bascule.js';
-import { verifySeal } from './seal.js';
+import { verifySeal, sealContext } from './seal.js';
 import { TOON_NOTE, toonIfSmaller, type ToonValue } from '../utils/toon.js';
 import {
   type A2AContext,
@@ -102,6 +102,14 @@ export const DEFAULT_MAX_WAIT_MS = 10 * 60_000;
 const MAX_BRIEF_CHARS = 6000;
 const MAX_TITLE_CHARS = 80;
 
+/** Maximum number of A2A profile-to-profile hops a single task may make. Fail-closed beyond this. */
+function maxA2AHops(): number {
+  const raw = process.env.PIPELINE_A2A_MAX_HOPS?.trim();
+  if (!raw) return 4;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 4;
+}
+
 /** What a profile sees in its task description of everything the assistant already knows. */
 export function renderTaskBrief(task: A2ATaskMessage, memories: readonly string[] = []): string {
   const { context, payload } = task;
@@ -162,6 +170,8 @@ export function buildInitiative(task: A2ATaskMessage, entry: RegistryEntry, atte
     // A sensitive profile (money, access, code) always stops at its own gate, whatever its agents judge the impact to be
     ...((context.constraints.require_approval || entry.access.sensitive) && { isHighImpact: true }),
     ...(payload.target.mode === 'agent' && { assignee: { kind: 'agent', agentId: payload.target.agent } }),
+    // Idempotency key: lets the profile deduplicate retries of the same logical delegation.
+    ...(context.idempotency_key && { idempotency_key: context.idempotency_key }),
   };
 }
 
@@ -249,6 +259,15 @@ export class A2ADispatcher {
     }
   }
 
+  /** Increments `hop_index` on the context and reseals it, binding the new hop count to the HMAC. */
+  private nextHop(task: A2ATaskMessage): A2ATaskMessage {
+    if (!this.options.contextSecret) return task;
+    return {
+      ...task,
+      context: sealContext({ ...task.context, hop_index: task.context.hop_index + 1 }, this.options.contextSecret),
+    };
+  }
+
   async send(task: A2ATaskMessage, sendOptions: SendOptions = {}): Promise<A2AMessage> {
     const started = this.now();
     const note: Note = (kind, t, reason, detail) =>
@@ -270,20 +289,29 @@ export class A2ADispatcher {
     if (this.options.contextSecret && !verifySeal(task.context, this.options.contextSecret)) {
       return refuse(task, 'denied', "The task's identity could not be verified: its Context was not sealed by the assistant, or was changed.", { rule: 'seal' });
     }
-    const entry = this.options.registry().get(task.recipient);
-    if (!entry) return refuse(task, 'unknown_recipient', `"${task.recipient}" is not in the registry, so it cannot be routed to.`);
 
-    const screen = screenAll([task.payload.instruction, task.payload.expected_output ?? '', ...stringsIn(task.payload.input), ...stringsIn(task.context.variables)]);
+    // Hop budget: fail closed once the context has used all its allowed hops.
+    if (task.context.hop_index >= maxA2AHops()) {
+      return refuse(task, 'denied', `A2A hop budget exceeded: ${task.context.hop_index} hops used, max ${maxA2AHops()} allowed.`, { rule: 'hop_budget' });
+    }
+
+    // Increment the hop for this dispatch and reseal the context so the hop count is bound to the seal.
+    let currentTask: A2ATaskMessage = this.nextHop(task);
+
+    const entry = this.options.registry().get(currentTask.recipient);
+    if (!entry) return refuse(currentTask, 'unknown_recipient', `"${currentTask.recipient}" is not in the registry, so it cannot be routed to.`);
+
+    const screen = screenAll([currentTask.payload.instruction, currentTask.payload.expected_output ?? '', ...stringsIn(currentTask.payload.input), ...stringsIn(currentTask.context.variables)]);
     const findings = screen.findings.map((f) => ({ rule: f.rule, excerpt: f.excerpt }));
     if (screen.verdict === 'blocked') {
-      return refuse(task, 'denied', 'The task contains text that looks like an attempt to give instructions to the agents, so it was not sent.', { rule: 'input-screen', findings });
+      return refuse(currentTask, 'denied', 'The task contains text that looks like an attempt to give instructions to the agents, so it was not sent.', { rule: 'input-screen', findings });
     }
 
     // A suspicious task goes ahead, but with the owner's approval in force
-    let screened = task;
+    let screened = currentTask;
     if (screen.verdict === 'suspicious') {
-      screened = { ...task, context: { ...task.context, constraints: { ...task.context.constraints, require_approval: true } } };
-      note('guard_block', task, 'suspicious text in the task: sent with approval required', { verdict: 'suspicious', findings });
+      screened = { ...currentTask, context: { ...currentTask.context, constraints: { ...currentTask.context.constraints, require_approval: true } } };
+      note('guard_block', currentTask, 'suspicious text in the task: sent with approval required', { verdict: 'suspicious', findings });
     }
 
     // The profile is told the part of the conversation that bears on the task, not all of it
@@ -302,9 +330,14 @@ export class A2ADispatcher {
 
     const fallback = this.options.registry().get(entry.fallback_to);
     if (!fallback) return first.reply;
-    note('negotiation_failure', task, `${entry.id} is unavailable; handing the task to ${fallback.id}`, { fallback: fallback.id, after: first.reply.payload.message });
+
+    // Hop budget check before the fallback hop: the fallback is another profile handoff.
+    if (screened.context.hop_index >= maxA2AHops()) {
+      return refuse(screened, 'denied', `A2A hop budget exceeded: ${screened.context.hop_index} hops used, max ${maxA2AHops()} allowed.`, { rule: 'hop_budget' });
+    }
+    note('negotiation_failure', currentTask, `${entry.id} is unavailable; handing the task to ${fallback.id}`, { fallback: fallback.id, after: first.reply.payload.message });
     // The fallback's agents are not the primary's, so the task goes through its workflow
-    const redirected: A2ATaskMessage = { ...screened, recipient: fallback.id, payload: { ...screened.payload, target: { mode: 'workflow' } } };
+    const redirected: A2ATaskMessage = this.nextHop({ ...screened, recipient: fallback.id, payload: { ...screened.payload, target: { mode: 'workflow' } } });
     return (await this.deliver(redirected, fallback, started, handling, note, refuse)).reply;
   }
 

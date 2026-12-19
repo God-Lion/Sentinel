@@ -5,12 +5,32 @@ import {
   OrchestratorState,
   ReviewerDecision,
   StateAction,
+  computeDecisionSignature,
+  approvalSigningSecretFromEnv,
 } from '../src/core/security/executiveStateEngine.js';
+
+const SIGNING_SECRET = 'tat-assessment-pr-1-test-secret';
 
 describe('Human Reviewer Veto Gate - State Machine & Fail-Closed Invariants', () => {
   let baseContext: InitiativeContext;
+  let secret: string;
+
+  /** Computes a valid HMAC signature for an approval/review decision. */
+  const sign = (action: Extract<StateAction, { type: 'APPROVAL_DECISION' | 'REVIEW_DECISION' }>): string =>
+    computeDecisionSignature(
+      baseContext.id,
+      action.type,
+      action.approved ?? false,
+      action.reviewer,
+      secret,
+      action.approverRole
+    );
 
   beforeEach(() => {
+    secret = SIGNING_SECRET;
+    process.env.PIPELINE_APPROVAL_SIGNING_SECRET = secret;
+    expect(approvalSigningSecretFromEnv()).toBe(secret);
+
     baseContext = {
       id: 'init-core-migration-001',
       title: 'Database Cluster Migration',
@@ -39,7 +59,7 @@ describe('Human Reviewer Veto Gate - State Machine & Fail-Closed Invariants', ()
       type: 'APPROVAL_DECISION',
       approved: true,
       reviewer: 'human-approver',
-      signature: 'sig_valid_human_token_prod_9872',
+      signature: sign({ type: 'APPROVAL_DECISION', approved: true, reviewer: 'human-approver' }),
     });
 
     expect(ctx.state).toBe('EXECUTING');
@@ -63,7 +83,7 @@ describe('Human Reviewer Veto Gate - State Machine & Fail-Closed Invariants', ()
       type: 'APPROVAL_DECISION',
       approved: false,
       reviewer: 'human-approver',
-      signature: 'sig_valid_human_token_prod_9872',
+      signature: sign({ type: 'APPROVAL_DECISION', approved: false, reviewer: 'human-approver' }),
       reason: 'Risk tolerance threshold exceeded: potential schema corruption.',
     });
 
@@ -90,7 +110,7 @@ describe('Human Reviewer Veto Gate - State Machine & Fail-Closed Invariants', ()
       type: 'APPROVAL_DECISION',
       approved: false,
       reviewer: 'human-approver',
-      signature: 'sig_valid_human_token_prod_9872',
+      signature: sign({ type: 'APPROVAL_DECISION', approved: false, reviewer: 'human-approver' }),
     });
 
     expect(ctx.state).toBe('REJECTED');
@@ -113,7 +133,7 @@ describe('Human Reviewer Veto Gate - State Machine & Fail-Closed Invariants', ()
       type: 'APPROVAL_DECISION',
       approved: false,
       reviewer: 'human-approver',
-      signature: 'sig_valid_human_token_prod_9872',
+      signature: sign({ type: 'APPROVAL_DECISION', approved: false, reviewer: 'human-approver' }),
       reason: '    ',
     });
 
@@ -132,12 +152,19 @@ describe('Human Reviewer Veto Gate - State Machine & Fail-Closed Invariants', ()
       actor: 'serafort-ceo',
     });
 
-    // Attacker attempts an injection with approved: true
+    // Attacker attempts an injection with approved: true and a valid-looking signature
+    const forgedSig = computeDecisionSignature(
+      baseContext.id,
+      'APPROVAL_DECISION',
+      true,
+      'compromised-subagent-99',
+      secret
+    );
     ctx = ExecutiveStateEngine.transition(ctx, {
       type: 'APPROVAL_DECISION',
       approved: true,
       reviewer: 'compromised-subagent-99',
-      signature: 'sig_valid_forged_key',
+      signature: forgedSig,
     });
 
     expect(ctx.state).toBe('ABORTED');
@@ -168,7 +195,7 @@ describe('Human Reviewer Veto Gate - State Machine & Fail-Closed Invariants', ()
     expect(ctx.reviewerDecision?.reason).toMatch(/Invalid cryptographic signature/i);
   });
 
-  it('fails closed to ABORTED on empty signature or prefix-only signature token', () => {
+  it('fails closed to ABORTED on empty signature', () => {
     let ctx = ExecutiveStateEngine.transition(baseContext, {
       type: 'SUBMIT_REVIEW',
       actor: 'serafort-cto',
@@ -182,7 +209,7 @@ describe('Human Reviewer Veto Gate - State Machine & Fail-Closed Invariants', ()
       type: 'APPROVAL_DECISION',
       approved: true,
       reviewer: 'human-approver',
-      signature: 'sig_valid_', // Prefix without body
+      signature: '',
     });
 
     expect(ctx.state).toBe('ABORTED');
@@ -190,7 +217,7 @@ describe('Human Reviewer Veto Gate - State Machine & Fail-Closed Invariants', ()
     expect(ctx.reviewerDecision?.reason).toMatch(/Invalid cryptographic signature/i);
   });
 
-  it('fails closed to ABORTED on whitespace-only body past prefix signature', () => {
+  it('fails closed to ABORTED on non-hex signature (wrong length)', () => {
     let ctx = ExecutiveStateEngine.transition(baseContext, {
       type: 'SUBMIT_REVIEW',
       actor: 'serafort-cto',
@@ -205,6 +232,36 @@ describe('Human Reviewer Veto Gate - State Machine & Fail-Closed Invariants', ()
       approved: true,
       reviewer: 'human-approver',
       signature: 'sig_valid_    ',
+    });
+
+    expect(ctx.state).toBe('ABORTED');
+    expect(ctx.reviewerDecision?.approved).toBe(false);
+    expect(ctx.reviewerDecision?.reason).toMatch(/Invalid cryptographic signature/i);
+  });
+
+  it('fails closed to ABORTED on signature signed with a different secret', () => {
+    let ctx = ExecutiveStateEngine.transition(baseContext, {
+      type: 'SUBMIT_REVIEW',
+      actor: 'serafort-cto',
+    });
+    ctx = ExecutiveStateEngine.transition(ctx, {
+      type: 'ESCALATE_TO_APPROVAL',
+      actor: 'serafort-ceo',
+    });
+
+    // Signature is valid under a different secret, but not under the one in force
+    const wrongSecretSig = computeDecisionSignature(
+      baseContext.id,
+      'APPROVAL_DECISION',
+      true,
+      'human-approver',
+      'different-secret'
+    );
+    ctx = ExecutiveStateEngine.transition(ctx, {
+      type: 'APPROVAL_DECISION',
+      approved: true,
+      reviewer: 'human-approver',
+      signature: wrongSecretSig,
     });
 
     expect(ctx.state).toBe('ABORTED');
@@ -236,7 +293,7 @@ describe('Human Reviewer Veto Gate - State Machine & Fail-Closed Invariants', ()
         type: 'APPROVAL_DECISION',
         approved: true,
         reviewer: 'human-approver',
-        signature: 'sig_valid_token',
+        signature: sign({ type: 'APPROVAL_DECISION', approved: true, reviewer: 'human-approver' }),
       });
     }).toThrow(/Invalid transition from DRAFT/i);
   });
@@ -252,7 +309,7 @@ describe('Human Reviewer Veto Gate - State Machine & Fail-Closed Invariants', ()
         type: 'APPROVAL_DECISION',
         approved: true,
         reviewer: 'human-approver',
-        signature: 'sig_valid_token',
+        signature: sign({ type: 'APPROVAL_DECISION', approved: true, reviewer: 'human-approver' }),
       });
     }).toThrow(/Invalid transition from EXECUTIVE_REVIEW/i);
   });
@@ -270,7 +327,7 @@ describe('Human Reviewer Veto Gate - State Machine & Fail-Closed Invariants', ()
       type: 'APPROVAL_DECISION',
       approved: false,
       reviewer: 'human-approver',
-      signature: 'sig_valid_token',
+      signature: sign({ type: 'APPROVAL_DECISION', approved: false, reviewer: 'human-approver' }),
       reason: 'Rejected by Co-CEO',
     });
 
@@ -282,7 +339,7 @@ describe('Human Reviewer Veto Gate - State Machine & Fail-Closed Invariants', ()
         type: 'APPROVAL_DECISION',
         approved: true,
         reviewer: 'human-approver',
-        signature: 'sig_valid_token',
+        signature: sign({ type: 'APPROVAL_DECISION', approved: true, reviewer: 'human-approver' }),
       });
     }).toThrow(/terminal or executing state/i);
   });
@@ -300,7 +357,7 @@ describe('Human Reviewer Veto Gate - State Machine & Fail-Closed Invariants', ()
       type: 'APPROVAL_DECISION',
       approved: true,
       reviewer: 'unauthorized-user',
-      signature: 'sig_valid_token',
+      signature: computeDecisionSignature(baseContext.id, 'APPROVAL_DECISION', true, 'unauthorized-user', secret),
     });
 
     expect(ctx.state).toBe('ABORTED');
@@ -340,7 +397,7 @@ describe('Human Reviewer Veto Gate - State Machine & Fail-Closed Invariants', ()
       type: 'APPROVAL_DECISION',
       approved: false,
       reviewer: 'human-approver',
-      signature: 'sig_valid_human_token_prod_9872',
+      signature: sign({ type: 'APPROVAL_DECISION', approved: false, reviewer: 'human-approver' }),
       reason: 'Rejected due to security policy.',
     });
 

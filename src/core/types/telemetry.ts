@@ -35,4 +35,12 @@ export interface AuditLogArchivalJob {
   durationMs: number;
   actorId: string;
   timestamp: string;
+  /** A2A hop index this record was produced at (0 = first profile in the chain). */
+  hopIndex?: number;
+  /** SHA-256 of the attenuated constraints + tenant at this hop, so downgrades are detectable. */
+  attenuationHash?: string;
+  /** SHA-256 of the task payload, so the work being audited cannot be swapped. */
+  payloadDigest?: string;
+  /** Idempotency key for mutating delegations, so replays are detectable. */
+  idempotencyKey?: string;
 }

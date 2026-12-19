@@ -57,13 +57,19 @@ export type A2AConstraints = z.infer<typeof A2AConstraintsSchema>;
 
 export const A2AContextSchema = z.object({
   trace_id: z.string().min(1),
+  /** The tenant this context is bound to, for cross-tenant replay protection. */
+  tenant_id: z.string().optional(),
   principal: A2APrincipalSchema,
+  /** How many A2A dispatches this context has survived. Starts at 0; fail-closed at `MAX_A2A_HOPS`. */
+  hop_index: z.number().int().nonnegative().default(0),
+  /** Idempotency key for mutating calls: deduplicates retries of the same logical delegation. */
+  idempotency_key: z.string().optional(),
   /** The recent conversation, oldest first, bounded by `appendHistory`. */
   history: z.array(HistoryEntrySchema).max(MAX_HISTORY_ENTRIES).default([]),
   /** What the owner has already told the assistant (names, dates, preferences), so it is not asked twice. */
   variables: z.record(z.string(), z.unknown()).default({}),
   constraints: A2AConstraintsSchema.default(() => A2AConstraintsSchema.parse({})),
-  /** Proof that `trace_id` and `principal` were set by the assistant and not changed on the way (see `seal.ts`). */
+  /** Proof that `trace_id`, `tenant_id`, `hop_index`, `principal` and `constraints` were set by the assistant and not changed on the way (see `seal.ts`). */
   seal: z.string().optional(),
 });
 export type A2AContext = z.infer<typeof A2AContextSchema>;
@@ -187,6 +193,9 @@ export function traceIdOf(taskId: string): string {
 export interface NewContextInput {
   principal: A2APrincipal | { id: string; roles?: string[]; attributes?: A2APrincipal['attributes'] };
   trace_id?: string;
+  tenant_id?: string;
+  hop_index?: number;
+  idempotency_key?: string;
   history?: A2AHistoryEntry[];
   variables?: Record<string, unknown>;
   constraints?: Partial<A2AConstraints>;
@@ -196,6 +205,9 @@ export interface NewContextInput {
 export function createContext(input: NewContextInput): A2AContext {
   return A2AContextSchema.parse({
     trace_id: input.trace_id ?? newTraceId(),
+    tenant_id: input.tenant_id,
+    hop_index: input.hop_index ?? 0,
+    idempotency_key: input.idempotency_key,
     principal: input.principal,
     history: trimHistory(input.history ?? []),
     variables: input.variables ?? {},
