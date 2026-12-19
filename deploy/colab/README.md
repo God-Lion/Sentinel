@@ -31,6 +31,14 @@ Wait for `🎉 LIVE BROWSER LINK: https://....trycloudflare.com` and open it in 
 !python3 /content/agent_pipline/deploy/colab/start.py --iframe
 ```
 
+### Option C: Local-Only (No Quick Tunnel)
+
+Use this when `trycloudflare.com` DNS is degraded or when using `colab ssh` port-forwarding / a named Cloudflare Tunnel:
+
+```python
+!python3 /content/agent_pipline/deploy/colab/start.py --no-tunnel
+```
+
 ## Cell 3 — Switching Models, Optional Colibri CUDA, & Logs
 
 - **Inspect logs & GPU state:**

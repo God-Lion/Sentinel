@@ -3,8 +3,9 @@
 Google Colab launcher for agent_pipline.
 
 Starts `pnpm start --skip-checks` in the background, waits for the API server
-and Vite UI to respond, and exposes the UI via either a Cloudflare Quick Tunnel
-(`--tunnel`, default) or an inline Colab iframe (`--iframe`).
+and Vite UI to respond, and exposes the UI via a Cloudflare Quick Tunnel
+(`--tunnel`, default), an inline Colab iframe (`--iframe`), or leaves the
+servers running locally without a tunnel (`--no-tunnel`).
 """
 import argparse
 import os
@@ -139,6 +140,11 @@ def main() -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--tunnel", action="store_true", help="Expose UI with cloudflared trycloudflare tunnel (default).")
     mode.add_argument("--iframe", action="store_true", help="Render UI inside a Colab notebook iframe.")
+    mode.add_argument(
+        "--no-tunnel",
+        action="store_true",
+        help="Start API and UI without spawning cloudflared or a Colab iframe.",
+    )
     parser.add_argument("--port", type=int, default=5173, help="Vite UI port (default: 5173).")
     parser.add_argument("--api-port", type=int, default=8787, help="API server port (default: 8787).")
     parser.add_argument("--timeout", type=int, default=60, help="Seconds to wait for server readiness (default: 60).")
@@ -195,6 +201,10 @@ def main() -> int:
         return 1
 
     print(f"✔ API healthy on :{args.api_port} and UI ready on :{args.port}")
+
+    if args.no_tunnel:
+        print("ℹ Skipping Cloudflare tunnel (--no-tunnel). Servers remain running in the background.")
+        return 0
 
     if use_iframe:
         try:
