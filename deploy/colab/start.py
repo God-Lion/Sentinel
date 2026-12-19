@@ -49,7 +49,6 @@ def http_code(url: str, headers: list[str] | None = None) -> str:
 ENFORCED_COLAB_ENV = {
     "PIPELINE_API_AUTH": "on",
     "PIPELINE_UI_HOST": "127.0.0.1",
-    "PIPELINE_SELF_IMPROVEMENT": "0",
     "PIPELINE_AUTO_HEAL": "0",
     "PIPELINE_IDLE_AUTO_EXECUTE": "0",
     "SLM_PRIMARY_SLOTS": "1",
@@ -152,6 +151,7 @@ def main() -> int:
     parser.add_argument("--api-port", type=int, default=8787, help="API server port (default: 8787).")
     parser.add_argument("--timeout", type=int, default=60, help="Seconds to wait for server readiness (default: 60).")
     parser.add_argument("--refresh-graph", action="store_true", help="Force-refresh graphify-out/graph.json before starting.")
+    parser.add_argument("--enable-self-improvement", action="store_true", help="Allow PIPELINE_SELF_IMPROVEMENT=1 from .env (default: enforced off on Colab).")
     args = parser.parse_args()
 
     use_iframe = args.iframe
@@ -177,6 +177,13 @@ def main() -> int:
     env["PIPELINE_ALLOWED_HOSTS"] = env.get("PIPELINE_ALLOWED_HOSTS") or "*"
     for k, v in ENFORCED_COLAB_ENV.items():
         env[k] = v
+
+    # PIPELINE_SELF_IMPROVEMENT is opt-in on Colab: enforced off unless --enable-self-improvement
+    # is passed, in which case whatever is in .env (or the pipeline default) applies.
+    if args.enable_self_improvement:
+        env.pop("PIPELINE_SELF_IMPROVEMENT", None)  # let .env or pipeline default decide
+    else:
+        env["PIPELINE_SELF_IMPROVEMENT"] = "0"
 
     print(f"▶ Starting agent_pipline in {root} (log: {log_file})...")
     with log_file.open("w", encoding="utf-8") as fh:

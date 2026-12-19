@@ -24,6 +24,7 @@ BRANCH=""
 FORCE_INSTALL=0
 RESTART_OLLAMA=0
 REFRESH_GRAPH=0
+ENABLE_SELF_IMPROVEMENT=0
 API_PORT_ARG=""
 TIMEOUT_SEC=60
 
@@ -47,6 +48,10 @@ while [ $# -gt 0 ]; do
       ;;
     --refresh-graph)
       REFRESH_GRAPH=1
+      shift
+      ;;
+    --enable-self-improvement)
+      ENABLE_SELF_IMPROVEMENT=1
       shift
       ;;
     --api-port)
@@ -218,10 +223,17 @@ PY
 # Critical safety & Colab slot flags are always enforced on restart
 enforce_env_value PIPELINE_API_AUTH on
 enforce_env_value PIPELINE_UI_HOST 127.0.0.1
-enforce_env_value PIPELINE_SELF_IMPROVEMENT 0
 enforce_env_value PIPELINE_AUTO_HEAL 0
 enforce_env_value PIPELINE_IDLE_AUTO_EXECUTE 0
 enforce_env_value SLM_PRIMARY_SLOTS 1
+
+# PIPELINE_SELF_IMPROVEMENT is opt-in on Colab: enforced off unless --enable-self-improvement
+# is passed, in which case whatever is in .env applies.
+if [ "${ENABLE_SELF_IMPROVEMENT:-0}" = "1" ]; then
+  echo "ℹ PIPELINE_SELF_IMPROVEMENT left as configured in .env (opt-in via --enable-self-improvement)"
+else
+  enforce_env_value PIPELINE_SELF_IMPROVEMENT 0
+fi
 
 ensure_env_default OLLAMA_MAX_LOADED_MODELS 2
 ensure_env_default OLLAMA_CONTEXT_LENGTH 16384
