@@ -17,6 +17,7 @@ import { isExplicitConvertToTask, STATUS_QUERY_REGEX } from './normalizer.js';
 import {
   ACTION_VERB_REGEX,
   CASUAL_CHAT_REGEX,
+  FOLLOWUP_IMPERATIVE_REGEX,
   PLEASANTRY_REGEX,
   READ_ONLY_FOLLOWUP_REGEX,
   REQUEST_PHRASE_REGEX,
@@ -182,8 +183,13 @@ export function classifyByRules(text: string): IntentClassification | undefined 
  * acknowledgement. Anything else keeps the model's answer, since a work request does not have to use a verb a rule knows ("draft an email").
  */
 export function guardInitiative(input: string, result: IntentClassification | undefined, options: { voice?: boolean } = {}): IntentClassification | undefined {
-  if (result?.intent !== 'initiative') return result;
   const text = input.trim();
+  // A short follow-up imperative ("do it", "go ahead", "run it", "i say do it") confirms a prior
+  // proposal and should be promoted to initiative even when the model classifies it as chat.
+  if (FOLLOWUP_IMPERATIVE_REGEX.test(text)) {
+    return { intent: 'initiative' };
+  }
+  if (result?.intent !== 'initiative') return result;
   if (isExplainOnlyTurn(text)) return { intent: 'chat' };
   // "No, I mean do you have money?": what is asked starts after the stumble
   const core = text.replace(LEAD_IN, '');

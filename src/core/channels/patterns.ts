@@ -46,6 +46,11 @@ export const EXPLAIN_OR_QA_REGEX =
 export const EXPLICIT_TASK_QUEUE_REGEX =
   /\b(?:create\s+(?:a\s+|an\s+)?(?:board\s+)?task|queue\s+(?:it|this|that|a\s+task)|add\s+(?:it|this|that)\s+to\s+(?:the\s+)?(?:board|to-?do|backlog)|put\s+(?:it|this|that)\s+on\s+(?:the\s+)?(?:board|to-?do)|make\s+(?:a\s+)?(?:board\s+)?(?:task|ticket)|open\s+(?:a\s+)?(?:task|ticket))\b/i;
 
+/** Short follow-up imperatives that confirm a prior proposal ("do it", "run it", "go ahead", "i say do it").
+ * Anchored so a longer sentence containing these words is not mistaken for a bare confirmation. */
+export const FOLLOWUP_IMPERATIVE_REGEX =
+  /^(?:(?:ok(?:ay)?|yes|yeah|yep|sure|alright|right)[,!.\s]*)?(?:do\s+it|run\s+it|go\s+ahead|proceed|confirm|make\s+it\s+so|i\s+say\s+do\s+it|get\s+to\s+it|start\s+it|begin)[.!?\s]*$/i;
+
 /** True when a turn asks for an explanation or deeper walkthrough without explicitly asking to create/queue a task or mutate code. */
 export function isExplainOnlyTurn(text: string): boolean {
   const trimmed = (text || '').trim();
@@ -64,6 +69,7 @@ export function hasActionableWorkSignal(text: string): boolean {
     ACTION_VERB_REGEX.test(trimmed) ||
     REQUEST_PHRASE_REGEX.test(trimmed) ||
     EXTENDED_WORK_VERB_REGEX.test(trimmed) ||
+    FOLLOWUP_IMPERATIVE_REGEX.test(trimmed) ||
     /^goal:\s*/i.test(trimmed) ||
     /^@[a-z0-9][a-z0-9_-]*[\s:,]+/i.test(trimmed)
   );

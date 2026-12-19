@@ -115,6 +115,50 @@ export async function handleSlashCommand(command: string, args: Record<string, u
       return `📋 *Tasks*\n\n${formatTaskList(board.snapshot().tasks)}`;
     }
 
+    case 'improve': {
+      const board = getBoardService();
+      if (!board) {
+        return '📋 Task board is not enabled or available.';
+      }
+      const textArg = String(args.text ?? '').trim();
+      try {
+        const task = board.create('improver', {
+          title: textArg || 'Pipeline self-improvement audit',
+          description: `Self-improvement proposal via /improve: ${textArg || 'Audit the pipeline, propose prompt/route upgrades, and submit for human approval.'}`,
+          origin: 'human',
+          requestedBy: 'chat',
+          status: 'todo',
+          isHighImpact: true,
+          assignee: { kind: 'agent', agentId: 'improver' },
+        } as Record<string, unknown>);
+        return `✅ Created Improvement Task \`${task.id}\` on the Board (To Do: Assigned to improver, high impact — requires human approval before any changes to \`src/core\`)`;
+      } catch (err: any) {
+        return `Failed to create improvement task: ${err?.message ?? err}`;
+      }
+    }
+
+    case 'audit': {
+      const board = getBoardService();
+      if (!board) {
+        return '📋 Task board is not enabled or available.';
+      }
+      const textArg = String(args.text ?? '').trim();
+      try {
+        const task = board.create('improver', {
+          title: textArg || 'Pipeline audit',
+          description: `Audit via /audit: ${textArg || 'Review pipeline health, failure patterns, and improvement opportunities; propose changes for human approval.'}`,
+          origin: 'human',
+          requestedBy: 'chat',
+          status: 'todo',
+          isHighImpact: true,
+          assignee: { kind: 'agent', agentId: 'improver' },
+        } as Record<string, unknown>);
+        return `✅ Created Audit Task \`${task.id}\` on the Board (To Do: Assigned to improver, high impact — requires human approval before any changes to \`src/core\`)`;
+      } catch (err: any) {
+        return `Failed to create audit task: ${err?.message ?? err}`;
+      }
+    }
+
     case 'clear': {
       return '🧹 Conversation context and session buffers cleared.';
     }

@@ -248,7 +248,7 @@ function voiceSecondaryMessages(
 /** How long a spoken question's model may take to start answering before the next one is tried (`VOICE_FIRST_TOKEN_TIMEOUT_MS`, default 15000; 0 turns it off). */
 export function voiceFirstTokenTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
   const n = Number(env.VOICE_FIRST_TOKEN_TIMEOUT_MS);
-  return env.VOICE_FIRST_TOKEN_TIMEOUT_MS !== undefined && Number.isFinite(n) && n >= 0 ? Math.floor(n) : 15000;
+  return env.VOICE_FIRST_TOKEN_TIMEOUT_MS !== undefined && Number.isFinite(n) && n >= 0 ? Math.floor(n) : 8000;
 }
 
 export function modelPrompts(

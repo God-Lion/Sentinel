@@ -28,7 +28,7 @@ describe('WebChannelAdapter & ChannelGateway Integration', () => {
     mockBoard = {
       snapshot: vi.fn(() => ({
         tasks: [
-          { id: 'task-101', title: 'Refactor Core Gateway', status: 'running' },
+          { id: 'task-101', title: 'Refactor Core Gateway', status: 'todo' },
           { id: 'task-102', title: 'Add SLM Probe Tests', status: 'todo' },
         ],
       })),
