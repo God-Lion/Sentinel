@@ -13,7 +13,7 @@ cd /content/agent_pipline
 bash deploy/colab/setup.sh
 ```
 
-`setup.sh` installs Node.js 22, `pnpm@10.32.1`, Ollama, `cloudflared`, workspace dependencies, optional Sherpa-ONNX STT/TTS voice models (`INSTALL_VOICE_MODELS=0` to skip), pulls `gemma4:12b` (primary/local SLM) and `qwen3:8b` (secondary SLM) by default, and generates `.env` with `PIPELINE_UI_HOST=0.0.0.0` and `PIPELINE_ALLOWED_HOSTS=*`.
+`setup.sh` installs Node.js 22, `pnpm@10.32.1`, Ollama, `cloudflared`, workspace dependencies, optional Sherpa-ONNX STT/TTS voice models (`INSTALL_VOICE_MODELS=0` to skip), pulls `gemma4:12b` (primary/local SLM) and `qwen3:8b` (secondary SLM) by default, and generates `.env` with `PIPELINE_UI_HOST=127.0.0.1` and `PIPELINE_ALLOWED_HOSTS=*`.
 
 ## Cell 2 — Launch UI
 
@@ -45,7 +45,7 @@ Use this when `trycloudflare.com` DNS is degraded or when using `colab ssh` port
   ```bash
   %%bash
   tail -n 30 /content/pipeline.log
-  curl -s -H "x-pipeline-client: ui" http://127.0.0.1:8787/api/health
+  curl -s -H "x-pipeline-client: ui" -H "x-pipeline-token: $(cat /content/agent_pipline/db/api-token)" http://127.0.0.1:8787/api/health
   ollama ps
   nvidia-smi
   ```

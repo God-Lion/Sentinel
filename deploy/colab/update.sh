@@ -217,6 +217,7 @@ PY
 
 # Critical safety & Colab slot flags are always enforced on restart
 enforce_env_value PIPELINE_API_AUTH on
+enforce_env_value PIPELINE_UI_HOST 127.0.0.1
 enforce_env_value PIPELINE_SELF_IMPROVEMENT 0
 enforce_env_value PIPELINE_AUTO_HEAL 0
 enforce_env_value PIPELINE_IDLE_AUTO_EXECUTE 0
@@ -493,3 +494,13 @@ echo "  Commit : $(git log -1 --oneline)"
 echo "  API PID: $(echo "${NEW_PIDS}" | tr '\n' ' ')"
 echo "  Health : ${HEALTH_BODY}"
 echo "  Daemons: vite=$(pgrep -f 'vite/bin/vite\.js' | tr '\n' ',' | sed 's/,$//' || true) cloudflared=$(pgrep -x cloudflared | tr '\n' ',' | sed 's/,$//' || true) ollama=$(pgrep -x ollama | tr '\n' ',' | sed 's/,$//' || true)"
+
+UI_PORT="${PIPELINE_UI_PORT:-$(read_env_var PIPELINE_UI_PORT)}"
+UI_PORT="${UI_PORT:-5173}"
+if pgrep -f 'vite/bin/vite\.js' >/dev/null 2>&1; then
+  UI_PROXY_CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 -H "x-pipeline-client: ui" "http://127.0.0.1:${UI_PORT}/api/health" 2>/dev/null || true)"
+  if [ "${UI_PROXY_CODE}" = "401" ]; then
+    echo "⚠ Running Vite process on :${UI_PORT} is not injecting x-pipeline-token (likely started with PIPELINE_UI_HOST=0.0.0.0)."
+    echo "  Re-run 'python3 deploy/colab/start.py --tunnel' once so Vite restarts on 127.0.0.1."
+  fi
+fi

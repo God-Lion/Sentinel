@@ -227,7 +227,8 @@ PIPELINE_GIT_AUTHOR_NAME=synthetic-brain
 PIPELINE_GIT_AUTHOR_EMAIL=synthetic-brain@users.noreply.github.com
 
 # --- Colab / Remote Web Access ---
-PIPELINE_UI_HOST=0.0.0.0
+# Keep Vite on loopback so its /api proxy injects x-pipeline-token; cloudflared & Colab iframes connect to 127.0.0.1
+PIPELINE_UI_HOST=127.0.0.1
 PIPELINE_UI_PORT=5173
 PIPELINE_ALLOWED_HOSTS=*
 PIPELINE_API_AUTH=on

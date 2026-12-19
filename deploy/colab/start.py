@@ -48,6 +48,7 @@ def http_code(url: str, headers: list[str] | None = None) -> str:
 
 ENFORCED_COLAB_ENV = {
     "PIPELINE_API_AUTH": "on",
+    "PIPELINE_UI_HOST": "127.0.0.1",
     "PIPELINE_SELF_IMPROVEMENT": "0",
     "PIPELINE_AUTO_HEAL": "0",
     "PIPELINE_IDLE_AUTO_EXECUTE": "0",
@@ -167,7 +168,9 @@ def main() -> int:
         subprocess.run(["bash", str(gh_auth_script), "--restore-only"], cwd=str(root), check=False)
 
     env = os.environ.copy()
-    env["PIPELINE_UI_HOST"] = "0.0.0.0"
+    # Bind Vite to loopback so its /api proxy injects x-pipeline-token (vite.config.ts only adds the
+    # shared token on loopback hosts). cloudflared, Colab iframes, and SSH port-forwarding all connect to 127.0.0.1.
+    env["PIPELINE_UI_HOST"] = "127.0.0.1"
     env["PIPELINE_UI_PORT"] = str(args.port)
     env["PIPELINE_ALLOWED_HOSTS"] = env.get("PIPELINE_ALLOWED_HOSTS") or "*"
     for k, v in ENFORCED_COLAB_ENV.items():
@@ -185,18 +188,21 @@ def main() -> int:
 
     api_ready = False
     ui_ready = False
+    proxy_ready = False
     deadline = time.time() + args.timeout
     while time.time() < deadline:
         if not api_ready:
             api_ready = http_code(f"http://127.0.0.1:{args.api_port}/api/health", health_headers(root, env)) == "200"
         if not ui_ready:
             ui_ready = http_code(f"http://127.0.0.1:{args.port}/") in ("200", "304")
-        if api_ready and ui_ready:
+        if api_ready and ui_ready and not proxy_ready:
+            proxy_ready = http_code(f"http://127.0.0.1:{args.port}/api/health", ["x-pipeline-client: ui"]) == "200"
+        if api_ready and ui_ready and proxy_ready:
             break
         time.sleep(1)
 
-    if not (api_ready and ui_ready):
-        print(f"✖ Timed out waiting for API ({api_ready}) / UI ({ui_ready}). Last log lines:")
+    if not (api_ready and ui_ready and proxy_ready):
+        print(f"✖ Timed out waiting for API ({api_ready}) / UI ({ui_ready}) / UI proxy auth ({proxy_ready}). Last log lines:")
         print(tail_log(log_file, 30))
         return 1
 
