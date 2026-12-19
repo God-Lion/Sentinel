@@ -84,6 +84,33 @@ To also restart Ollama with updated GPU context/KV-cache settings (`OLLAMA_CONTE
 pnpm --dir /content/agent_pipline colab:update -- --restart-ollama --refresh-graph
 ```
 
+## SSH Access via Named Cloudflare Tunnel
+
+To enable key-only `root` SSH on the Colab VM alongside `start.py --tunnel` and `update.sh` (without modifying either script):
+
+```bash
+%%bash
+cd /content/agent_pipline
+# Optional: set CF_SSH_TOKEN and CF_SSH_HOST in Colab Secrets or env
+bash deploy/colab/setup_ssh_tunnel.sh
+# or: pnpm colab:ssh
+```
+
+On Windows PowerShell, either pull the key automatically from Google Drive and connect:
+
+```powershell
+.\deploy\colab\ssh.ps1 -HostName "ssh.example.com"
+# Uses G:\My Drive\colab_ssh\id_ed25519 -> ~/.ssh/colab_id_ed25519 (pass -KeepDriveKey to keep the Drive copy)
+```
+
+Or save the printed key manually:
+
+```powershell
+New-Item -ItemType Directory -Force "$env:USERPROFILE\.ssh" | Out-Null
+notepad "$env:USERPROFILE\.ssh\colab_id_ed25519"
+# Paste the printed key, save, then run the ssh command printed by setup_ssh_tunnel.sh
+```
+
 ## Exporting Session State Before a Colab Runtime Reset
 
 Bundle WAL-safe snapshots of `db/{board,chat,memory,lessons,preferences,run_state,schedules,improvement}.db`, recent secret-redacted `logs/*.log` (plus `/content/{pipeline,ollama}.log` when present), `git status`/`HEAD`, and a SHA-256 `manifest.json` into a `.tar.gz` archive (excluding `.env` and `db/api-token`):

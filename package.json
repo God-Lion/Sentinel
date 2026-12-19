@@ -8,6 +8,7 @@
   "scripts": {
     "start": "node scripts/start.mjs",
     "colab:update": "bash deploy/colab/update.sh",
+    "colab:ssh": "bash deploy/colab/setup_ssh_tunnel.sh",
     "colab:github-ssh": "bash deploy/colab/setup_github_ssh.sh",
     "colab:github-auth": "bash deploy/colab/setup_github_auth.sh",
     "colab:logs": "python scripts/pull_colab_logs.py",
