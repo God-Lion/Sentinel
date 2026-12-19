@@ -11,7 +11,7 @@ import { assertNoSymlinkEscape, getWorkspaceRoot, sanitizePath } from './tools.j
 const execFileAsync = promisify(execFile);
 const execAsync = promisify(exec);
 
-const VERIFICATION_PACKAGE_MANAGERS = new Set(['npm', 'pnpm', 'yarn']);
+const VERIFICATION_PACKAGE_MANAGERS = new Set(['npm', 'pnpm', 'yarn', 'vitest']);
 const VERIFICATION_SUBCOMMANDS = new Set(['test', 't', 'run', 'build', 'lint', 'typecheck']);
 /** Rejects shell metacharacters, so the Windows `shell: true` fallback cannot be abused. */
 const SAFE_COMMAND_TOKEN = /^[A-Za-z0-9_:.@/=-]+$/;
@@ -63,7 +63,7 @@ export function parseVerificationCommand(command: string): { cmd: string; args: 
 
   if (!permitted) {
     throw new Error(
-      `Command not permitted: only "<npm|pnpm|yarn> <test|run <script>|build|lint|typecheck> [args]" may be executed, got "${command}"`
+      `Command not permitted: only "<npm|pnpm|yarn|vitest> <test|run <script>|build|lint|typecheck> [args]" may be executed, got "${command}"`
     );
   }
   return { cmd, args: tokens.slice(1) };

@@ -85,8 +85,10 @@ describe('Serafort Hardened Claude Code Delegation', () => {
         maxTurns: 3,
       });
 
-      expect(result.status).toBe('COMPLETED');
-      expect(result.output).toBeDefined();
+      // Simulated path: never pretend delegation happened. Returns BLOCKED with a clear error.
+      expect(result.status).toBe('BLOCKED');
+      expect(result.simulated).toBe(true);
+      expect(result.error).toContain('Claude Code is unavailable');
 
       // Verify invocation audit event was dispatched to telemetry pipeline
       expect(telemetryPipeline.auditQueue.jobs.length).toBeGreaterThan(initialJobCount);

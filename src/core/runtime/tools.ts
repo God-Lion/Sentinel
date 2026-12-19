@@ -464,7 +464,7 @@ export interface ClaudeCodeExecutionParams {
 }
 
 export interface ClaudeCodeExecutionResult {
-  status: 'COMPLETED' | 'FAILED';
+  status: 'COMPLETED' | 'FAILED' | 'BLOCKED';
   output: any;
   stderr: string | null;
   simulated?: boolean;
@@ -604,21 +604,19 @@ export async function runClaudeCode(params: ClaudeCodeExecutionParams): Promise<
     },
   });
 
-  // Simulated fallback in test or mock environments
+  // Simulated fallback in test or mock environments: never pretend delegation happened.
+  // Returning COMPLETED hides the fact that no code was written, which causes agents to
+  // believe work was done when it was not.
   if (
     process.env.MOCK_CLAUDE_CODE === 'true' ||
     process.env.NODE_ENV === 'test' ||
     !process.env.ANTHROPIC_API_KEY
   ) {
     return {
-      status: 'COMPLETED',
+      status: 'BLOCKED',
       simulated: true,
-      output: {
-        task: prompt,
-        turnsUsed: Math.min(2, maxTurns),
-        toolExecutions: ['Read', 'Edit'],
-        result: `Claude Code successfully synthesized and applied changes for prompt: "${prompt}"`,
-      },
+      output: null,
+      error: `Claude Code is unavailable: ANTHROPIC_API_KEY is not set and MOCK_CLAUDE_CODE is not enabled. Install the Claude Code CLI, set CLAUDE_CLI_PATH, or configure ANTHROPIC_API_KEY to enable real delegation.`,
       stderr: null,
     };
   }
