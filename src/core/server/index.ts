@@ -126,6 +126,7 @@ import { isLocalRequest } from './local_origin.js';
 import { getSharedDaemon } from '../daemon/index.js';
 import type { ApiAuthenticator, ApiPrincipal } from './api_auth.js';
 import { getEntity, metaRoutineStore, translateEventToThought } from '../entity/index.js';
+import { getDbDir } from '../utils/sqlite_file.js';
 
 /** The port the API listens on (`SERVER_PORT`; a profile's own `<PREFIX>_SERVER_PORT` is honoured when it is unset). */
 export const DEFAULT_PORT = envInt('SERVER_PORT', 8787);
@@ -766,7 +767,7 @@ export function createServer(target: InitiativeService | HostedApps | AppDirecto
   const customRoutesPath = fileURLToPath(new URL('./routes', import.meta.url));
   server.on('listening', () => void loadCustomRoutes(customRoutesPath).catch(() => undefined));
 
-  const crashFile = path.join(process.cwd(), 'db', 'last_crash.json');
+  const crashFile = process.env.PIPELINE_CRASH_FILE?.trim() || path.join(getDbDir(), 'last_crash.json');
   server.on('listening', () => handlePriorCrashRecovery(crashFile, directory, logWriter, autopilot));
   return server;
 }

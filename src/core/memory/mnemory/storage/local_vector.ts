@@ -10,7 +10,7 @@
  * once per search, and multi-point writes commit in a single SQLite WAL transaction.
  */
 import type Database from 'better-sqlite3';
-import { DB_DIR, openDatabase } from '../../../utils/sqlite_file.js';
+import { getDbDir, openDatabase } from '../../../utils/sqlite_file.js';
 
 interface LocalPoint {
   id: string;
@@ -105,7 +105,7 @@ export function localVectorPath(env: NodeJS.ProcessEnv = process.env): string {
   const explicit = env.PIPELINE_VECTOR_DB?.trim();
   if (explicit) return explicit;
   if (env.VITEST || /^(off|0|false|no)$/i.test(env.PIPELINE_MEMORY_DB?.trim() ?? '')) return ':memory:';
-  return `${DB_DIR}/vectors.db`;
+  return `${getDbDir(env)}/vectors.db`;
 }
 
 export class LocalVectorClient {

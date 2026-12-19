@@ -17,8 +17,9 @@ import { modelPrompts, type ChatTurn } from '../src/core/channels/reply_pipeline
 import { voiceSystemMessage } from '../src/core/channels/voice_primer.js';
 import { buildSystemSnapshot, snapshotBudget } from '../src/core/channels/system_snapshot.js';
 import type { SensoryResponseContext } from '../src/core/channels/types.js';
+import { getDbDir } from '../src/core/utils/sqlite_file.js';
 
-const source = process.argv[2] ?? 'db/board.db';
+const source = process.argv[2] ?? process.env.PIPELINE_BOARD_DB?.trim() ?? join(getDbDir(), 'board.db');
 const rounds = Number(process.argv[3] ?? 2);
 const copy = join(mkdtempSync(join(tmpdir(), 'bench-board-')), 'board.db');
 copyFileSync(source, copy);

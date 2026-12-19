@@ -16,20 +16,26 @@
  */
 import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { IncomingHttpHeaders } from 'node:http';
 import { createRemoteJWKSet, jwtVerify, type JWTPayload } from 'jose';
-import { DB_DIR } from '../utils/sqlite_file.js';
+import { getDbDir } from '../utils/sqlite_file.js';
 import { safeEqual } from '../security/webhook_auth.js';
 
 export const API_TOKEN_HEADER = 'x-pipeline-token';
-export const API_TOKEN_FILE = `${DB_DIR}/api-token`;
+
+/** Resolves the shared API token file from `PIPELINE_API_TOKEN_FILE`, else `<PIPELINE_DB_DIR|db>/api-token`. */
+export function resolveApiTokenFile(env: NodeJS.ProcessEnv = process.env): string {
+  return env.PIPELINE_API_TOKEN_FILE?.trim() || join(getDbDir(env), 'api-token');
+}
+
+export const API_TOKEN_FILE = resolveApiTokenFile();
 const MIN_TOKEN_CHARS = 16;
 
 export const apiAuthDisabled = (env: NodeJS.ProcessEnv = process.env): boolean => /^(off|0|false|no|disabled?)$/i.test(env.PIPELINE_API_AUTH?.trim() ?? '');
 
 /** The token the server requires, creating the file on first use; undefined when the check is switched off. */
-export function apiTokenFromEnv(env: NodeJS.ProcessEnv = process.env, file: string = API_TOKEN_FILE): string | undefined {
+export function apiTokenFromEnv(env: NodeJS.ProcessEnv = process.env, file: string = resolveApiTokenFile(env)): string | undefined {
   if (apiAuthDisabled(env)) return undefined;
   const given = env.PIPELINE_API_TOKEN?.trim();
   if (given) {
@@ -145,7 +151,7 @@ export function createApiAuthenticator(options: { token?: string; jwt?: JwtAuthO
       return undefined;
     },
     describe: () =>
-      [options.token && `shared token (${API_TOKEN_HEADER}, from ${API_TOKEN_FILE} or PIPELINE_API_TOKEN)`, options.jwt && `Authentication-service access token (issuer ${options.jwt.issuer}, audience ${options.jwt.audience}, roles ${options.jwt.roles.join('|')})`]
+      [options.token && `shared token (${API_TOKEN_HEADER}, from ${resolveApiTokenFile()} or PIPELINE_API_TOKEN)`, options.jwt && `Authentication-service access token (issuer ${options.jwt.issuer}, audience ${options.jwt.audience}, roles ${options.jwt.roles.join('|')})`]
         .filter(Boolean)
         .join(' or '),
   };

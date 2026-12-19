@@ -1,10 +1,16 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import Database from 'better-sqlite3';
+import '../config/load_env.js';
 import { getHardwareProfile } from '../config/hardware.js';
 
+/** Resolves the SQLite directory from `PIPELINE_DB_DIR` (falling back to `db`). */
+export function getDbDir(env: NodeJS.ProcessEnv = process.env): string {
+  return env.PIPELINE_DB_DIR?.trim() || 'db';
+}
+
 /** Where the pipeline keeps its SQLite files unless a `PIPELINE_*_DB` setting says otherwise. */
-export const DB_DIR = 'db';
+export const DB_DIR = getDbDir();
 
 /**
  * Distinct SQL texts kept compiled per connection. The stores have a few hundred fixed statements; the cap only matters for

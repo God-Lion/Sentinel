@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { createLogger, defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { viteAllowedHostsFromEnv } from './src/core/server/local_origin.js';
@@ -24,7 +25,8 @@ function apiToken(): string | undefined {
   const given = process.env.PIPELINE_API_TOKEN?.trim();
   if (given) return given;
   try {
-    return existsSync('db/api-token') ? readFileSync('db/api-token', 'utf8').trim() || undefined : undefined;
+    const tokenFile = process.env.PIPELINE_API_TOKEN_FILE?.trim() || join(process.env.PIPELINE_DB_DIR?.trim() || 'db', 'api-token');
+    return existsSync(tokenFile) ? readFileSync(tokenFile, 'utf8').trim() || undefined : undefined;
   } catch {
     return undefined;
   }

@@ -7,7 +7,7 @@
  */
 import { join } from 'node:path';
 import type Database from 'better-sqlite3';
-import { openDatabase, DB_DIR } from '../utils/sqlite_file.js';
+import { openDatabase, getDbDir } from '../utils/sqlite_file.js';
 import { ServiceError } from '../server/initiative_service.js';
 import { blockHash, canonicalJson, genesisBlock, rootKey, verifyChain, ZERO_HASH } from './identity.js';
 import type { ChainBlock, ChainKind, ChainVerification, FeedbackAction, SuggestionKind, WorkspaceIdentity } from './types.js';
@@ -275,5 +275,5 @@ export class WorkspaceStore {
 export function workspaceStoreFromEnv(env: NodeJS.ProcessEnv = process.env): WorkspaceStore {
   const setting = env.PIPELINE_WORKSPACE_DB?.trim();
   if (setting && /^(off|0|false|no)$/i.test(setting)) return new WorkspaceStore(':memory:');
-  return new WorkspaceStore(setting || `${DB_DIR}/workspaces`);
+  return new WorkspaceStore(setting || join(getDbDir(env), 'workspaces'));
 }

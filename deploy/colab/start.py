@@ -121,7 +121,9 @@ def health_headers(root: Path, env: dict[str, str]) -> list[str]:
     if auth_val not in ("off", "0", "false", "no", "disable", "disabled"):
         token = (env.get("PIPELINE_API_TOKEN") or read_env_var(root, "PIPELINE_API_TOKEN")).strip()
         if not token:
-            token_file = root / "db" / "api-token"
+            token_file_env = (env.get("PIPELINE_API_TOKEN_FILE") or read_env_var(root, "PIPELINE_API_TOKEN_FILE")).strip()
+            db_dir_env = (env.get("PIPELINE_DB_DIR") or read_env_var(root, "PIPELINE_DB_DIR")).strip()
+            token_file = Path(token_file_env) if token_file_env else (Path(db_dir_env) if db_dir_env else root / "db") / "api-token"
             if token_file.is_file():
                 token = token_file.read_text(encoding="utf-8", errors="replace").strip()
         if token:

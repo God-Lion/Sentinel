@@ -26,6 +26,7 @@ import { ChatStore, useChatStore } from '../src/core/chat/store.js';
 import { MIC_SAMPLE_RATE } from '../src/core/voice/audio.js';
 import type { VoiceEngines } from '../src/core/voice/engines.js';
 import { VOICE_WS_PATH, attachVoiceSocket } from '../src/core/voice/ws.js';
+import { getDbDir } from '../src/core/utils/sqlite_file.js';
 
 try {
   process.loadEnvFile('.env');
@@ -33,7 +34,7 @@ try {
   // no .env: the defaults
 }
 
-const source = process.argv[2] ?? 'db/board.db';
+const source = process.argv[2] ?? process.env.PIPELINE_BOARD_DB?.trim() ?? join(getDbDir(), 'board.db');
 const rounds = Number(process.argv[3] ?? 1);
 const copy = join(mkdtempSync(join(tmpdir(), 'bench-e2e-')), 'board.db');
 copyFileSync(source, copy);

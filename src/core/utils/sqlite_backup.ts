@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync, w
 import * as path from 'node:path';
 import Database from 'better-sqlite3';
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
-import { DB_DIR } from './sqlite_file.js';
+import { DB_DIR, getDbDir } from './sqlite_file.js';
 
 export const DEFAULT_BACKUP_DIR = path.join(DB_DIR, 'backups');
 const ENC_MAGIC = Buffer.from('AGYB1', 'ascii');
@@ -86,7 +86,7 @@ export function decryptBuffer(payload: Buffer, passphrase: string): Buffer {
 }
 
 /** Lists sorted `*.db` filenames inside `dbDir`. */
-export function discoverSqliteDatabases(dbDir = DB_DIR): string[] {
+export function discoverSqliteDatabases(dbDir = getDbDir()): string[] {
   if (!existsSync(dbDir)) return [];
   return readdirSync(dbDir)
     .filter((f) => f.endsWith('.db') && !f.endsWith('-wal') && !f.endsWith('-shm'))
@@ -94,7 +94,7 @@ export function discoverSqliteDatabases(dbDir = DB_DIR): string[] {
 }
 
 export function resolveBackupDir(env: NodeJS.ProcessEnv = process.env): string {
-  return env.PIPELINE_BACKUP_DIR?.trim() || DEFAULT_BACKUP_DIR;
+  return env.PIPELINE_BACKUP_DIR?.trim() || path.join(getDbDir(env), 'backups');
 }
 
 export function resolveEncryptionKey(env: NodeJS.ProcessEnv = process.env): string | undefined {
@@ -128,7 +128,7 @@ export async function createBackupSnapshot(opts: {
   now?: () => number;
   keepCount?: number;
 } = {}): Promise<BackupManifest> {
-  const dbDir = opts.dbDir ?? DB_DIR;
+  const dbDir = opts.dbDir ?? getDbDir();
   const backupDir = opts.backupDir ?? resolveBackupDir();
   const encryptKey = opts.encryptKey ?? resolveEncryptionKey();
   const nowMs = (opts.now ?? Date.now)();
@@ -219,7 +219,7 @@ export async function restoreBackupSnapshot(
 ): Promise<RestoreResult> {
   if (!SNAPSHOT_ID_RE.test(snapshotId)) throw new Error(`Invalid snapshot id '${snapshotId}'`);
   const backupDir = opts.backupDir ?? resolveBackupDir();
-  const dbDir = opts.dbDir ?? DB_DIR;
+  const dbDir = opts.dbDir ?? getDbDir();
   const encryptKey = opts.encryptKey ?? resolveEncryptionKey();
   const snapDir = path.join(backupDir, snapshotId);
   const manifestPath = path.join(snapDir, 'manifest.json');

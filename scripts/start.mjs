@@ -12,12 +12,16 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import os from 'node:os';
 import path from 'node:path';
 
-/** Headers for a direct call to the API: the UI marker and, unless PIPELINE_API_AUTH=off, the shared token (PIPELINE_API_TOKEN or db/api-token). */
+const resolveDbDir = () => process.env.PIPELINE_DB_DIR?.trim() || 'db';
+const resolveApiTokenFile = () => process.env.PIPELINE_API_TOKEN_FILE?.trim() || path.join(resolveDbDir(), 'api-token');
+const resolveCrashFile = () => process.env.PIPELINE_CRASH_FILE?.trim() || path.join(resolveDbDir(), 'last_crash.json');
+
+/** Headers for a direct call to the API: the UI marker and, unless PIPELINE_API_AUTH=off, the shared token (PIPELINE_API_TOKEN or PIPELINE_API_TOKEN_FILE / <dbDir>/api-token). */
 function apiHeaders() {
   const headers = { 'x-pipeline-client': 'ui' };
   if (/^(off|0|false|no|disabled?)$/i.test(process.env.PIPELINE_API_AUTH?.trim() ?? '')) return headers;
   let token = process.env.PIPELINE_API_TOKEN?.trim();
-  if (!token) { try { token = readFileSync('db/api-token', 'utf8').trim(); } catch { /* the API creates it on first start */ } }
+  if (!token) { try { token = readFileSync(resolveApiTokenFile(), 'utf8').trim(); } catch { /* the API creates it on first start */ } }
   if (token) headers['x-pipeline-token'] = token;
   return headers;
 }
@@ -607,8 +611,10 @@ function spawnApiServer() {
     lastCrashTime = now;
 
     try {
-      if (existsSync('db')) {
-        writeFileSync('db/last_crash.json', JSON.stringify({ exitCode: code, signal: signal ?? null, timestamp: now, crashCount }, null, 2));
+      const crashFile = resolveCrashFile();
+      const crashDir = path.dirname(crashFile);
+      if (existsSync(crashDir)) {
+        writeFileSync(crashFile, JSON.stringify({ exitCode: code, signal: signal ?? null, timestamp: now, crashCount }, null, 2));
       }
     } catch { }
 

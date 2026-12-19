@@ -431,8 +431,13 @@ fi
 
 API_AUTH_VAL="${PIPELINE_API_AUTH:-$(read_env_var PIPELINE_API_AUTH)}"
 API_TOKEN_VAL="${PIPELINE_API_TOKEN:-$(read_env_var PIPELINE_API_TOKEN)}"
-if [ -z "${API_TOKEN_VAL}" ] && [ -f "${REPO_ROOT}/db/api-token" ]; then
-  API_TOKEN_VAL="$(tr -d '[:space:]' < "${REPO_ROOT}/db/api-token" || true)"
+API_TOKEN_FILE_VAL="${PIPELINE_API_TOKEN_FILE:-$(read_env_var PIPELINE_API_TOKEN_FILE)}"
+DB_DIR_VAL="${PIPELINE_DB_DIR:-$(read_env_var PIPELINE_DB_DIR)}"
+if [ -z "${API_TOKEN_FILE_VAL}" ]; then
+  API_TOKEN_FILE_VAL="${DB_DIR_VAL:-${REPO_ROOT}/db}/api-token"
+fi
+if [ -z "${API_TOKEN_VAL}" ] && [ -f "${API_TOKEN_FILE_VAL}" ]; then
+  API_TOKEN_VAL="$(tr -d '[:space:]' < "${API_TOKEN_FILE_VAL}" || true)"
 fi
 
 CURL_AUTH_ARGS=(-H "x-pipeline-client: ui")

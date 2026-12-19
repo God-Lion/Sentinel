@@ -6,11 +6,13 @@
  * Reads the latest finished runs from db/improvement.db (it only reads) and prints exploration's share of their tokens, with the
  * verdict on pre-grounding agents with the code graph. Runs recorded before the meter counted this have no figure and are skipped.
  */
+import { join } from 'node:path';
 import { ImprovementStore } from '../src/core/improvement/store.js';
+import { getDbDir } from '../src/core/utils/sqlite_file.js';
 
 const limit = Number(process.argv[2]) > 0 ? Number(process.argv[2]) : 30;
 const profile = process.argv[3];
-const store = new ImprovementStore(process.env.PIPELINE_IMPROVEMENT_DB || 'db/improvement.db');
+const store = new ImprovementStore(process.env.PIPELINE_IMPROVEMENT_DB?.trim() || join(getDbDir(), 'improvement.db'));
 const rows = store.recentRunsAll(limit * 4, { excludeSelfMaintenance: true }).filter((r) => (!profile || r.profile === profile) && typeof r.usage?.reconTokens === 'number' && (r.usage?.totalTokens ?? 0) > 0).slice(0, limit);
 
 if (rows.length === 0) {

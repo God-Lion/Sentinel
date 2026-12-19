@@ -2,12 +2,15 @@ import { chromium } from 'playwright';
 import fs from 'fs';
 import path from 'path';
 
-/** Headers for a direct call to the API: the UI marker and, unless PIPELINE_API_AUTH=off, the shared token (PIPELINE_API_TOKEN or db/api-token). */
+/** Headers for a direct call to the API: the UI marker and, unless PIPELINE_API_AUTH=off, the shared token (PIPELINE_API_TOKEN or PIPELINE_API_TOKEN_FILE / <dbDir>/api-token). */
 function apiHeaders() {
   const headers = { 'x-pipeline-client': 'ui' };
   if (/^(off|0|false|no|disabled?)$/i.test(process.env.PIPELINE_API_AUTH?.trim() ?? '')) return headers;
   let token = process.env.PIPELINE_API_TOKEN?.trim();
-  if (!token) { try { token = fs.readFileSync('db/api-token', 'utf8').trim(); } catch { /* the API creates it on first start */ } }
+  if (!token) {
+    const tokenFile = process.env.PIPELINE_API_TOKEN_FILE?.trim() || path.join(process.env.PIPELINE_DB_DIR?.trim() || 'db', 'api-token');
+    try { token = fs.readFileSync(tokenFile, 'utf8').trim(); } catch { /* the API creates it on first start */ }
+  }
   if (token) headers['x-pipeline-token'] = token;
   return headers;
 }

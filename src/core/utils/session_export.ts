@@ -28,7 +28,7 @@ import { promisify } from 'node:util';
 import { gzipSync } from 'node:zlib';
 import Database from 'better-sqlite3';
 import { redactCwe532Secrets } from '../telemetry/log_sanitizer.js';
-import { DB_DIR } from './sqlite_file.js';
+import { DB_DIR, getDbDir } from './sqlite_file.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -145,7 +145,7 @@ interface TarEntry {
 const sha256Hex = (buf: Buffer): string => createHash('sha256').update(buf).digest('hex');
 
 export function resolveSessionExportDir(env: NodeJS.ProcessEnv = process.env): string {
-  return env.PIPELINE_SESSION_EXPORT_DIR?.trim() || DEFAULT_SESSION_EXPORT_DIR;
+  return env.PIPELINE_SESSION_EXPORT_DIR?.trim() || path.join(getDbDir(env), 'exports');
 }
 
 function makeBundleId(nowMs: number, label?: string): string {
@@ -349,7 +349,7 @@ function pruneOldBundles(outputDir: string, keepCount: number): void {
 /** Creates a sanitized `.tar.gz` session bundle on disk and returns its path, checksum, and manifest. */
 export async function exportSessionBundle(opts: ExportSessionBundleOptions = {}): Promise<SessionBundleResult> {
   const rootDir = opts.rootDir ?? process.cwd();
-  const dbDir = opts.dbDir ?? DB_DIR;
+  const dbDir = opts.dbDir ?? getDbDir();
   const logsDir = opts.logsDir ?? path.join(rootDir, 'logs');
   const outputDir = opts.outputDir ?? resolveSessionExportDir();
   const extraLogFiles = opts.extraLogFiles ?? defaultColabExtraLogs();

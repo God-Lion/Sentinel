@@ -8,6 +8,8 @@
  * More can be added without a code change: `db/voice_lexicon.json` (or the file named by `VOICE_LEXICON`), `{ "heard phrase": "term" }`.
  */
 import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { getDbDir } from '../utils/sqlite_file.js';
 
 /** What was heard (a regular expression, whole words) and what was meant. */
 const BUILT_IN: Array<[RegExp, string]> = [
@@ -38,7 +40,7 @@ const escapeRegex = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g
 function loadExtra(): Array<[RegExp, string]> {
   if (extra) return extra;
   extra = [];
-  const file = process.env.VOICE_LEXICON?.trim() || 'db/voice_lexicon.json';
+  const file = process.env.VOICE_LEXICON?.trim() || join(getDbDir(), 'voice_lexicon.json');
   try {
     if (!process.env.VITEST && existsSync(file)) {
       const entries = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
