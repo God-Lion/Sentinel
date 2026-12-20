@@ -165,6 +165,9 @@ export async function readWorkspaceFile(filePath: string, rootDir?: string): Pro
   await assertNoSymlinkEscape(root, target);
 
   const stats = await fs.stat(target);
+  if (stats.isDirectory()) {
+    throw Object.assign(new Error(`EISDIR: illegal operation on a directory, read '${filePath}'`), { code: 'EISDIR' });
+  }
   if (stats.size > MAX_WORKSPACE_FILE_SIZE) {
     throw new Error(`File exceeds maximum allowed size (${MAX_WORKSPACE_FILE_SIZE} bytes)`);
   }
@@ -202,6 +205,9 @@ export async function readWorkspaceFileStream(
   await assertNoSymlinkEscape(root, target);
 
   const stats = await fs.stat(target);
+  if (stats.isDirectory()) {
+    throw Object.assign(new Error(`EISDIR: illegal operation on a directory, read '${filePath}'`), { code: 'EISDIR' });
+  }
   if (stats.size > MAX_WORKSPACE_FILE_SIZE) {
     throw new Error(`File exceeds maximum allowed size (${MAX_WORKSPACE_FILE_SIZE} bytes)`);
   }
@@ -384,8 +390,29 @@ export const readWorkspaceFileTool = makeCallableTool(
       if (readRefusal) return { status: 'BLOCKED', filePath: targetPath, error: readRefusal };
 
       if (params.format !== 'toon') {
-        const streamed = await readWorkspaceFileStream(targetPath, { offset: params.offset, length: MAX_READ_CHARS });
-        const start = Math.min(Math.max(0, Math.floor(params.offset ?? 0)), streamed.totalBytes);
+        let streamed: Awaited<ReturnType<typeof readWorkspaceFileStream>>;
+        try {
+          streamed = await readWorkspaceFileStream(targetPath, { offset: params.offset, length: MAX_READ_CHARS });
+        } catch (err: any) {
+          if (err?.code === 'EISDIR') {
+            return {
+              status: 'ERROR',
+              filePath: targetPath,
+              error: `'${targetPath}' is a directory, not a file. Use list_workspace_directory to inspect folders.`,
+            };
+          }
+          throw err;
+        }
+        const requestedOffset = Math.max(0, Math.floor(params.offset ?? 0));
+        if (requestedOffset > 0 && requestedOffset >= streamed.totalBytes) {
+          return {
+            status: 'ERROR',
+            filePath: targetPath,
+            totalChars: streamed.totalBytes,
+            error: `Offset ${requestedOffset} is past end of file '${targetPath}' (file length is ${streamed.totalBytes} bytes). Pass offset=0 or a value < ${streamed.totalBytes}.`,
+          };
+        }
+        const start = Math.min(requestedOffset, streamed.totalBytes);
         const nextOffset = start + streamed.readBytes;
         if (streamed.isTruncated) {
           recordFileReadCursor(targetPath, nextOffset, streamed.totalBytes, streamed.endLine, streamed.totalLines);
@@ -449,16 +476,28 @@ export const readWorkspaceFileTool = makeCallableTool(
 export const writeWorkspaceFileTool = makeCallableTool(
   new FunctionTool({
     name: 'write_workspace_file',
-    description: 'Creates or updates a file within the workspace sandbox.',
+    description:
+      'Creates or updates a file within the workspace sandbox. Always emit "filePath" FIRST before "content". For large files, prefer small targeted edits/modules instead of massive single-call JSON blobs.',
     parameters: z.object({
-      path: z.string().optional().describe('Relative path to target file'),
-      filePath: z.string().optional().describe('Relative path to target file (alias)'),
+      filePath: z.string().describe('REQUIRED FIRST: Relative path to target file (e.g. "src/example.ts")'),
+      path: z.string().optional().describe('Alias for filePath'),
       content: z.string().describe('File content to write'),
     }),
-    execute: async (params: { path?: string; filePath?: string; content: string }) => {
-      const targetPath = params.path ?? params.filePath;
+    execute: async (params: { filePath?: string; path?: string; content?: string }) => {
+      const targetPath = (params.filePath ?? params.path ?? '').trim();
       if (!targetPath) {
-        throw new Error('Missing path parameter');
+        return {
+          status: 'ERROR',
+          error:
+            'Missing required "filePath" parameter (possible JSON truncation). Always emit "filePath" FIRST before "content", and keep individual file writes concise.',
+        };
+      }
+      if (typeof params.content !== 'string') {
+        return {
+          status: 'ERROR',
+          filePath: targetPath,
+          error: 'Missing required "content" string parameter.',
+        };
       }
 
       // Catch malformed JSON or TS5090 non-relative `paths` before touching tsconfig.json

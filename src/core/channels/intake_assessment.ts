@@ -30,6 +30,22 @@ const VAGUE_DEFECT_REGEX =
 const SHORT_VAGUE_VERB_REGEX =
   /^(?:please\s+)?(?:fix|improve|optimize|clean\s*up|refactor|update|change|check|look\s+at|help\s+with|work\s+on|do\s+something)\b/i;
 
+/** High-confidence speech-to-text mishear patterns that should trigger a 1-line confirmation before queueing a task. */
+const STT_GARBLE_PATTERNS: Array<{ test: RegExp; reason: string }> = [
+  { test: /\b(?:quality\s+git|good\s+github|products?\s+called|geek\s+french|without\s+need\s+a)\b/i, reason: 'contains likely speech-to-text mishearings' },
+  { test: /\b(make|write|create)\s+a\s+(\w+),\s+a\s+(?:brief|quick|short)\s+\2\b/i, reason: 'contains repeated spoken self-correction fragments' },
+];
+
+/** Detects likely garbled voice/STT transcripts so intake asks one crisp confirmation instead of queueing raw noise. */
+export function detectSttGarble(text: string): { garbled: boolean; reason?: string } {
+  const trimmed = (text || '').trim();
+  if (!trimmed) return { garbled: false };
+  for (const rule of STT_GARBLE_PATTERNS) {
+    if (rule.test.test(trimmed)) return { garbled: true, reason: rule.reason };
+  }
+  return { garbled: false };
+}
+
 /** Returns true when a follow-up message explicitly cancels a pending intake draft. */
 export function isIntakeCancel(text: string): boolean {
   return CANCEL_REGEX.test(text.trim());
@@ -199,8 +215,10 @@ export function assessIntakeReadiness(input: {
 
   const hasExplicitFileOrPath = hasExplicitTarget(structured, combined, input.targetDirectory);
   const hasAcceptanceOrOutcome = hasExpectedOutcome(structured, combined, input.description, input.synthesized);
+  const sttCheck = detectSttGarble(input.text);
 
   const isUnderspecified =
+    sttCheck.garbled ||
     (VAGUE_DEFECT_REGEX.test(input.text) && !hasExplicitFileOrPath && !hasAcceptanceOrOutcome) ||
     (words.length <= 6 && !hasExplicitFileOrPath && !hasAcceptanceOrOutcome && SHORT_VAGUE_VERB_REGEX.test(input.text.trim())) ||
     (ANAPHORIC_EDIT_FOLLOWUP_REGEX.test(input.text.trim()) && !hasAcceptanceOrOutcome) ||

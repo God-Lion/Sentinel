@@ -579,12 +579,12 @@ export class DeepSeekLlm extends BaseLlm {
     if (!key) throw new Error(`${label} API key is not set`);
     const cfg: any = req.config ?? {};
 
-    // Context budgeting for local models (respects OLLAMA_CONTEXT_LENGTH when LOCAL_LLM_* is unset)
+    // Context budgeting for local models (respects OLLAMA_CONTEXT_LENGTH; defaults to 16384 matching Colab setup)
     const envCtx = Number(
       process.env.LOCAL_LLM_MAX_CONTEXT_TOKENS ||
         process.env.LOCAL_LLM_CONTEXT_LENGTH ||
         process.env.OLLAMA_CONTEXT_LENGTH ||
-        32768
+        16384
     );
     const maxOutputTokens = cfg.maxOutputTokens ?? 2048;
     const promptTokenBudget = Math.max(2048, envCtx - maxOutputTokens - 512);
@@ -609,6 +609,7 @@ export class DeepSeekLlm extends BaseLlm {
         max_tokens: retry && cfg.maxOutputTokens ? Math.min(cfg.maxOutputTokens, 1024) : cfg.maxOutputTokens,
       };
       if (!local && cfg.responseMimeType === 'application/json') b.response_format = { type: 'json_object' };
+      if (local && Number.isFinite(envCtx) && envCtx > 0) b.options = { num_ctx: envCtx };
       if (streaming) {
         b.stream = true;
         b.stream_options = { include_usage: true };

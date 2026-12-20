@@ -68,6 +68,8 @@ export interface LocalSlmClassifierOptions {
   maxInputChars?: number;
   /** How long the main model is left alone after two timeouts in a row (default 60000; 0 never). */
   breakerMs?: number;
+  /** Boot-time warmup grace window (ms) during which secondary-model timeouts do not trip the circuit breaker. */
+  startupGraceMs?: number;
   fetch?: typeof fetch;
   log?: (level: 'info' | 'warn' | 'error', message: string) => void;
 }
@@ -258,6 +260,7 @@ export class LocalSlmClassifier implements IntentClassifier {
   private readonly timeoutMs: number;
   private readonly maxInputChars: number;
   private readonly breakerMs: number;
+  private readonly startupGraceUntil: number;
   private readonly fetchImpl: typeof fetch;
   private readonly log: (level: 'info' | 'warn' | 'error', message: string) => void;
   /** Flips off after a server rejects `response_format: json_schema`, so later calls skip the failing attempt. */
@@ -281,6 +284,9 @@ export class LocalSlmClassifier implements IntentClassifier {
     this.maxInputChars = opts.maxInputChars ?? 1500;
     this.fetchImpl = opts.fetch ?? fetch;
     this.breakerMs = opts.breakerMs ?? (Number(process.env.INTENT_CLASSIFIER_BREAKER_MS) >= 0 && process.env.INTENT_CLASSIFIER_BREAKER_MS !== undefined ? Number(process.env.INTENT_CLASSIFIER_BREAKER_MS) : 60_000);
+    const defaultGrace = process.env.VITEST ? 0 : (Number(process.env.PIPELINE_CLASSIFIER_WARMUP_MS) || 45_000);
+    const graceMs = Math.max(0, opts.startupGraceMs ?? defaultGrace);
+    this.startupGraceUntil = Date.now() + graceMs;
     this.log = opts.log ?? ((level, msg) => (level === 'info' ? console.log : console.warn)(`[IntentClassifier] ${msg}`));
   }
 
@@ -289,6 +295,8 @@ export class LocalSlmClassifier implements IntentClassifier {
   }
 
   private noteSecondaryFailure(): void {
+    // Do not trip the 60s circuit breaker while the secondary model is still warming up at server boot
+    if (Date.now() < this.startupGraceUntil) return;
     if (++this.secondaryStrikes < 3 || this.breakerMs <= 0) return;
     this.secondarySkipUntil = Date.now() + this.breakerMs;
     this.secondaryStrikes = 0;

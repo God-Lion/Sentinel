@@ -153,6 +153,9 @@ export function statusContradictions(
 /** First-person or reported git actions a chat reply cannot have performed: chat runs no git. */
 const GIT_ACTION_CLAIM =
   /\b(?:(?:i|we)(?:'ve| have| just| already)?\s+(?:pushed|committed|merged|deployed|force-?pushed)|(?:pushed|committed|merged)\s+(?:it\s+)?(?:to|into)\s+(?:origin|github|the\s+remote))\b/i;
+/** Future-tense promises to push to GitHub or open a PR directly from chat/agents. */
+const GITHUB_PUSH_PROMISE =
+  /\b(?:(?:i|we)(?:'ll| will| can| am going to)\s+(?:[\w\s]{0,30}\b)?(?:push|publish)\s+(?:it|this|that|the\s+\w+|changes|code)?\s*(?:to|on)\s+(?:origin|github|remote)|(?:i|we)(?:'ll| will)\s+(?:open|create)\s+(?:a\s+)?(?:pr|pull request))\b/i;
 const CLEAN_TREE_CLAIM = /\b(?:working tree (?:is )?clean|clean (?:working )?tree|nothing to commit|no (?:uncommitted|pending) changes)\b/i;
 const DIRTY_TREE_CLAIM = /\b(?:(?:uncommitted|pending) (?:changes|files)|dirty (?:tree|working tree))\b/i;
 const ON_MAIN_CLAIM = /\b(?:on|checkout(?:ed)?\s+(?:to)?)\s+(?:the\s+)?(?:branch\s+)?(?:main|master)\b/i;
@@ -181,12 +184,36 @@ export function gitContradictions(content: string, receipt?: GitReceipt): string
 }
 
 /** Reads the git receipt only when the reply talks about git, and appends what the repo actually shows. */
-export async function groundGitClaims(content: string, options: { root?: string; git?: GitExec } = {}): Promise<string> {
-  if (!GIT_ACTION_CLAIM.test(content) && !CLEAN_TREE_CLAIM.test(content) && !DIRTY_TREE_CLAIM.test(content) && !ON_MAIN_CLAIM.test(content)) {
+export async function groundGitClaims(
+  content: string,
+  options: { root?: string; git?: GitExec; ghAuthenticated?: boolean } = {}
+): Promise<string> {
+  const hasPushPromise = GITHUB_PUSH_PROMISE.test(content);
+  const hasGitClaim =
+    GIT_ACTION_CLAIM.test(content) ||
+    CLEAN_TREE_CLAIM.test(content) ||
+    DIRTY_TREE_CLAIM.test(content) ||
+    ON_MAIN_CLAIM.test(content);
+
+  if (!hasGitClaim && !hasPushPromise) {
     return content;
   }
-  const receipt = await readGitReceipt(options);
-  const notes = gitContradictions(content, receipt);
+  const notes: string[] = [];
+  if (hasGitClaim) {
+    const receipt = await readGitReceipt(options);
+    notes.push(...gitContradictions(content, receipt));
+  }
+  if (hasPushPromise) {
+    const hasToken =
+      options.ghAuthenticated !== undefined
+        ? options.ghAuthenticated
+        : Boolean((process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '').trim());
+    notes.push(
+      hasToken
+        ? 'Note: agents cannot run `git push` directly (shell policy restricts remote pushes to humans); changes are committed locally for your review/push.'
+        : 'Note: GitHub CLI/token is not authenticated in this runtime and agents cannot run `git push` directly — I can write and test the code locally, and you can push once authenticated.'
+    );
+  }
   if (notes.length === 0) return content;
   return `${content}\n\n${notes.map((n) => `⚠️ ${n}`).join('\n')}`;
 }

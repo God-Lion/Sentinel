@@ -254,6 +254,23 @@ export interface QualityGateInput {
   review?: ReviewResult | null;
 }
 
+const COMPILER_ERROR_LINE = /(?:error TS\d{4}:|TS\d{4}:|SyntaxError:|TypeError:|ReferenceError:)/i;
+
+/** Extracts the exact first compiler/syntax error lines from quality-gate feedback so retries fix the root cause instead of exiting with an empty diff. */
+export function extractCompilerErrorDigest(feedback: string | undefined, maxLines = 8): string | undefined {
+  if (!feedback) return undefined;
+  const matched = feedback
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => COMPILER_ERROR_LINE.test(l))
+    .slice(0, maxLines);
+  if (matched.length === 0) return undefined;
+  return [
+    'Compiler / Syntax Error Digest (fix these exact lines and verify your edit is non-empty before finishing):',
+    ...matched.map((l) => `- ${l}`),
+  ].join('\n');
+}
+
 /** Everything the engineer agent needs to do the work itself: the task, the plan and how it will be verified. */
 export function buildEngineerPrompt(
   input: { initiative: Initiative; synapticAssessment?: BlastRadiusAssessment } & ImplementArgs
@@ -321,6 +338,10 @@ export function buildEngineerPrompt(
     sections.push(
       `What the earlier attempts of this run did (do not repeat an approach that already failed the gate):\n${describeAttempts(attempts)}`
     );
+  }
+  const compilerDigest = extractCompilerErrorDigest(feedback);
+  if (compilerDigest) {
+    sections.push(compilerDigest);
   }
   const activeRefusal = (iteration > 1 || Boolean(feedback)) ? getLastRefusal() : undefined;
   if (activeRefusal && !attempts?.some((a) => a.lastRefusal === activeRefusal)) {

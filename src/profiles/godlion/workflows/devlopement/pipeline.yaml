@@ -72,6 +72,7 @@ routing:
     devopsFile: 'dockerfile|docker-compose|\.github/'
     devopsDir: '^(infra|\.github)$'
     bugfix: '\b(fix|bug|typo|patch|repair|clean up|format|lint|readme|docs|documentation|small edit|quick fix)\b'
+    smokeTest: '\b(smoke test|brief test|quick test|minimal test|simple test|fast fix|hotfix|one-?line fix)\b'
     quickEdit: '\b(edit|change|update|tweak|remove|add)\b'
     strategic: '\b(strategy|strategic|restructure|devlopement|c-suite|board|executive|merger|acquisition|pricing model|charter|company-wide|governance policy|core overhaul)\b'
     # A task that names the server-run pipeline outright
@@ -97,6 +98,7 @@ routing:
     isDevOps: "(text =~ patterns.devops) || (filePaths =~ patterns.devopsFile) || (dirSegments =~ patterns.devopsDir)"
     isBugfixOrQuick: "(text =~ patterns.bugfix) || (!isHighImpact && count(request.fileMutations) > 0 && count(request.fileMutations) <= 2 && !hasClaudeCode && budget < 100 && (text =~ patterns.quickEdit))"
     isStrategic: "(isHighImpact && (budget >= 500 || (text =~ patterns.strategic))) || (text =~ patterns.serverRun)"
+    isSmokeTest: "(text =~ patterns.smokeTest) && !isHighImpact && !isUiUx && !isSecurity && !isStrategic"
     # Deliberately conservative: a misjudgement costs tokens, never an unrequested edit
     isReadOnlyInquiry: "readOnlyQuestion && !isHighImpact && count(request.fileMutations) == 0 && !hasClaudeCode && !hasVerification && !request.requireChanges"
 
@@ -119,6 +121,9 @@ routing:
     - archetype: DEVOPS_INFRA
       when: "isDevOps && !isUiUx"
       reason: Task focused on build, CI/CD, and container infrastructure
+    - archetype: SMOKE_TEST
+      when: isSmokeTest
+      reason: Brief smoke test or fast fix; routed directly to engineer and quality gate without PM/Architect/UX overhead
     - archetype: BUGFIX_OR_QUICK_EDIT
       when: isBugfixOrQuick
       reason: Targeted bugfix or direct file modification; full PRD bypassed
@@ -190,6 +195,11 @@ routing:
         code_review: hasMutations
         software_engineer: hasMutations
         devops_review: true
+        quality_gate: true
+    SMOKE_TEST:
+      approval: isHighImpact
+      stages:
+        software_engineer: true
         quality_gate: true
     BUGFIX_OR_QUICK_EDIT:
       approval: isHighImpact
