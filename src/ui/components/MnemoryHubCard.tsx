@@ -27,6 +27,8 @@ import SpeedRoundedIcon from '@mui/icons-material/SpeedRounded';
 import SyncRoundedIcon from '@mui/icons-material/SyncRounded';
 import HealthAndSafetyRoundedIcon from '@mui/icons-material/HealthAndSafetyRounded';
 import AddCircleOutlineRoundedIcon from '@mui/icons-material/AddCircleOutlineRounded';
+import DownloadRoundedIcon from '@mui/icons-material/DownloadRounded';
+import UploadFileRoundedIcon from '@mui/icons-material/UploadFileRounded';
 import SecurityRoundedIcon from '@mui/icons-material/SecurityRounded';
 import AccountTreeRoundedIcon from '@mui/icons-material/AccountTreeRounded';
 import CodeRoundedIcon from '@mui/icons-material/CodeRounded';
@@ -34,6 +36,8 @@ import BusinessCenterRoundedIcon from '@mui/icons-material/BusinessCenterRounded
 import { useAgentPipelineStore } from '../hooks/useAgentPipelineStore.js';
 import { MEMORY_CATEGORIES, type MemoryCategory, type MnemoryHealthCheckResult } from '../../profiles/shared/mnemory_types.js';
 import { agentOptions, resolveAgent, sameAgent } from '../data/agentDirectory.js';
+import { MemorySnapshotApi } from '../services/memorySnapshotApi.js';
+import { MemorySnapshotDialog } from './MemorySnapshotDialog.js';
 
 /** Attribution used when the studio itself stores a fact, and the fallback before the agent list has loaded. */
 const STUDIO_AGENT_ID = 'corporate-matrix-studio';
@@ -101,6 +105,18 @@ export const MnemoryHubCard: React.FC = () => {
 
   const [healthResult, setHealthResult] = useState<MnemoryHealthCheckResult | null>(null);
   const [isHealthChecking, setIsHealthChecking] = useState(false);
+  const [openImportModal, setOpenImportModal] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
+
+  const handleExportSnapshot = async () => {
+    setIsExporting(true);
+    try {
+      const { fileName } = await MemorySnapshotApi.downloadExport(mnemorySelectedAgent);
+      setResetNotice(`Exported memory snapshot: ${fileName}`);
+    } finally {
+      setIsExporting(false);
+    }
+  };
 
   useEffect(() => {
     refreshMnemories();
@@ -228,6 +244,25 @@ export const MnemoryHubCard: React.FC = () => {
             sx={{ textTransform: 'none', borderRadius: '10px', fontSize: '0.75rem' }}
           >
             Consistency Check (fsck)
+          </Button>
+          <Button
+            size='small'
+            variant='outlined'
+            startIcon={isExporting ? <CircularProgress size={14} /> : <DownloadRoundedIcon />}
+            disabled={isExporting}
+            onClick={() => void handleExportSnapshot()}
+            sx={{ textTransform: 'none', borderRadius: '10px', fontSize: '0.75rem' }}
+          >
+            Export JSON
+          </Button>
+          <Button
+            size='small'
+            variant='outlined'
+            startIcon={<UploadFileRoundedIcon />}
+            onClick={() => setOpenImportModal(true)}
+            sx={{ textTransform: 'none', borderRadius: '10px', fontSize: '0.75rem' }}
+          >
+            Import Snapshot
           </Button>
           <Button
             size='small'
@@ -483,6 +518,13 @@ export const MnemoryHubCard: React.FC = () => {
           })}
         </Grid>
       )}
+
+      {/* Import Snapshot Dialog */}
+      <MemorySnapshotDialog
+        open={openImportModal}
+        onClose={() => setOpenImportModal(false)}
+        onImported={() => refreshMnemories()}
+      />
 
       {/* Hard Reset Dialog */}
       <Dialog open={openResetModal} onClose={() => !isResetting && setOpenResetModal(false)} maxWidth='xs' fullWidth>

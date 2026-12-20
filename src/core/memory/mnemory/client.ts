@@ -516,6 +516,20 @@ export class MnemoryClient {
   }
 
   /**
+   * Directly upserts a memory entry preserving its ID, timestamps, and metadata (used by snapshot import).
+   */
+  public putMemoryEntry(entry: MnemoryEntry): void {
+    this.localStore.set(entry.id, { ...entry, metadata: { ...(entry.metadata ?? {}) } });
+  }
+
+  /**
+   * Directly upserts an artifact entry preserving its ID and timestamps (used by snapshot import).
+   */
+  public putArtifactEntry(artifact: MnemoryArtifact): void {
+    this.artifactStore.set(artifact.artifactId, { ...artifact, tags: [...(artifact.tags ?? [])] });
+  }
+
+  /**
    * Hard reset: empties both stores and puts nothing back. Returns how many of each were removed.
    */
   public clearAll(): { memories: number; artifacts: number } {
