@@ -103,6 +103,8 @@ export function matchesScopePattern(normalizedPath: string, pattern: string): bo
 const TOP_LEVEL_DECL_RE =
   /^(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function\*?|class|interface|type|enum|const|let|var)\s+([A-Za-z_$][\w$]*)\b/;
 
+const NON_SYMBOL_BOUNDARY_RE = /^(?:import\b|export\s+(?:\*|\{|type\s+\{))/;
+
 /**
  * Extracts top-level TS/JS declared symbols and their normalized source bodies.
  * Uses brace-depth tracking so nested helpers/locals are not mistaken for top-level symbols.
@@ -125,21 +127,25 @@ export function extractTopLevelSymbols(source: string): Map<string, string> {
   for (const line of lines) {
     const trimmed = line.trim();
     if (depth === 0) {
-      const match = TOP_LEVEL_DECL_RE.exec(trimmed);
-      if (match) {
+      if (NON_SYMBOL_BOUNDARY_RE.test(trimmed)) {
         flush();
-        currentName = match[1];
-        currentLines = [line];
-      } else if (currentName && trimmed.length > 0 && !trimmed.startsWith('//') && !trimmed.startsWith('/*')) {
-        // Multi-line statement continuation at depth 0 (e.g. chained type or const)
-        const prev = currentLines[currentLines.length - 1]?.trim() ?? '';
-        if (!prev.endsWith(';') && !prev.endsWith('}')) {
-          currentLines.push(line);
-        } else {
+      } else {
+        const match = TOP_LEVEL_DECL_RE.exec(trimmed);
+        if (match) {
+          flush();
+          currentName = match[1];
+          currentLines = [line];
+        } else if (currentName && trimmed.length > 0 && !trimmed.startsWith('//') && !trimmed.startsWith('/*')) {
+          // Multi-line statement continuation at depth 0 (e.g. chained type or const arrow)
+          const prev = currentLines[currentLines.length - 1]?.trim() ?? '';
+          if (!prev.endsWith(';') && !prev.endsWith('}')) {
+            currentLines.push(line);
+          } else {
+            flush();
+          }
+        } else if (currentName && trimmed.length === 0) {
           flush();
         }
-      } else if (currentName && trimmed.length === 0) {
-        flush();
       }
     } else if (currentName) {
       currentLines.push(line);

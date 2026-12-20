@@ -13,6 +13,8 @@ import {
 import { runInScope } from '../src/core/runtime/run_scope.js';
 import { writeWorkspaceFileTool } from '../src/core/runtime/tools.js';
 import { resetRunGuards } from '../src/core/runtime/run_guards.js';
+import { ChannelGateway } from '../src/core/channels/gateway.js';
+import type { ChannelAdapter, OutboundMessage } from '../src/core/channels/types.js';
 
 describe('Profile Policy Overlays (Gap 3)', () => {
   let tmpDir: string;
@@ -122,5 +124,58 @@ describe('Profile Policy Overlays (Gap 3)', () => {
     expect(summary.text).not.toContain('DE89370400440532013000');
     expect(summary.text).toContain('APR-77');
     expect(redactSensitivePii('salary: 200000')).toContain('[REDACTED_PII]');
+  });
+
+  it('enforces accounting/hr PII redaction, ephemeral flag, and automatic idempotency in ChannelGateway.sendWithReceipt', async () => {
+    const sent: Array<{ threadId: string; message: OutboundMessage }> = [];
+    const mockAdapter: ChannelAdapter = {
+      id: 'slack',
+      name: 'Mock Slack',
+      connected: true,
+      start: async () => {},
+      stop: async () => {},
+      onMessage: () => {},
+      send: async (threadId, message) => {
+        sent.push({ threadId, message });
+      },
+    };
+
+    const gateway = new ChannelGateway({ adapters: [mockAdapter] });
+
+    // Send an HR outbound message WITHOUT an explicit idempotencyKey
+    const first = await gateway.sendWithReceipt('slack', 'C-HR-1', {
+      profileId: 'hr',
+      turnId: 'turn-1',
+      text: 'Payroll updated: salary=185000, SSN 123-45-6789',
+    });
+    expect(first.delivered).toBe(true);
+    expect(first.idempotencyKey).toMatch(/^policy:hr:/);
+    expect(sent.length).toBe(1);
+    expect(sent[0].message.ephemeral).toBe(true);
+    expect(sent[0].message.text).not.toContain('185000');
+    expect(sent[0].message.text).not.toContain('123-45-6789');
+
+    // Re-sending the identical HR message is suppressed automatically by the derived idempotency key
+    const dup = await gateway.sendWithReceipt('slack', 'C-HR-1', {
+      profileId: 'hr',
+      turnId: 'turn-1',
+      text: 'Payroll updated: salary=185000, SSN 123-45-6789',
+    });
+    expect(dup.delivered).toBe(false);
+    expect(dup.suppressed).toBe(true);
+    expect(dup.suppressionReason).toBe('duplicate_idempotency_key');
+    expect(sent.length).toBe(1);
+
+    // Also works implicitly when called inside an accounting RunScope
+    const accScope = applyProfilePolicyToScope({ workspaceRoot: tmpDir }, 'accounting');
+    await runInScope(accScope, async () => {
+      const r = await gateway.sendWithReceipt('slack', 'C-FIN-1', {
+        runId: 'run-acc-1',
+        text: 'Wire IBAN DE89370400440532013000 reconciled',
+      });
+      expect(r.delivered).toBe(true);
+      expect(sent[1].message.ephemeral).toBe(true);
+      expect(sent[1].message.text).not.toContain('DE89370400440532013000');
+    });
   });
 });

@@ -159,8 +159,70 @@ describe('EditScopeManifest (Gap 1)', () => {
       async () => {
         const res = await writeWorkspaceFileTool({ filePath: 'src/other.ts', content: 'export const x = 1;\n' });
         expect(res.status).toBe('SUCCESS');
-        expect(res.scopeWarning).toContain('OUT_OF_SCOPE_FILE'.toLowerCase().includes('out') ? 'outside allowedFiles' : 'outside');
+        expect(res.scopeWarning).toContain('outside allowedFiles');
       }
     );
+  });
+
+  it('does not false-positive on re-exports, multi-line type aliases, or const arrow functions', () => {
+    const before = [
+      'export type Status =',
+      "  | 'pending'",
+      "  | 'done';",
+      '',
+      'export const formatId = (id: string) => id.trim()',
+      "export { helper, other as renamed } from './helpers.js';",
+      "export type { ExternalType } from './types.js';",
+      "export * from './barrel.js';",
+      '',
+      'export const compute = (',
+      '  a: number,',
+      '  b: number',
+      ') => {',
+      '  return a + b;',
+      '};',
+    ].join('\n');
+
+    const afterOnlyComputeChanged = [
+      'export type Status =',
+      "  | 'pending'",
+      "  | 'done';",
+      '',
+      'export const formatId = (id: string) => id.trim()',
+      "export { helper, other as renamed } from './helpers.js';",
+      "export type { ExternalType } from './types.js';",
+      "export * from './barrel.js';",
+      '',
+      'export const compute = (',
+      '  a: number,',
+      '  b: number',
+      ') => {',
+      '  return a * b;',
+      '};',
+    ].join('\n');
+
+    const syms = extractTopLevelSymbols(before);
+    expect([...syms.keys()].sort()).toEqual(['Status', 'compute', 'formatId']);
+
+    const manifest: EditScopeManifest = {
+      allowedFiles: ['src/arrows.ts'],
+      allowedSymbols: { 'src/arrows.ts': ['compute'] },
+    };
+
+    const ok = evaluateEditScope('src/arrows.ts', manifest, {
+      existingContent: before,
+      nextContent: afterOnlyComputeChanged,
+    });
+    expect(ok.allowed).toBe(true);
+    expect(ok.disallowedSymbols).toBeUndefined();
+
+    // Modifying an undeclared type alias is still caught
+    const badTypeEdit = afterOnlyComputeChanged.replace("'done';", "'failed';");
+    const bad = evaluateEditScope('src/arrows.ts', manifest, {
+      existingContent: before,
+      nextContent: badTypeEdit,
+    });
+    expect(bad.allowed).toBe(false);
+    expect(bad.disallowedSymbols).toEqual(['Status']);
   });
 });

@@ -16,6 +16,7 @@ import type { WorkspaceJournal } from '../runtime/workspace_journal.js';
 import { evaluateModelTier, modelNameOf, resolveProvider, envInt } from '../models/index.js';
 import type { InitiativeApp, InitiativeLike, RunPlanSummary, RunReport, RunUsage, ServerEvent, RunStore } from './types.js';
 import {
+  applyProfilePolicyToScope,
   connectWorkspaceProject,
   getWorkspaceRoot,
   runInScope,
@@ -491,26 +492,29 @@ export class InitiativeService {
 
     const explicitTier = (initiative as { trustTier?: TrustTier }).trustTier;
     const trustTier: TrustTier = explicitTier ?? resolveTrustTier(unattended ? 'scheduler' : 'loopback_ui');
-    const scope = {
-      tenantId: getRequestTenant()?.tenantId ?? PIPELINE_DEFAULT_TENANT_ID,
-      initiativeId: id,
-      signal: controller.signal,
-      unattended,
-      trustTier,
-      workspaceRoot: runRoot,
-      repoPath: runRoot,
-      journal: null,
-      usage: new UsageMeter(),
-      tokenLimit: runTokenLimit(),
-      costLimit,
-      costExceeded: undefined as { limitUsd: number; usedUsd: number } | undefined,
-      abort: () => controller.abort(),
-      budgetExceeded: undefined as { limit: number; used: number } | undefined,
-      protectedPaths: this.protectedPaths,
-      providerOverride,
-      rootGuard: (candidate: string) =>
-        isWithin(runRoot, candidate) || this.allowedRoots.some((r) => isWithin(r, candidate)),
-    };
+    const scope = applyProfilePolicyToScope(
+      {
+        tenantId: getRequestTenant()?.tenantId ?? PIPELINE_DEFAULT_TENANT_ID,
+        initiativeId: id,
+        signal: controller.signal,
+        unattended,
+        trustTier,
+        workspaceRoot: runRoot,
+        repoPath: runRoot,
+        journal: null,
+        usage: new UsageMeter(),
+        tokenLimit: runTokenLimit(),
+        costLimit,
+        costExceeded: undefined as { limitUsd: number; usedUsd: number } | undefined,
+        abort: () => controller.abort(),
+        budgetExceeded: undefined as { limit: number; used: number } | undefined,
+        protectedPaths: this.protectedPaths,
+        providerOverride,
+        rootGuard: (candidate: string) =>
+          isWithin(runRoot, candidate) || this.allowedRoots.some((r) => isWithin(r, candidate)),
+      },
+      this.profile
+    );
 
     try {
       return await runInScope(scope, async () => {

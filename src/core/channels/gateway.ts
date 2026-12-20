@@ -5,7 +5,10 @@
  * or Commands, and routes outbound run completions, approval requests,
  * and critical alerts back to originating channels.
  */
+import { createHash } from 'node:crypto';
 import type { Alerts, AlertRecord } from '../board/alerts.js';
+import { getRunScope } from '../runtime/run_scope.js';
+import { formatChannelSummary, resolveProfilePolicyOverlay } from '../runtime/profile_policy.js';
 import type { BoardLauncher, BoardService } from '../board/service.js';
 import type { Scheduler } from '../scheduler/scheduler.js';
 import { authenticateWebhookRequest } from './webhook_request_auth.js';
@@ -285,7 +288,37 @@ export class ChannelGateway {
     if (!adapter) {
       throw new Error(`No adapter registered for channel "${channelId}"`);
     }
-    const idemKey = message.idempotencyKey?.trim();
+
+    // Apply active profile policy overlay (accounting/hr/governance redaction + mandatory idempotency)
+    const activeProfileId = message.profileId ?? getRunScope()?.profilePolicy?.profileId;
+    const policyOverlay = activeProfileId
+      ? getRunScope()?.profilePolicy?.profileId === activeProfileId
+        ? getRunScope()!.profilePolicy!
+        : resolveProfilePolicyOverlay(activeProfileId)
+      : undefined;
+
+    let effectiveMessage: OutboundMessage = message;
+    if (policyOverlay?.channelDeliveryMode === 'ephemeral_redacted') {
+      const textSummary = formatChannelSummary(policyOverlay, message.text ?? '');
+      const mdSummary = message.markdown ? formatChannelSummary(policyOverlay, message.markdown) : undefined;
+      effectiveMessage = {
+        ...message,
+        text: textSummary.text,
+        ...(mdSummary && { markdown: mdSummary.text }),
+        ephemeral: true,
+      };
+    }
+
+    let idemKey = effectiveMessage.idempotencyKey?.trim();
+    if (!idemKey && policyOverlay?.requireIdempotencyKey) {
+      const fingerprint = createHash('sha256')
+        .update(`${effectiveMessage.turnId ?? ''}|${effectiveMessage.runId ?? ''}|${effectiveMessage.text ?? ''}`)
+        .digest('hex')
+        .slice(0, 16);
+      idemKey = `policy:${policyOverlay.profileId}:${fingerprint}`;
+      effectiveMessage = { ...effectiveMessage, idempotencyKey: idemKey };
+    }
+
     if (idemKey) {
       const claim = this.idempotency.claim('outbound', `${channelId}:${threadId}:${idemKey}`);
       if (!claim.claimed) {
@@ -296,9 +329,9 @@ export class ChannelGateway {
           suppressionReason: 'duplicate_idempotency_key',
           channel: channelId,
           threadId,
-          kind: message.kind ?? (message.mediaError ? 'media_failure' : 'final'),
-          ...(message.turnId && { turnId: message.turnId }),
-          ...(message.runId && { runId: message.runId }),
+          kind: effectiveMessage.kind ?? (effectiveMessage.mediaError ? 'media_failure' : 'final'),
+          ...(effectiveMessage.turnId && { turnId: effectiveMessage.turnId }),
+          ...(effectiveMessage.runId && { runId: effectiveMessage.runId }),
           idempotencyKey: idemKey,
           chunksSent: 0,
           mediaFailed: false,
@@ -309,14 +342,14 @@ export class ChannelGateway {
       }
     }
     try {
-      const receipt = await deliverShapedReply(adapter, channelId, threadId, message, this.clock);
+      const receipt = await deliverShapedReply(adapter, channelId, threadId, effectiveMessage, this.clock);
       this.recordDeliveryReceipt(channelId, threadId, receipt);
       if (idemKey) {
         this.idempotency.complete('outbound', `${channelId}:${threadId}:${idemKey}`, receipt);
       }
       return receipt;
     } catch (err) {
-      const failed = buildFailedDeliveryReceipt(channelId, threadId, message, err, this.clock);
+      const failed = buildFailedDeliveryReceipt(channelId, threadId, effectiveMessage, err, this.clock);
       this.recordDeliveryReceipt(channelId, threadId, failed);
       if (idemKey) {
         this.idempotency.release('outbound', `${channelId}:${threadId}:${idemKey}`);

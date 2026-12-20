@@ -89,6 +89,16 @@ const MAX_MESSAGE_LEN = 300;
 const TS_JS_EXT_RE = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i;
 const JSON_EXT_RE = /\.json$/i;
 const YAML_EXT_RE = /\.ya?ml$/i;
+const BUNDLE_SSN_RE = /\b\d{3}-\d{2}-\d{4}\b/g;
+const BUNDLE_IBAN_RE = /\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b/g;
+const BUNDLE_PII_KV_RE = /((?:salary|compensation|base_pay|bonus|ssn|tin|ein|routing_number|account_number|bank_account)\s*[:=]\s*)(["']?)[^,\n}"']+\2/gi;
+
+function scrubBundleText(raw: string): string {
+  return redactCwe532Secrets(raw)
+    .replace(BUNDLE_SSN_RE, '[REDACTED_SSN]')
+    .replace(BUNDLE_IBAN_RE, '[REDACTED_IBAN]')
+    .replace(BUNDLE_PII_KV_RE, '$1[REDACTED_PII]');
+}
 
 function sha256Hex(data: Buffer | string): string {
   return createHash('sha256').update(data).digest('hex').slice(0, 16);
@@ -98,7 +108,7 @@ function scrubDiagnostic(d: PreGateDiagnostic): PreGateDiagnostic {
   return {
     severity: d.severity,
     ...(d.code && { code: d.code }),
-    message: redactCwe532Secrets(String(d.message ?? '')).slice(0, MAX_MESSAGE_LEN),
+    message: scrubBundleText(String(d.message ?? '')).slice(0, MAX_MESSAGE_LEN),
     ...(d.line !== undefined && { line: d.line }),
     ...(d.column !== undefined && { column: d.column }),
   };
@@ -205,7 +215,7 @@ export async function writeReproBundle(
     ...(bundle.runId && { runId: bundle.runId }),
     ...(bundle.initiativeId && { initiativeId: bundle.initiativeId }),
     toolName: bundle.toolName,
-    filePath: redactCwe532Secrets(bundle.filePath),
+    filePath: scrubBundleText(bundle.filePath),
     reason: bundle.reason,
     preEditSha256: bundle.preEditSha256,
     failedWriteSha256: bundle.failedWriteSha256,

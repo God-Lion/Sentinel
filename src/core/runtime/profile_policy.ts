@@ -358,12 +358,12 @@ export function resolveProfilePolicyOverlay(
  * Applies a profile policy overlay onto a `RunScope` without weakening any explicit
  * `editScope` or `preGateRollback` already set by the caller.
  */
-export function applyProfilePolicyToScope(
-  baseScope: RunScope,
+export function applyProfilePolicyToScope<T extends RunScope>(
+  baseScope: T,
   profileId: string,
   accessMeta?: ProfileRegistryAccessMeta,
   options: { bundleDir?: string } = {}
-): RunScope {
+): T & { profilePolicy: ProfilePolicyOverlay } {
   const overlay = resolveProfilePolicyOverlay(profileId, accessMeta, options);
   const preGateRollback =
     baseScope.preGateRollback !== undefined ? baseScope.preGateRollback : overlay.preGateRollback;

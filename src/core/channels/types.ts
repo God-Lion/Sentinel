@@ -144,6 +144,10 @@ export interface OutboundMessage {
   turnId?: string;
   runId?: string;
   idempotencyKey?: string;
+  /** Originating profile ID used to enforce domain channel delivery policies (e.g. accounting/hr redaction). */
+  profileId?: string;
+  /** When true, adapters should prefer ephemeral/private delivery (set automatically for sensitive profile overlays). */
+  ephemeral?: boolean;
   /** Structured media failure detail preserved when an attachment cannot be delivered. */
   mediaError?: { name?: string; mimeType?: string; reason: string };
 }

@@ -120,4 +120,46 @@ describe('Pre-gate snapshot rollback & repro_bundle (Gap 2)', () => {
       }
     );
   });
+
+  it('scrubs HR/finance PII in repro_bundle diagnostics and unlinks newly created broken JSON/YAML files', async () => {
+    await runInScope(
+      {
+        workspaceRoot: tmpDir,
+        preGateRollback: {
+          bundleDir,
+          validator: async () => [
+            {
+              severity: 'error',
+              code: 'PII_TEST',
+              message: 'Failed on SSN 123-45-6789 IBAN DE89370400440532013000 salary=195000',
+            },
+          ],
+        },
+      },
+      async () => {
+        const res = await writeWorkspaceFileTool({
+          filePath: 'data/report.json',
+          content: '{"ok": true}',
+        });
+        expect(res.status).toBe('ROLLED_BACK');
+        await expect(fs.stat(path.join(tmpDir, 'data/report.json'))).rejects.toThrow();
+
+        const rawBundle = await fs.readFile(res.reproBundleRef, 'utf-8');
+        expect(rawBundle).not.toContain('123-45-6789');
+        expect(rawBundle).not.toContain('DE89370400440532013000');
+        expect(rawBundle).not.toContain('195000');
+        expect(rawBundle).toContain('[REDACTED_SSN]');
+        expect(rawBundle).toContain('[REDACTED_IBAN]');
+
+        // Broken YAML new file is also unlinked on parse failure
+        const yamlRes = await writeWorkspaceFileTool({
+          filePath: 'data/broken.yaml',
+          content: 'items: [unterminated\n',
+        });
+        expect(yamlRes.status).toBe('ROLLED_BACK');
+        expect(yamlRes.reason).toBe('SYNTAX_ERROR');
+        await expect(fs.stat(path.join(tmpDir, 'data/broken.yaml'))).rejects.toThrow();
+      }
+    );
+  });
 });
