@@ -17,6 +17,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { openDatabase, DB_DIR } from '../utils/sqlite_file.js';
+import {
+  PAYLOAD_BOUNDS,
+  PayloadBoundsError,
+  assertPayloadWithinBounds,
+  assertReferenceArtifactBounds,
+  type WriteProvenance,
+} from '../security/provenance.js';
 
 export type ChatRole = 'user' | 'assistant';
 /** `pending`: the answer is being written; `interrupted`: the process stopped before it finished. */
@@ -50,6 +57,8 @@ export interface Conversation {
   channel: string;
   /** The last message of the branch being shown. */
   leafId?: string;
+  /** Monotonic incarnation revision, incremented on reset/clear to fence out stale commits across restarts. */
+  lifecycleRevision: number;
   createdAt: number;
   updatedAt: number;
   messageCount: number;
@@ -78,6 +87,8 @@ export interface ChatMessage {
   branch?: { index: number; count: number; prevId?: string; nextId?: string };
   /** Mnemory artifacts attached as context on a user message (the model sees them; regenerating the answer reuses the same ones). */
   referenceArtifactIds?: string[];
+  /** Origin and verification metadata for this state write. */
+  provenance?: WriteProvenance;
   createdAt: number;
   updatedAt: number;
 }
@@ -97,6 +108,7 @@ interface ConversationRow {
   archived: number;
   leaf_id: string | null;
   channel: string;
+  lifecycle_revision?: number;
   created_at: number;
   updated_at: number;
   cleared_seq: number;
@@ -117,6 +129,7 @@ interface MessageRow {
   parent_id: string | null;
   author: string | null;
   reference_ids: string | null;
+  provenance: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -130,6 +143,7 @@ const toConversation = (row: ConversationRow): Conversation => ({
   archived: row.archived === 1,
   channel: row.channel,
   ...(row.leaf_id && { leafId: row.leaf_id }),
+  lifecycleRevision: typeof row.lifecycle_revision === 'number' && row.lifecycle_revision > 0 ? row.lifecycle_revision : 1,
   createdAt: row.created_at,
   updatedAt: row.updated_at,
   messageCount: row.message_count ?? 0,
@@ -153,6 +167,14 @@ const toMessage = (row: MessageRow): ChatMessage => {
       // Unreadable reference ids are dropped; the message still stands
     }
   }
+  let provenance: WriteProvenance | undefined;
+  if (row.provenance) {
+    try {
+      provenance = JSON.parse(row.provenance) as WriteProvenance;
+    } catch {
+      // Unreadable provenance is dropped; the message still stands
+    }
+  }
   return {
     id: row.id,
     conversationId: row.conversation_id,
@@ -166,6 +188,7 @@ const toMessage = (row: MessageRow): ChatMessage => {
     ...(row.parent_id && { parentId: row.parent_id }),
     ...(row.author && { author: row.author }),
     ...(referenceArtifactIds?.length && { referenceArtifactIds }),
+    ...(provenance && { provenance }),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -234,7 +257,8 @@ export class ChatStore {
           cleared_seq INTEGER NOT NULL DEFAULT 0,
           leaf_id TEXT,
           channel TEXT NOT NULL DEFAULT 'web',
-          external_id TEXT
+          external_id TEXT,
+          lifecycle_revision INTEGER NOT NULL DEFAULT 1
         );
         CREATE TABLE IF NOT EXISTS chat_messages (
           seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -249,6 +273,7 @@ export class ChatStore {
           parent_id TEXT,
           author TEXT,
           reference_ids TEXT,
+          provenance TEXT,
           created_at INTEGER NOT NULL,
           updated_at INTEGER NOT NULL
         );
@@ -282,6 +307,10 @@ export class ChatStore {
       db.exec('UPDATE chat_conversations SET leaf_id = (SELECT m.id FROM chat_messages m WHERE m.conversation_id = chat_conversations.id ORDER BY m.seq DESC LIMIT 1)');
     }
     if (!has('chat_messages', 'reference_ids')) db.exec('ALTER TABLE chat_messages ADD COLUMN reference_ids TEXT;');
+    if (!has('chat_messages', 'provenance')) db.exec('ALTER TABLE chat_messages ADD COLUMN provenance TEXT;');
+    if (!has('chat_conversations', 'lifecycle_revision')) {
+      db.exec('ALTER TABLE chat_conversations ADD COLUMN lifecycle_revision INTEGER NOT NULL DEFAULT 1;');
+    }
   }
 
   close(): void {
@@ -392,29 +421,44 @@ export class ChatStore {
   /** Adds a message. The first question of an untitled conversation becomes its title. Throws when the conversation does not exist. */
   append(
     conversationId: string,
-    message: { role: ChatRole; content: string; status?: ChatMessageStatus; id?: string; markdown?: string; card?: unknown; model?: string; author?: string; parentId?: string | null; referenceArtifactIds?: string[] },
+    message: { role: ChatRole; content: string; status?: ChatMessageStatus; id?: string; markdown?: string; card?: unknown; model?: string; author?: string; parentId?: string | null; referenceArtifactIds?: string[]; provenance?: WriteProvenance },
   ): ChatMessage {
     const conversation = this.get(conversationId);
     if (!conversation) throw new ChatError(`No conversation "${conversationId}"`, 404);
+    let cardJson: string | null = null;
+    let provenanceJson: string | null = null;
+    try {
+      if (message.card !== undefined) {
+        cardJson = assertPayloadWithinBounds('card', message.card, PAYLOAD_BOUNDS.maxCardBytes);
+      }
+      if (message.provenance !== undefined) {
+        provenanceJson = assertPayloadWithinBounds('provenance', message.provenance, PAYLOAD_BOUNDS.maxProvenanceBytes);
+      }
+      assertReferenceArtifactBounds(message.referenceArtifactIds);
+    } catch (err) {
+      if (err instanceof PayloadBoundsError) throw new ChatError(err.message, err.status);
+      throw err;
+    }
     const now = this.clock();
     const id = ChatStore.validId(message.id) ? message.id : randomUUID();
     const content = clip(message.content);
     // Unless told where it goes, a message follows the one being shown last; `null` starts a new branch from the very first message
     const parentId = message.parentId === undefined ? (conversation.leafId ?? null) : message.parentId;
     const result = this.db
-      .prepare('INSERT INTO chat_messages (id, conversation_id, role, content, markdown, card, model, status, parent_id, author, reference_ids, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .prepare('INSERT INTO chat_messages (id, conversation_id, role, content, markdown, card, model, status, parent_id, author, reference_ids, provenance, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .run(
         id,
         conversationId,
         message.role,
         content,
         message.markdown ? clip(message.markdown) : null,
-        message.card === undefined ? null : JSON.stringify(message.card),
+        cardJson,
         message.model ?? null,
         message.status ?? 'complete',
         parentId,
         message.author ?? null,
         message.referenceArtifactIds?.length ? JSON.stringify(message.referenceArtifactIds) : null,
+        provenanceJson,
         now,
         now,
       );
@@ -456,11 +500,36 @@ export class ChatStore {
     return this.get(id) as Conversation;
   }
 
-  /** The text of a `pending` answer so far, kept so a reload or a restart still has what was written. Does nothing once it has settled or if fenced by a newer epoch. */
-  setPartial(id: string, content: string, expectedEpoch?: number): void {
-    if (expectedEpoch !== undefined) {
+  /** Returns the durable `lifecycleRevision` of `conversationId` (0 if conversation does not exist). */
+  currentLifecycleRevision(conversationId: string): number {
+    const row = this.db.prepare('SELECT lifecycle_revision FROM chat_conversations WHERE id = ?').get(conversationId) as
+      | { lifecycle_revision?: number }
+      | undefined;
+    return row ? (row.lifecycle_revision ?? 1) : 0;
+  }
+
+  /** Atomically increments the durable `lifecycleRevision` for `conversationId`, fencing out stale commits across restarts. */
+  bumpLifecycleRevision(conversationId: string): number {
+    this.db
+      .prepare('UPDATE chat_conversations SET lifecycle_revision = lifecycle_revision + 1 WHERE id = ?')
+      .run(conversationId);
+    this.bumpEpoch(conversationId);
+    return this.currentLifecycleRevision(conversationId);
+  }
+
+  /** The text of a `pending` answer so far, kept so a reload or a restart still has what was written. Does nothing once it has settled or if fenced by a newer epoch or lifecycleRevision. */
+  setPartial(id: string, content: string, expectedEpoch?: number, expectedLifecycleRevision?: number): void {
+    if (expectedEpoch !== undefined || expectedLifecycleRevision !== undefined) {
       const existing = this.getMessage(id);
-      if (existing && expectedEpoch < this.currentEpoch(existing.conversationId)) return;
+      if (existing) {
+        if (expectedEpoch !== undefined && expectedEpoch < this.currentEpoch(existing.conversationId)) return;
+        if (
+          expectedLifecycleRevision !== undefined &&
+          expectedLifecycleRevision !== this.currentLifecycleRevision(existing.conversationId)
+        ) {
+          return;
+        }
+      }
     }
     this.db.prepare("UPDATE chat_messages SET content = ?, updated_at = ? WHERE id = ? AND status = 'pending'").run(clip(content), this.clock(), id);
   }
@@ -476,16 +545,37 @@ export class ChatStore {
    */
   settle(
     id: string,
-    result: { content: string; status?: Exclude<ChatMessageStatus, 'pending'>; markdown?: string; card?: unknown; model?: string; expectedEpoch?: number }
+    result: { content: string; status?: Exclude<ChatMessageStatus, 'pending'>; markdown?: string; card?: unknown; model?: string; expectedEpoch?: number; expectedLifecycleRevision?: number; provenance?: WriteProvenance }
   ): ChatMessage | undefined {
-    if (result.expectedEpoch !== undefined) {
+    if (result.expectedEpoch !== undefined || result.expectedLifecycleRevision !== undefined) {
       const existing = this.getMessage(id);
-      if (existing && result.expectedEpoch < this.currentEpoch(existing.conversationId)) return undefined;
+      if (existing) {
+        if (result.expectedEpoch !== undefined && result.expectedEpoch < this.currentEpoch(existing.conversationId)) return undefined;
+        if (
+          result.expectedLifecycleRevision !== undefined &&
+          result.expectedLifecycleRevision !== this.currentLifecycleRevision(existing.conversationId)
+        ) {
+          return undefined;
+        }
+      }
+    }
+    let cardJson: string | null = null;
+    let provenanceJson: string | null = null;
+    try {
+      if (result.card !== undefined) {
+        cardJson = assertPayloadWithinBounds('card', result.card, PAYLOAD_BOUNDS.maxCardBytes);
+      }
+      if (result.provenance !== undefined) {
+        provenanceJson = assertPayloadWithinBounds('provenance', result.provenance, PAYLOAD_BOUNDS.maxProvenanceBytes);
+      }
+    } catch (err) {
+      if (err instanceof PayloadBoundsError) throw new ChatError(err.message, err.status);
+      throw err;
     }
     const now = this.clock();
     const changed = this.db
-      .prepare("UPDATE chat_messages SET content = ?, markdown = ?, card = ?, model = ?, status = ?, updated_at = ? WHERE id = ? AND status = 'pending'")
-      .run(clip(result.content), result.markdown ? clip(result.markdown) : null, result.card === undefined ? null : JSON.stringify(result.card), result.model ?? null, result.status ?? 'complete', now, id).changes;
+      .prepare("UPDATE chat_messages SET content = ?, markdown = ?, card = ?, model = ?, status = ?, provenance = COALESCE(?, provenance), updated_at = ? WHERE id = ? AND status = 'pending'")
+      .run(clip(result.content), result.markdown ? clip(result.markdown) : null, cardJson, result.model ?? null, result.status ?? 'complete', provenanceJson, now, id).changes;
     if (changed === 0) return undefined;
     const message = this.getMessage(id);
     if (message) this.db.prepare('UPDATE chat_conversations SET updated_at = ? WHERE id = ?').run(now, message.conversationId);
@@ -546,11 +636,12 @@ export class ChatStore {
     return rows.reverse().map((r) => ({ role: r.role, content: r.content, timestamp: r.created_at }));
   }
 
-  /** Everything up to now is no longer context for the model (the person sent `/clear`); the messages stay readable. */
+  /** Everything up to now is no longer context for the model (the person sent `/clear`); the messages stay readable. Also advances `lifecycleRevision` so pre-clear turns cannot settle afterwards. */
   markCleared(conversationId: string): void {
     this.db
-      .prepare('UPDATE chat_conversations SET cleared_seq = COALESCE((SELECT MAX(seq) FROM chat_messages WHERE conversation_id = ?), 0) WHERE id = ?')
+      .prepare('UPDATE chat_conversations SET cleared_seq = COALESCE((SELECT MAX(seq) FROM chat_messages WHERE conversation_id = ?), 0), lifecycle_revision = lifecycle_revision + 1 WHERE id = ?')
       .run(conversationId, conversationId);
+    this.bumpEpoch(conversationId);
   }
 
   /** Marks answers that were being written when the process stopped. Run once at start-up. Returns how many. */

@@ -11,7 +11,16 @@ import { requireChangesFor } from './defaults.js';
 import type { TaskResult, TaskStatus } from './types.js';
 import { SUSPENDED } from './limits.js';
 
-type Outcome = { status: TaskStatus; note: string; label: string; result?: TaskResult; transient?: boolean; envBlocked?: boolean; policyBlocked?: boolean };
+type Outcome = {
+  status: TaskStatus;
+  note: string;
+  label: string;
+  result?: TaskResult;
+  transient?: boolean;
+  envBlocked?: boolean;
+  policyBlocked?: boolean;
+  emptyDiff?: boolean;
+};
 
 /** Where a task goes when a run ends, how to say so, and the write-up. */
 export function outcomeOf(
@@ -97,7 +106,8 @@ function finishedOutcome(task: TaskRecord, report: RunReport, built: TaskResult)
     return {
       status: 'failed',
       note: 'No files were changed, but this task requires code changes. Its scope needs a person.',
-      label: 'failed',
+      label: 'empty_diff',
+      emptyDiff: true,
       result: built,
     };
   }

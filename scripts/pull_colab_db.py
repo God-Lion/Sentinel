@@ -75,9 +75,14 @@ def backup_and_dump_db(src_db: Path, out_dir: Path, stem: str | None = None) -> 
         summary["error"] = f"source read failed: {exc}"
         return summary
 
-    # WAL-safe snapshot using the SQLite online backup API
+    # WAL-safe snapshot using passive WAL checkpoint + SQLite online backup API
     try:
-        with closing(sqlite3.connect(src_db)) as src_conn, closing(sqlite3.connect(snap_path)) as dst_conn:
+        with closing(sqlite3.connect(src_db, timeout=5.0)) as src_conn, closing(sqlite3.connect(snap_path)) as dst_conn:
+            try:
+                src_conn.execute("PRAGMA busy_timeout = 5000;")
+                src_conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
+            except Exception:
+                pass
             src_conn.backup(dst_conn)
         summary["snapshot_size_bytes"] = snap_path.stat().st_size
         summary["snapshot_sha256"] = sha256_of(snap_path)

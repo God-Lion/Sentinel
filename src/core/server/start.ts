@@ -55,6 +55,8 @@ export interface StartServerOptions {
   channels?: ChannelGateway;
   /** Requests must pass this check (see `api_auth.ts`). Without it only the loopback and header checks apply. */
   apiAuth?: ApiAuthenticator;
+  /** Optional hook invoked during graceful SIGTERM/SIGINT drain to flush checkpoints before sockets close. */
+  onDrain?: () => Promise<void> | void;
 }
 
 /** Listens on loopback with the daily log writer attached, and prints what it is serving. */
@@ -192,11 +194,31 @@ export function startServer(options: StartServerOptions): http.Server {
       server.closeAllConnections?.();
     }, drainGraceMs);
     forceTimer.unref();
-    server.close(() => {
-      clearTimeout(forceTimer);
-      const elapsed = drainStartedAt ? Date.now() - drainStartedAt : 0;
-      console.log(`[ServerDrain] Clean drain complete in ${elapsed}ms after ${signal}.`);
-    });
+
+    const finishClose = () => {
+      server.close(() => {
+        clearTimeout(forceTimer);
+        const elapsed = drainStartedAt ? Date.now() - drainStartedAt : 0;
+        console.log(`[ServerDrain] Clean drain complete in ${elapsed}ms after ${signal}.`);
+      });
+    };
+
+    if (options.onDrain) {
+      const drainBudgetMs = Math.max(200, Math.floor(drainGraceMs * 0.6));
+      Promise.race([
+        Promise.resolve().then(() => options.onDrain!()),
+        new Promise<void>((resolve) => {
+          const t = setTimeout(resolve, drainBudgetMs);
+          t.unref();
+        }),
+      ])
+        .catch((err) => {
+          console.warn(`[ServerDrain] Checkpoint flush hook error: ${err instanceof Error ? err.message : String(err)}`);
+        })
+        .finally(finishClose);
+    } else {
+      finishClose();
+    }
   };
 
   const onSigterm = () => initiateDrain('SIGTERM');

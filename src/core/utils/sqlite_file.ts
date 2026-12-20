@@ -86,3 +86,42 @@ export function openDatabase(file: string): Database.Database {
   memoizePrepare(db);
   return db;
 }
+
+export type WalCheckpointMode = 'PASSIVE' | 'FULL' | 'RESTART' | 'TRUNCATE';
+
+export interface WalCheckpointResult {
+  busy: number;
+  log: number;
+  checkpointed: number;
+}
+
+/**
+ * Runs a WAL checkpoint against an open `Database` handle or a SQLite file path.
+ * Uses `busy_timeout = 5000` and never throws on read-only/in-memory handles, returning null if skipped.
+ */
+export function checkpointDatabase(
+  target: Database.Database | string,
+  mode: WalCheckpointMode = 'PASSIVE'
+): WalCheckpointResult | null {
+  if (typeof target === 'string') {
+    if (target === ':memory:' || target.startsWith('file::memory:')) return null;
+    let conn: Database.Database | null = null;
+    try {
+      conn = new Database(target);
+      applyPragma(conn, 'busy_timeout = 5000');
+      const rows = conn.pragma(`wal_checkpoint(${mode})`) as Array<{ busy: number; log: number; checkpointed: number }>;
+      return rows[0] ?? null;
+    } catch {
+      return null;
+    } finally {
+      conn?.close();
+    }
+  }
+  try {
+    applyPragma(target, 'busy_timeout = 5000');
+    const rows = target.pragma(`wal_checkpoint(${mode})`) as Array<{ busy: number; log: number; checkpointed: number }>;
+    return rows[0] ?? null;
+  } catch {
+    return null;
+  }
+}

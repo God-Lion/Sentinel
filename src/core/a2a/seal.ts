@@ -19,6 +19,7 @@
  */
 import { createHmac, createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { A2AContext } from './types.js';
+import { isProductionMode } from '../security/provenance.js';
 
 export const SEAL_VERSION = 2;
 
@@ -71,8 +72,13 @@ export function verifySeal(context: A2AContext, secret: string): boolean {
  */
 export const contextSecretFromEnv = (env: NodeJS.ProcessEnv = process.env): string => {
   const configured = env.PIPELINE_A2A_CONTEXT_SECRET?.trim();
-  if (configured) return configured;
-  if (env.NODE_ENV === 'production') {
+  if (configured) {
+    if (isProductionMode(env) && configured.length < 16) {
+      throw new Error('PIPELINE_A2A_CONTEXT_SECRET must be at least 16 characters in production mode.');
+    }
+    return configured;
+  }
+  if (isProductionMode(env)) {
     throw new Error(
       'PIPELINE_A2A_CONTEXT_SECRET is required in production: a per-process secret breaks A2A seal verification across workers and restarts.'
     );

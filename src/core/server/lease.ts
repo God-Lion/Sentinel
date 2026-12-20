@@ -59,6 +59,9 @@ export interface ServerLease {
   hostname?: string;
   dbDir: string;
   command?: string;
+  /** Optional lease TTL in ms; when expired, startup sweeps treat the lease as stale even if PID was recycled. */
+  ttlMs?: number;
+  expiresAtMs?: number;
 }
 
 export interface LeaseInspection {
@@ -101,8 +104,11 @@ export function readServerLease(env: NodeJS.ProcessEnv = process.env): LeaseInsp
       startedAt: typeof parsed.startedAt === 'string' ? parsed.startedAt : new Date(0).toISOString(),
       dbDir: typeof parsed.dbDir === 'string' ? parsed.dbDir : getDbDir(env),
       ...(typeof parsed.command === 'string' ? { command: parsed.command } : {}),
+      ...(typeof parsed.ttlMs === 'number' ? { ttlMs: parsed.ttlMs } : {}),
+      ...(typeof parsed.expiresAtMs === 'number' ? { expiresAtMs: parsed.expiresAtMs } : {}),
     };
-    const alive = isProcessAlive(lease.pid);
+    const expired = typeof lease.expiresAtMs === 'number' && Date.now() >= lease.expiresAtMs;
+    const alive = !expired && isProcessAlive(lease.pid);
     return { leasePath, lease, alive, stale: !alive };
   } catch {
     return { leasePath, lease: null, alive: false, stale: true };
@@ -110,7 +116,7 @@ export function readServerLease(env: NodeJS.ProcessEnv = process.env): LeaseInsp
 }
 
 export function acquireServerLease(
-  opts: { port: number; pid?: number; instanceId?: string; command?: string; force?: boolean },
+  opts: { port: number; pid?: number; instanceId?: string; command?: string; force?: boolean; ttlMs?: number },
   env: NodeJS.ProcessEnv = process.env
 ): ServerLease {
   const inspection = readServerLease(env);
@@ -120,15 +126,17 @@ export function acquireServerLease(
     );
   }
 
+  const now = Date.now();
   const lease: ServerLease = {
     pid: opts.pid ?? process.pid,
     port: opts.port,
     instanceId: opts.instanceId ?? randomUUID(),
-    startedAt: new Date().toISOString(),
-    processStartMs: Date.now() - Math.floor(process.uptime() * 1000),
+    startedAt: new Date(now).toISOString(),
+    processStartMs: now - Math.floor(process.uptime() * 1000),
     hostname: hostname(),
     dbDir: getDbDir(env),
     ...(opts.command ? { command: opts.command } : {}),
+    ...(typeof opts.ttlMs === 'number' && opts.ttlMs > 0 ? { ttlMs: opts.ttlMs, expiresAtMs: now + opts.ttlMs } : {}),
   };
 
   mkdirSync(dirname(inspection.leasePath), { recursive: true });
@@ -158,5 +166,19 @@ export function releaseServerLease(instanceId?: string, env: NodeJS.ProcessEnv =
     return true;
   } catch {
     return false;
+  }
+}
+
+/** Startup sweep: removes a stale or expired server lease file so crashed Colab/daemon runs never block respawn. */
+export function sweepStaleServerLease(env: NodeJS.ProcessEnv = process.env): { swept: boolean; leasePath: string } {
+  const inspection = readServerLease(env);
+  if (!inspection.stale || !existsSync(inspection.leasePath)) {
+    return { swept: false, leasePath: inspection.leasePath };
+  }
+  try {
+    rmSync(inspection.leasePath, { force: true });
+    return { swept: true, leasePath: inspection.leasePath };
+  } catch {
+    return { swept: false, leasePath: inspection.leasePath };
   }
 }

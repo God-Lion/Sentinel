@@ -15,6 +15,7 @@
 import { createHash } from 'node:crypto';
 import * as path from 'path';
 import { getRunScope, type RunScope } from './run_scope.js';
+import { WorkingSetLedger } from './working_set_ledger.js';
 
 interface ReadCursor {
   nextOffset: number;
@@ -62,6 +63,8 @@ interface GuardState {
   fileWriteHashes: Map<string, string>;
   /** Hash of `fileWriteHashes` at the time of the most recent failed typecheck/build. */
   lastFailedTypecheckHash?: string;
+  /** Per-run ephemeral working-set ledger (read ranges, failed commands, typecheck error hash, worktree). */
+  workingSet: WorkingSetLedger;
 }
 
 const newState = (): GuardState => ({
@@ -82,6 +85,7 @@ const newState = (): GuardState => ({
   toolLoopWindow: [],
   fileWriteHashes: new Map(),
   lastFailedTypecheckHash: undefined,
+  workingSet: new WorkingSetLedger(),
 });
 const scoped = new WeakMap<RunScope, GuardState>();
 let unscoped = newState();
@@ -97,6 +101,11 @@ function state(): GuardState {
 /** Forgets the process-wide counts (a test seam; a run scope's counts end with the scope). */
 export function resetRunGuards(): void {
   unscoped = newState();
+}
+
+/** Returns the current run scope's ephemeral working-set ledger (read ranges, failed commands, typecheck error hash, worktree). */
+export function getWorkingSetLedger(): WorkingSetLedger {
+  return state().workingSet;
 }
 
 function limit(name: string, fallback: number, env: NodeJS.ProcessEnv = process.env): number {
@@ -268,6 +277,7 @@ export function recordWorkspaceFileWrite(filePath: string, content: string): str
   const key = normalizeGuardPath(filePath);
   const contentHash = createHash('sha256').update(content, 'utf8').digest('hex').slice(0, 16);
   s.fileWriteHashes.set(key, contentHash);
+  s.workingSet.recordFileWrite(filePath, content);
   return getWorkspaceMutationHash();
 }
 

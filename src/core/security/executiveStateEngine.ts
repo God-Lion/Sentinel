@@ -12,6 +12,7 @@
  */
 
 import * as crypto from 'crypto';
+import { isProductionMode } from './provenance.js';
 
 export type OrchestratorState =
   | 'DRAFT'
@@ -80,8 +81,13 @@ export type IHumanApprovalGate = IExecutiveStateEngine;
  */
 export function approvalSigningSecretFromEnv(env: NodeJS.ProcessEnv = process.env): string {
   const configured = env.PIPELINE_APPROVAL_SIGNING_SECRET?.trim();
-  if (configured) return configured;
-  if (env.NODE_ENV === 'production') {
+  if (configured) {
+    if (isProductionMode(env) && configured.length < 16) {
+      throw new Error('PIPELINE_APPROVAL_SIGNING_SECRET must be at least 16 characters in production mode.');
+    }
+    return configured;
+  }
+  if (isProductionMode(env)) {
     throw new Error(
       'PIPELINE_APPROVAL_SIGNING_SECRET is required in production: a per-process secret cannot verify approval decisions across workers or restarts.'
     );

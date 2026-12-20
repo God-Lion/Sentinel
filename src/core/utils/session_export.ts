@@ -28,7 +28,7 @@ import { promisify } from 'node:util';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import Database from 'better-sqlite3';
 import { redactCwe532Secrets } from '../telemetry/log_sanitizer.js';
-import { DB_DIR, getDbDir } from './sqlite_file.js';
+import { DB_DIR, checkpointDatabase, getDbDir } from './sqlite_file.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -220,7 +220,9 @@ async function snapshotDatabases(
     const srcPath = path.join(dbDir, dbName);
     if (!existsSync(srcPath)) continue;
     const dstPath = path.join(tmpDir, dbName);
-    const db = new Database(srcPath, { readonly: true });
+    // Flush WAL frames into the main DB file before taking the online backup snapshot
+    checkpointDatabase(srcPath, 'PASSIVE');
+    const db = new Database(srcPath, { readonly: true, timeout: 5000 });
     try {
       await db.backup(dstPath);
     } finally {

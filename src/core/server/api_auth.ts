@@ -21,6 +21,7 @@ import type { IncomingHttpHeaders } from 'node:http';
 import { createRemoteJWKSet, jwtVerify, type JWTPayload } from 'jose';
 import { getDbDir } from '../utils/sqlite_file.js';
 import { safeEqual } from '../security/webhook_auth.js';
+import { isProductionMode } from '../security/provenance.js';
 
 export const API_TOKEN_HEADER = 'x-pipeline-token';
 
@@ -159,7 +160,12 @@ export function createApiAuthenticator(options: { token?: string; jwt?: JwtAuthO
 
 /** What the server enforces, from the environment: the shared token (unless switched off) and the JWT check (when configured). */
 export function apiAuthFromEnv(env: NodeJS.ProcessEnv = process.env): ApiAuthenticator | undefined {
-  // `off` means off: a JWT setting left in the environment must not turn the check back on for the UI proxy, which has no login
-  if (apiAuthDisabled(env)) return undefined;
+  // `off` means off in dev/test, but production fails closed so an operator cannot accidentally expose an unauthenticated server.
+  if (apiAuthDisabled(env)) {
+    if (isProductionMode(env)) {
+      throw new Error('PIPELINE_API_AUTH cannot be disabled in production mode: API authentication is required.');
+    }
+    return undefined;
+  }
   return createApiAuthenticator({ token: apiTokenFromEnv(env), jwt: jwtOptionsFromEnv(env) });
 }

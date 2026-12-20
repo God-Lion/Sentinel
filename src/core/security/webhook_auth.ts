@@ -7,6 +7,7 @@
  * throwaway local setup.
  */
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { isProductionMode } from './provenance.js';
 
 /** Compares two secrets without leaking, through timing, how much of them matched. Both must be non-empty strings. */
 export function safeEqual(a: string | undefined, b: string | undefined): boolean {
@@ -15,8 +16,9 @@ export function safeEqual(a: string | undefined, b: string | undefined): boolean
   return timingSafeEqual(digest(a), digest(b));
 }
 
-/** Whether the operator has chosen to accept webhooks that are not authenticated. */
+/** Whether the operator has chosen to accept webhooks that are not authenticated. Always false in production mode (fail-closed). */
 export function allowUnsignedWebhooks(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (isProductionMode(env)) return false;
   return /^(1|true|yes|on)$/i.test(env.PIPELINE_WEBHOOK_ALLOW_UNSIGNED?.trim() ?? '');
 }
 

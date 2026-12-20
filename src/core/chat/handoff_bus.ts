@@ -18,6 +18,7 @@ import type { ChannelId } from '../channels/types.js';
 import { SILENT_NO_REPLY_TOKEN } from '../channels/outbound_hygiene.js';
 import { defaultTrustTierForChannel, resolveProfileSensitivity, type ProfileSensitivity } from '../channels/ingress_admission.js';
 import type { TrustTier } from '../security/trust_tiers.js';
+import { normalizeProvenance, type WriteProvenance } from '../security/provenance.js';
 import { getPresenceBus } from '../presence/bus.js';
 import type { ChatStore } from './store.js';
 
@@ -41,6 +42,7 @@ export interface ReplyTargetBinding {
   runEpoch: number;
   trustTier: TrustTier;
   replyPolicy: ReplyPolicy;
+  provenance: WriteProvenance;
 }
 
 export interface HandoffJobUpdateFrame {
@@ -59,6 +61,7 @@ export interface HandoffJobUpdateFrame {
   voiceDeferred?: boolean;
   deferredAfterStream?: boolean;
   replayed?: boolean;
+  provenance?: WriteProvenance;
   at: number;
 }
 
@@ -88,6 +91,7 @@ export interface HandoffEnqueueInput {
   replyPolicy?: ReplyPolicy;
   idempotencyKey?: string;
   clarifyingQuestion?: string;
+  provenance?: Partial<WriteProvenance>;
 }
 
 export interface HandoffSubscriber {
@@ -298,6 +302,19 @@ export class AsyncHandoffBus {
       runEpoch: this.currentEpoch(input.conversationId),
       trustTier: input.trustTier ?? defaultTrustTierForChannel(input.channel),
       replyPolicy: input.replyPolicy ?? 'immediate_ack_and_push',
+      provenance: normalizeProvenance(
+        {
+          origin: input.provenance?.origin ?? 'external_user',
+          verified: input.provenance?.verified ?? Boolean(input.principalSubject || input.userId),
+          actor: input.provenance?.actor ?? input.userId,
+          sourceSessionId: input.provenance?.sourceSessionId ?? input.conversationId,
+          principalSubject: input.provenance?.principalSubject ?? input.principalSubject,
+          tenantId: input.provenance?.tenantId ?? input.tenantId,
+          recordedAt: input.provenance?.recordedAt,
+        },
+        'external_user',
+        this.now
+      ),
     };
     const abort = new AbortController();
     let resolveDone!: () => void;
@@ -474,11 +491,21 @@ export class AsyncHandoffBus {
 
     let assistantMessageId: string | undefined;
     const store = persistToChat ? this.chatStore?.() : undefined;
+    const deliveryProvenance: WriteProvenance = {
+      origin: job.binding.provenance.origin === 'external_user' ? 'internal_system' : job.binding.provenance.origin,
+      verified: job.binding.provenance.verified,
+      actor: `handoff:${jobId}`,
+      sourceSessionId: convId,
+      ...(job.binding.principalSubject && { principalSubject: job.binding.principalSubject }),
+      ...(job.binding.tenantId && { tenantId: job.binding.tenantId }),
+      recordedAt: this.now(),
+    };
     if (store && store.get(convId)) {
       const saved = store.append(convId, {
         role: 'assistant',
         content: message,
         status: nextState === 'failed' ? 'error' : 'complete',
+        provenance: deliveryProvenance,
       });
       assistantMessageId = saved.id;
     }
@@ -498,6 +525,7 @@ export class AsyncHandoffBus {
       receiptKey,
       ...(assistantMessageId && { assistantMessageId }),
       ...(voiceDeferred && { voiceDeferred }),
+      provenance: deliveryProvenance,
       at: this.now(),
     };
 
