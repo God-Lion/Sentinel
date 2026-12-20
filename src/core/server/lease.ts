@@ -5,10 +5,50 @@
  * lease files verified by PID liveness and instanceId ownership.
  */
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, openSync, closeSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, openSync, closeSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { dirname, join } from 'node:path';
 import { getDbDir } from '../utils/sqlite_file.js';
+
+const LOCK_STALE_MS = 30_000;
+
+function isLockStale(lockPath: string): boolean {
+  try {
+    const raw = readFileSync(lockPath, 'utf8').trim();
+    if (raw) {
+      const parsed = JSON.parse(raw) as { pid?: number; createdAtMs?: number };
+      if (typeof parsed.pid === 'number' && !isProcessAlive(parsed.pid)) return true;
+      if (typeof parsed.createdAtMs === 'number' && Date.now() - parsed.createdAtMs > LOCK_STALE_MS) return true;
+      return false;
+    }
+  } catch {
+    // Unparseable or partially written lockfile; fall back to mtime check
+  }
+  try {
+    return Date.now() - statSync(lockPath).mtimeMs > LOCK_STALE_MS;
+  } catch {
+    return true;
+  }
+}
+
+function acquireLockFile(lockPath: string, force?: boolean): number | undefined {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const fd = openSync(lockPath, 'wx');
+      writeFileSync(fd, `${JSON.stringify({ pid: process.pid, createdAtMs: Date.now() })}\n`, 'utf8');
+      return fd;
+    } catch (err: any) {
+      if (err?.code !== 'EEXIST') throw err;
+      if (attempt === 0 && (force || isLockStale(lockPath))) {
+        try { rmSync(lockPath, { force: true }); } catch { /* ignore */ }
+        continue;
+      }
+      if (force) return undefined;
+      throw new Error(`Concurrent lease acquisition in progress (${lockPath})`);
+    }
+  }
+  return undefined;
+}
 
 export interface ServerLease {
   pid: number;
@@ -93,14 +133,7 @@ export function acquireServerLease(
 
   mkdirSync(dirname(inspection.leasePath), { recursive: true });
   const lockPath = `${inspection.leasePath}.lock`;
-  let lockFd: number | undefined;
-  try {
-    lockFd = openSync(lockPath, 'wx');
-  } catch (err: any) {
-    if (err?.code === 'EEXIST' && !opts.force) {
-      throw new Error(`Concurrent lease acquisition in progress (${lockPath})`);
-    }
-  }
+  const lockFd = acquireLockFile(lockPath, opts.force);
   try {
     const tmpPath = `${inspection.leasePath}.${process.pid}.${Date.now()}.tmp`;
     writeFileSync(tmpPath, `${JSON.stringify(lease, null, 2)}\n`, 'utf8');

@@ -18,6 +18,11 @@ const EXTRA_LOG_SECRET_PATTERNS: ReadonlyArray<{ regex: RegExp; replacement: str
     regex: /(\b(?:PIPELINE_)?(?:GH_TOKEN|GITHUB_TOKEN|API_TOKEN|GEMINI_API_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|WEBHOOK_SECRET|PASSWORD|SECRET_KEY)\s*=\s*["']?)[^\s"',}]+/gi,
     replacement: '$1[REDACTED]',
   },
+  // Multi-line pretty-printed JSON secret fields ("password": "...", "token": "...", etc.)
+  {
+    regex: /("(?:authorization|access_?token|refresh_?token|api_?key|private_?key|password|passphrase|secret|client_?secret|token)"\s*:\s*")[^"]+(")/gi,
+    replacement: '$1[REDACTED]$2',
+  },
 ];
 
 /**

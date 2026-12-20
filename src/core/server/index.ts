@@ -547,10 +547,7 @@ export function createServer(target: InitiativeService | HostedApps | AppDirecto
     needImprovements,
   };
 
-  let serverRef: http.Server | undefined;
-  const drainController = createDrainController(() => {
-    serverRef?.close();
-  });
+  const drainController = createDrainController(() => server.close());
 
   const server = http.createServer(
     createHttpRequestHandler({
@@ -566,7 +563,6 @@ export function createServer(target: InitiativeService | HostedApps | AppDirecto
       readJsonWithRaw,
     })
   );
-  serverRef = server;
 
   // The entity's whole cognitive stream (heartbeat, dreams, reflection, perception as well as run thoughts) goes to the file too
   const stopThoughtLog = logWriter ? entity.monologue.onThought((thought) => logWriter.writeThought({ ...thought, at: thought.timestamp })) : undefined;

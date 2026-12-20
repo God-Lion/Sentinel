@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createApiAuthenticator } from '../../src/core/server/api_auth.js';
+import { acquireServerLease, resolveLeaseFile } from '../../src/core/server/lease.js';
 import { createDrainController, createHttpRequestHandler } from '../../src/core/server/http_dispatch.js';
 import { verifySessionBundle, type BundleVerificationResult } from '../../src/core/utils/session_export.js';
 import { runCli } from '../../src/cli/index.js';
@@ -263,5 +264,39 @@ describe('Phase 4: Adversarial CLI, Security, Drain & Completion Tests', () => {
       expect(script).toContain('diagnose');
       expect(script).toContain('verify');
     }
+  });
+
+  it('recovers automatically from a stale server.lease.json.lock left by a dead PID', () => {
+    const dir = makeTempDir();
+    const env: NodeJS.ProcessEnv = { PIPELINE_DB_DIR: dir };
+    const leasePath = resolveLeaseFile(env);
+    const lockPath = `${leasePath}.lock`;
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(lockPath, JSON.stringify({ pid: 99999999, createdAtMs: Date.now() }), 'utf8');
+
+    const lease = acquireServerLease({ port: 8787, command: 'recovered' }, env);
+    expect(lease.pid).toBe(process.pid);
+    expect(lease.port).toBe(8787);
+  });
+
+  it('sanitizeLogText scrubs multi-line pretty-printed JSON secrets and preserves stack trace line count', () => {
+    const raw = [
+      'Error: upstream request failed',
+      '    at fetchModel (src/core/models/local.ts:42:11)',
+      '{',
+      '  "authorization": "Bearer multiline-opaque-secret-12345",',
+      '  "password": "pretty-printed-db-password",',
+      '  "client_secret": "oauth-secret-9999",',
+      '  "ok": false',
+      '}',
+    ].join('\n');
+
+    const cleaned = sanitizeLogText(raw);
+    expect(cleaned.split('\n')).toHaveLength(raw.split('\n').length);
+    expect(cleaned).toContain('Error: upstream request failed');
+    expect(cleaned).toContain('at fetchModel (src/core/models/local.ts:42:11)');
+    expect(cleaned).not.toContain('multiline-opaque-secret-12345');
+    expect(cleaned).not.toContain('pretty-printed-db-password');
+    expect(cleaned).not.toContain('oauth-secret-9999');
   });
 });
