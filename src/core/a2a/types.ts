@@ -23,20 +23,24 @@ export const DataClassificationSchema = z.enum(['public', 'internal', 'confident
 export type DataClassification = z.infer<typeof DataClassificationSchema>;
 
 /** Who is asking. The roles and attributes are what the authorization check (RBAC/ABAC) reads; the assistant fills them in, an agent never does. */
-export const A2APrincipalSchema = z.object({
-  id: z.string().min(1),
-  roles: z.array(z.string().min(1)).default([]),
-  attributes: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).default({}),
-});
+export const A2APrincipalSchema = z
+  .object({
+    id: z.string().min(1),
+    roles: z.array(z.string().min(1)).default([]),
+    attributes: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).default({}),
+  })
+  .strict();
 export type A2APrincipal = z.infer<typeof A2APrincipalSchema>;
 
-const HistoryEntrySchema = z.object({
-  role: z.enum(['owner', 'assistant', 'agent']),
-  /** The profile or agent that spoke, for role `agent`. */
-  from: z.string().min(1).optional(),
-  content: z.string(),
-  at: z.number().int().nonnegative(),
-});
+const HistoryEntrySchema = z
+  .object({
+    role: z.enum(['owner', 'assistant', 'agent']),
+    /** The profile or agent that spoke, for role `agent`. */
+    from: z.string().min(1).optional(),
+    content: z.string(),
+    at: z.number().int().nonnegative(),
+  })
+  .strict();
 export type A2AHistoryEntry = z.infer<typeof HistoryEntrySchema>;
 
 /** Limits that keep a handed-off Context small: a profile gets the recent, relevant part of the conversation, not all of it. */
@@ -44,18 +48,21 @@ export const MAX_HISTORY_ENTRIES = 20;
 export const MAX_HISTORY_CHARS = 8000;
 
 /** What the recipient must not do, whatever the task says. Carried by the Context so every hop sees the same limits. */
-export const A2AConstraintsSchema = z.object({
-  classification: DataClassificationSchema.default('internal'),
-  /** Actions the recipient may not take (for example `send_email`, `delete`). */
-  forbidden_actions: z.array(z.string().min(1)).default([]),
-  /** When set, anything that changes the world waits for the owner, whatever the recipient's own gate says. */
-  require_approval: z.boolean().default(false),
-  /** Epoch ms after which the result is no longer wanted. */
-  deadline_at: z.number().int().positive().optional(),
-});
+export const A2AConstraintsSchema = z
+  .object({
+    classification: DataClassificationSchema.default('internal'),
+    /** Actions the recipient may not take (for example `send_email`, `delete`). */
+    forbidden_actions: z.array(z.string().min(1)).default([]),
+    /** When set, anything that changes the world waits for the owner, whatever the recipient's own gate says. */
+    require_approval: z.boolean().default(false),
+    /** Epoch ms after which the result is no longer wanted. */
+    deadline_at: z.number().int().positive().optional(),
+  })
+  .strict();
 export type A2AConstraints = z.infer<typeof A2AConstraintsSchema>;
 
-export const A2AContextSchema = z.object({
+export const A2AContextSchema = z
+  .object({
   trace_id: z.string().min(1),
   /** The tenant this context is bound to, for cross-tenant replay protection. */
   tenant_id: z.string().optional(),
@@ -71,13 +78,14 @@ export const A2AContextSchema = z.object({
   constraints: A2AConstraintsSchema.default(() => A2AConstraintsSchema.parse({})),
   /** Proof that `trace_id`, `tenant_id`, `hop_index`, `principal` and `constraints` were set by the assistant and not changed on the way (see `seal.ts`). */
   seal: z.string().optional(),
-});
+})
+  .strict();
 export type A2AContext = z.infer<typeof A2AContextSchema>;
 
 /** How a task reaches its recipient: through the profile's workflow (the usual way), or straight to one of its agents. */
 export const A2ATargetSchema = z.discriminatedUnion('mode', [
-  z.object({ mode: z.literal('workflow'), workflow: z.string().min(1).optional() }),
-  z.object({ mode: z.literal('agent'), agent: z.string().min(1) }),
+  z.object({ mode: z.literal('workflow'), workflow: z.string().min(1).optional() }).strict(),
+  z.object({ mode: z.literal('agent'), agent: z.string().min(1) }).strict(),
 ]);
 export type A2ATarget = z.infer<typeof A2ATargetSchema>;
 
@@ -92,32 +100,41 @@ export const A2A_ERROR_CODES = [
 export const A2AErrorCodeSchema = z.enum(A2A_ERROR_CODES);
 export type A2AErrorCode = z.infer<typeof A2AErrorCodeSchema>;
 
-const TaskPayload = z.object({
-  instruction: z.string().min(1),
-  target: A2ATargetSchema.default({ mode: 'workflow' }),
-  input: z.record(z.string(), z.unknown()).default({}),
-  /** What a good answer looks like, in words. */
-  expected_output: z.string().optional(),
-});
-const ResultPayload = z.object({
-  output: z.unknown(),
-  summary: z.string().optional(),
-});
-const ClarificationPayload = z.object({
-  questions: z.array(z.string().min(1)).min(1),
-  /** The facts the recipient lacked, by name, so the assistant can store the owner's answer in `Context.variables`. */
-  missing: z.array(z.string().min(1)).default([]),
-  /** Set when the recipient is not missing facts but a decision: its run is parked at an approval gate and a person must settle it there. */
-  awaiting: z.object({ type: z.literal('approval'), profile: z.string().min(1), initiative_id: z.string().min(1) }).optional(),
-});
-const ErrorPayload = z.object({
-  code: A2AErrorCodeSchema,
-  message: z.string().min(1),
-  retryable: z.boolean().default(false),
-});
+const TaskPayload = z
+  .object({
+    instruction: z.string().min(1),
+    target: A2ATargetSchema.default({ mode: 'workflow' }),
+    input: z.record(z.string(), z.unknown()).default({}),
+    /** What a good answer looks like, in words. */
+    expected_output: z.string().optional(),
+  })
+  .strict();
+const ResultPayload = z
+  .object({
+    output: z.unknown(),
+    summary: z.string().optional(),
+  })
+  .strict();
+const ClarificationPayload = z
+  .object({
+    questions: z.array(z.string().min(1)).min(1),
+    /** The facts the recipient lacked, by name, so the assistant can store the owner's answer in `Context.variables`. */
+    missing: z.array(z.string().min(1)).default([]),
+    /** Set when the recipient is not missing facts but a decision: its run is parked at an approval gate and a person must settle it there. */
+    awaiting: z.object({ type: z.literal('approval'), profile: z.string().min(1), initiative_id: z.string().min(1) }).strict().optional(),
+  })
+  .strict();
+const ErrorPayload = z
+  .object({
+    code: A2AErrorCodeSchema,
+    message: z.string().min(1),
+    retryable: z.boolean().default(false),
+  })
+  .strict();
 
 const messageBase = {
-  version: z.literal(A2A_PROTOCOL_VERSION).default(A2A_PROTOCOL_VERSION),
+  /** Required on the wire: an unversioned message is refused instead of being read as v1. */
+  version: z.literal(A2A_PROTOCOL_VERSION),
   message_id: z.string().min(1),
   sender: z.string().min(1),
   recipient: z.string().min(1),
@@ -140,10 +157,10 @@ const STATUS_OF_KIND = {
 
 export const A2AMessageSchema = z
   .discriminatedUnion('kind', [
-    z.object({ ...messageBase, kind: z.literal('task'), payload: TaskPayload }),
-    z.object({ ...messageBase, kind: z.literal('result'), payload: ResultPayload }),
-    z.object({ ...messageBase, kind: z.literal('clarification'), payload: ClarificationPayload }),
-    z.object({ ...messageBase, kind: z.literal('error'), payload: ErrorPayload }),
+    z.object({ ...messageBase, kind: z.literal('task'), payload: TaskPayload }).strict(),
+    z.object({ ...messageBase, kind: z.literal('result'), payload: ResultPayload }).strict(),
+    z.object({ ...messageBase, kind: z.literal('clarification'), payload: ClarificationPayload }).strict(),
+    z.object({ ...messageBase, kind: z.literal('error'), payload: ErrorPayload }).strict(),
   ])
   .check((ctx) => {
     const msg = ctx.value;
@@ -258,6 +275,7 @@ export function createTask(input: TaskInput): A2ATaskMessage {
   const trace_id = input.parent?.trace_id ?? input.context.trace_id;
   return A2AMessageSchema.parse({
     kind: 'task',
+    version: A2A_PROTOCOL_VERSION,
     message_id: `msg_${shortId(12)}`,
     sender: input.sender,
     recipient: input.recipient,
@@ -280,6 +298,7 @@ export function createTask(input: TaskInput): A2ATaskMessage {
 function reply<K extends 'result' | 'clarification' | 'error'>(task: A2AMessage, kind: K, payload: unknown, now?: number): Extract<A2AMessage, { kind: K }> {
   return A2AMessageSchema.parse({
     kind,
+    version: A2A_PROTOCOL_VERSION,
     message_id: `msg_${shortId(12)}`,
     sender: task.recipient,
     recipient: task.sender,

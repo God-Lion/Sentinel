@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   A2AMessageSchema,
+  A2A_PROTOCOL_VERSION,
   MAX_HISTORY_ENTRIES,
   appendHistory,
   createContext,
@@ -171,6 +172,23 @@ describe('SERAPH A2A protocol', () => {
       const task = createTask({ sender: 'a', recipient: 'b', instruction: 'x', context: createContext({ principal: owner }) });
       expect(parseA2AMessage({ ...task, kind: 'shout' }).ok).toBe(false);
       expect(parseA2AMessage({ ...task, payload: { ...task.payload, instruction: '' } }).ok).toBe(false);
+    });
+
+    it('stamps the protocol version on what it builds, and refuses an unversioned message instead of reading it as v1', () => {
+      const task = createTask({ sender: 'a', recipient: 'b', instruction: 'x', context: createContext({ principal: owner }) });
+      expect(task.version).toBe(A2A_PROTOCOL_VERSION);
+
+      const { version: _version, ...unversioned } = task;
+      const parsed = parseA2AMessage(unversioned);
+      expect(parsed.ok).toBe(false);
+      if (!parsed.ok) expect(parsed.issues.join('\n')).toMatch(/version/);
+    });
+
+    it('refuses unknown fields instead of silently stripping them', () => {
+      const task = createTask({ sender: 'a', recipient: 'b', instruction: 'x', context: createContext({ principal: owner }) });
+      expect(parseA2AMessage({ ...task, sneaky: true }).ok).toBe(false);
+      expect(parseA2AMessage({ ...task, context: { ...task.context, sneaky: true } }).ok).toBe(false);
+      expect(parseA2AMessage({ ...task, payload: { ...task.payload, sneaky: true } }).ok).toBe(false);
     });
   });
 });

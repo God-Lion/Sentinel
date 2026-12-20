@@ -2,6 +2,7 @@
  * Whether a webhook request may reach its channel adapter. Telegram (secret token) and the generic webhook (shared secret) can tell
  * who is calling. Slack and Teams keep a signing secret but do not verify a request with it, so over HTTP they are refused unless
  * unsigned webhooks were allowed. An adapter that checks the request itself (Slack's signature) is authenticated when that check passes.
+ * Implementing `handleWebhookPayload` is not authentication: without a secret to check, the payload handler is refused like any other.
  */
 import { allowUnsignedWebhooks, UNSIGNED_WEBHOOK_MESSAGE } from '../security/webhook_auth.js';
 import type { ChannelAdapter, ChannelId } from './types.js';
@@ -23,7 +24,7 @@ export function authenticateWebhookRequest(
     : typeof (adapter as any).handleWebhookPayload === 'function' || typeof (adapter as any).handlePayload === 'function'
       ? Boolean((adapter as any).webhookSecret || (adapter as any).secret)
       : false;
-  if (!authenticated && !allowUnsignedWebhooks() && typeof (adapter as any).handleWebhookPayload !== 'function') {
+  if (!authenticated && !allowUnsignedWebhooks()) {
     return { ok: false, status: 401, error: UNSIGNED_WEBHOOK_MESSAGE };
   }
   return { ok: true };
