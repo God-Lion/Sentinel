@@ -14,7 +14,8 @@ const env = (k: string): string | undefined =>
 export const LIMIT_ERROR =
   /429|RESOURCE_EXHAUSTED|quota|rate.?limit|API 402|insufficient.?balance|credit balance|credits? (?:are |is )?(?:depleted|exhausted)|payment required|overloaded|Max number of llm calls/i;
 
-const PROVIDER_SPECIFIC = /function_declarations|invalid value at 'tools\[|timed out: no progress for/i;
+const PROVIDER_SPECIFIC =
+  /function_declarations|invalid value at 'tools\[|timed out: no progress for|VALIDATION CIRCUIT BREAKER|MODEL_FORMAT_ERROR|STALL_BUDGET_EXCEEDED|failoverRecommended/i;
 
 const FAILOVER_STATUSES = new Set([402, 404, 429, 500, 502, 503, 529]);
 

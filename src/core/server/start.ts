@@ -18,6 +18,7 @@ import { captureConsole } from './console_tee.js';
 import { DailyLogWriter, resolveLogDir, resolveLogMode, resolveLogPruneHour, resolveLogRetentionDays } from './log_writer.js';
 import { acquireServerLease, releaseServerLease, sweepStaleServerLease } from './lease.js';
 import { markServerDraining } from './upgrade.js';
+import { getServerDrainController } from './http_dispatch.js';
 import { assertProductionSecurityBoundaries } from '../security/provenance.js';
 import { DEFAULT_PORT, createServer } from './index.js';
 import { InitiativeService, describeLlm } from './initiative_service.js';
@@ -188,80 +189,74 @@ export function startServer(options: StartServerOptions): http.Server {
       }).catch(() => {});
     }
   });
-  // Track graceful drain state so proxy/tunnel restarts see clean 503 drain responses + logs
-  // instead of opaque ECONNREFUSED storms.
-  let draining = false;
-  let drainStartedAt: number | null = null;
-  let inFlightRequests = 0;
-
-  server.prependListener('request', (req: http.IncomingMessage, res: http.ServerResponse) => {
-    if (draining) {
-      res.writeHead(503, {
-        'content-type': 'application/json',
-        'retry-after': '2',
-        'x-server-draining': '1',
-      });
-      res.end(
-        JSON.stringify({
-          error: 'Server is draining for restart; retry shortly.',
-          code: 'SERVER_DRAINING',
-          drainingSince: drainStartedAt,
-        })
-      );
-      return;
-    }
-    inFlightRequests++;
-    let decremented = false;
-    const done = () => {
-      if (decremented) return;
-      decremented = true;
-      inFlightRequests = Math.max(0, inFlightRequests - 1);
-    };
-    res.once('finish', done);
-    res.once('close', done);
-  });
+  // Reuse the server's single-owner DrainController (installed by `createServer`) so
+  // both `POST /api/admin/drain` and SIGTERM/SIGINT share one drain state, one in-flight
+  // request tracker, and one `subsystems.drainAll()` + `onDrain` checkpoint path.
+  const sharedDrain = getServerDrainController(server);
+  if (options.onDrain) {
+    const onDrainHook = options.onDrain;
+    subsystems.registerLifecycle(
+      'start-server-on-drain',
+      {
+        drain: async (signalObj) => {
+          const { timedOut, elapsedMs, budgetMs } = await runBoundedDrain(onDrainHook, drainGraceMs);
+          if (timedOut) {
+            console.warn(
+              `[ServerDrain] onDrain checkpoint flush timed out after ${elapsedMs}ms (budget=${budgetMs}ms); proceeding to close sockets.`
+            );
+          } else if (signalObj?.aborted) {
+            console.warn(`[ServerDrain] onDrain aborted after ${elapsedMs}ms.`);
+          }
+        },
+      },
+      'server'
+    );
+  }
 
   const drainGraceMs = Math.max(500, Number(process.env.PIPELINE_DRAIN_GRACE_MS) || 5_000);
+  let signalDrainStarted = false;
   const initiateDrain = (signal: NodeJS.Signals) => {
-    if (draining) return;
-    draining = true;
-    markServerDraining(server);
-    drainStartedAt = Date.now();
+    if (signalDrainStarted) return;
+    signalDrainStarted = true;
+    const drainStartedAt = Date.now();
+    const state = sharedDrain
+      ? sharedDrain.beginDrain(drainGraceMs)
+      : { draining: true, activeRequests: 0, drainMs: drainGraceMs, drainingSince: drainStartedAt };
+    if (!sharedDrain) {
+      markServerDraining(server);
+    }
     console.warn(
       `[ServerDrain] Received ${signal} on 127.0.0.1:${port}; entering drain state ` +
-        `(inFlightRequests=${inFlightRequests}, graceMs=${drainGraceMs}). Upstream proxies may observe 503/ECONNREFUSED until respawn completes.`
+        `(inFlightRequests=${state.activeRequests}, graceMs=${drainGraceMs}). Upstream proxies may observe 503/ECONNREFUSED until respawn completes.`
     );
     const forceTimer = setTimeout(() => {
+      const remaining = sharedDrain?.activeRequests ?? 0;
       console.warn(
-        `[ServerDrain] Drain grace period (${drainGraceMs}ms) elapsed with inFlightRequests=${inFlightRequests}; closing server.`
+        `[ServerDrain] Drain grace period (${drainGraceMs}ms) elapsed with inFlightRequests=${remaining}; closing server.`
       );
       server.closeAllConnections?.();
     }, drainGraceMs);
     forceTimer.unref();
 
-    const finishClose = () => {
-      server.close(() => {
+    subsystems.registerDisposer(
+      'start-server-drain-timer',
+      () => {
         clearTimeout(forceTimer);
-        const elapsed = drainStartedAt ? Date.now() - drainStartedAt : 0;
+        const elapsed = Date.now() - drainStartedAt;
         console.log(`[ServerDrain] Clean drain complete in ${elapsed}ms after ${signal}.`);
-      });
-    };
+      },
+      'server'
+    );
 
-    const runDrainHooks = async (signalObj: AbortSignal) => {
-      await subsystems.drainAll(signalObj);
-      if (options.onDrain) await options.onDrain(signalObj);
-    };
-
-    void runBoundedDrain(runDrainHooks, drainGraceMs)
-      .then(({ timedOut, elapsedMs, budgetMs }) => {
-        if (timedOut) {
-          console.warn(`[ServerDrain] onDrain checkpoint flush timed out after ${elapsedMs}ms (budget=${budgetMs}ms); proceeding to close sockets.`);
-        }
-      })
-      .catch((err) => {
-        console.warn(`[ServerDrain] Checkpoint flush hook error: ${err instanceof Error ? err.message : String(err)}`);
-      })
-      .finally(finishClose);
+    if (!sharedDrain) {
+      void runBoundedDrain((sig) => subsystems.drainAll(sig), drainGraceMs)
+        .catch((err) => {
+          console.warn(`[ServerDrain] Checkpoint flush hook error: ${err instanceof Error ? err.message : String(err)}`);
+        })
+        .finally(() => {
+          server.close(() => clearTimeout(forceTimer));
+        });
+    }
   };
 
   const onSigterm = () => initiateDrain('SIGTERM');

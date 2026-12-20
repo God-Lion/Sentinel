@@ -6,6 +6,7 @@
 import { randomBytes } from 'node:crypto';
 import type { DetailedCostBreakdown } from '../config/model_pricing.js';
 import type { ServerEvent } from '../execution/types.js';
+import { redactCwe532Secrets } from './log_sanitizer.js';
 
 export type TraceSpanKind = 'run' | 'stage' | 'agent' | 'tool' | 'routing' | 'approval';
 
@@ -75,7 +76,7 @@ function toOtlpAttr(key: string, value: string | number | boolean) {
   if (typeof value === 'number') {
     return Number.isInteger(value) ? { key, value: { intValue: String(value) } } : { key, value: { doubleValue: value } };
   }
-  return { key, value: { stringValue: value } };
+  return { key, value: { stringValue: redactCwe532Secrets(value) } };
 }
 
 /** Converts a `RunTrace` into standard OTLP/HTTP JSON (`resourceSpans`). */

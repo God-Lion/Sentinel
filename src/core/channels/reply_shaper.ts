@@ -23,7 +23,10 @@ export interface ReplyPlan {
   readonly reasoningStripped: boolean;
 }
 
+export type ReplyDispatchOutcome = 'queued' | 'delivered' | 'suppressed' | 'failed';
+
 export interface DeliveryReceipt {
+  readonly outcome: ReplyDispatchOutcome;
   readonly delivered: boolean;
   readonly suppressed: boolean;
   readonly suppressionReason?: string;
@@ -37,6 +40,33 @@ export interface DeliveryReceipt {
   readonly mediaFailed: boolean;
   readonly error?: string;
   readonly deliveredAt: number;
+}
+
+export type ReplyDispatchReceipt = DeliveryReceipt;
+
+/** Constructs an explicit `failed` receipt when adapter delivery throws before completion. */
+export function buildFailedDeliveryReceipt(
+  channel: ChannelId,
+  threadId: string,
+  message: OutboundMessage,
+  error: unknown,
+  now: () => number = Date.now
+): DeliveryReceipt {
+  return {
+    outcome: 'failed',
+    delivered: false,
+    suppressed: false,
+    channel,
+    threadId,
+    kind: message.kind ?? (message.mediaError ? 'media_failure' : 'final'),
+    ...(message.turnId && { turnId: message.turnId }),
+    ...(message.runId && { runId: message.runId }),
+    ...(message.idempotencyKey && { idempotencyKey: message.idempotencyKey }),
+    chunksSent: 0,
+    mediaFailed: Boolean(message.attachments?.length || message.mediaError),
+    error: error instanceof Error ? error.message : String(error),
+    deliveredAt: now(),
+  };
 }
 
 const REASONING_BLOCK_RE = /<(?:think|thinking|reasoning|thought)>[\s\S]*?<\/(?:think|thinking|reasoning|thought)>/gi;
@@ -190,6 +220,7 @@ export async function deliverShapedReply(
   if (plan.suppressed || plan.chunks.length === 0) {
     return {
       ...baseReceipt,
+      outcome: 'suppressed',
       delivered: false,
       suppressed: true,
       ...(plan.suppressionReason && { suppressionReason: plan.suppressionReason }),
@@ -227,6 +258,7 @@ export async function deliverShapedReply(
         }
         return {
           ...baseReceipt,
+          outcome: chunksSent > 0 ? 'delivered' : 'failed',
           kind: 'media_failure',
           delivered: chunksSent > 0,
           suppressed: false,
@@ -242,6 +274,7 @@ export async function deliverShapedReply(
 
   return {
     ...baseReceipt,
+    outcome: 'delivered',
     delivered: true,
     suppressed: false,
     chunksSent,

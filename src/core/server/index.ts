@@ -81,7 +81,7 @@ import { createAstRefreshJob, createLessonSynthesisJob, createMemoryCompactionJo
 import { idleStoreFromEnv } from '../runtime/idle_store.js';
 import { getImprovementStore } from '../improvement/store.js';
 import { sanitizeLogValue, registerDynamicSecretsFromEnv } from '../telemetry/log_sanitizer.js';
-import { createDrainController, createHttpRequestHandler } from './http_dispatch.js';
+import { attachServerDrainController, createDrainController, createHttpRequestHandler } from './http_dispatch.js';
 import { markServerDraining } from './upgrade.js';
 import { loadCustomRoutes } from './routes/index.js';
 import { APP_HEADER, type ApiDeps } from './api/index.js';
@@ -550,8 +550,29 @@ export function createServer(target: InitiativeService | HostedApps | AppDirecto
     needImprovements,
   };
 
+  let closeScheduled = false;
+  const finishServerClose = (drainMs: number) => {
+    if (closeScheduled) return;
+    closeScheduled = true;
+    const budgetMs = Math.min(2_000, Math.max(200, Math.floor(drainMs * 0.4)));
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(new Error(`drainAll exceeded ${budgetMs}ms budget`)), budgetMs);
+    timer.unref?.();
+    void Promise.race([
+      subsystems.drainAll(ac.signal),
+      new Promise<void>((resolve) => {
+        ac.signal.addEventListener('abort', () => resolve(), { once: true });
+      }),
+    ])
+      .catch(() => {})
+      .finally(() => {
+        clearTimeout(timer);
+        server.close();
+      });
+  };
+
   const drainController = createDrainController(
-    () => server.close(),
+    (drainMs) => finishServerClose(drainMs),
     () => markServerDraining(server)
   );
 
@@ -570,6 +591,7 @@ export function createServer(target: InitiativeService | HostedApps | AppDirecto
     })
   );
 
+  attachServerDrainController(server, drainController);
   const subsystems = ensureServerSubsystemRegistry(server);
   registerSupportingSubsystems(subsystems, {
     trust,

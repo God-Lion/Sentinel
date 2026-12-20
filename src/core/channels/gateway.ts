@@ -9,12 +9,13 @@ import type { Alerts, AlertRecord } from '../board/alerts.js';
 import type { BoardLauncher, BoardService } from '../board/service.js';
 import type { Scheduler } from '../scheduler/scheduler.js';
 import { authenticateWebhookRequest } from './webhook_request_auth.js';
-import { admitInboundTurn } from './ingress_admission.js';
+import { admitInboundTurn, extractHeaderValue } from './ingress_admission.js';
+import { ChannelIdempotencyLedger } from './idempotency.js';
 import { sensoryReplyOptions } from './reply_options.js';
 import { helpText, isCommandInterpretationSuppressed, parseIntent, resolveIntent, CONVERT_TO_TASK_REGEX } from './normalizer.js';
 import { custodyLeaseKey, isActiveRunSafeCommand, ThreadAbortCustody, ThreadReplyQueue, TurnDispatcherCustody } from './turn_custody.js';
 import { InboundBurstDebouncer, isRenderablePayload, type DebouncerOptions } from './outbound_hygiene.js';
-import { deliverShapedReply, type DeliveryReceipt } from './reply_shaper.js';
+import { buildFailedDeliveryReceipt, deliverShapedReply, type DeliveryReceipt } from './reply_shaper.js';
 import type { IntentClassifier } from './intent_classifier.js';
 import type {
   ChannelAdapter,
@@ -68,6 +69,8 @@ export interface ChannelGatewayOptions {
   intakeStore?: IntakeDraftStore;
   /** Optional inbound burst debouncer config for non-web channels (disabled when omitted or false). */
   debounce?: DebouncerOptions | false;
+  /** Optional claimable idempotency ledger for inbound/outbound deduplication. */
+  idempotency?: ChannelIdempotencyLedger;
   log?: (level: 'info' | 'warn' | 'error', message: string) => void;
   now?: () => number;
 }
@@ -89,6 +92,7 @@ export class ChannelGateway {
   readonly abortCustody = new ThreadAbortCustody();
   readonly debouncer?: InboundBurstDebouncer;
   readonly custody: TurnDispatcherCustody;
+  readonly idempotency: ChannelIdempotencyLedger;
   private readonly deliveryReceipts = new Map<string, DeliveryReceipt>();
 
   private messageCount = 0;
@@ -139,6 +143,7 @@ export class ChannelGateway {
     this.clock = options.now ?? Date.now;
     this.activity = options.activity ?? new ActivityWatcher(this.clock);
     this.intakeStore = options.intakeStore ?? new PersistentIntakeDraftStore({ clock: this.clock });
+    this.idempotency = options.idempotency ?? new ChannelIdempotencyLedger({ now: this.clock });
     this.log = options.log ?? ((level, msg) => {
       const fn = level === 'error' ? console.error : level === 'warn' ? console.warn : console.log;
       fn(`[ChannelGateway] ${msg}`);
@@ -280,14 +285,53 @@ export class ChannelGateway {
     if (!adapter) {
       throw new Error(`No adapter registered for channel "${channelId}"`);
     }
-    const receipt = await deliverShapedReply(adapter, channelId, threadId, message, this.clock);
+    const idemKey = message.idempotencyKey?.trim();
+    if (idemKey) {
+      const claim = this.idempotency.claim('outbound', `${channelId}:${threadId}:${idemKey}`);
+      if (!claim.claimed) {
+        const dupReceipt: DeliveryReceipt = {
+          outcome: 'suppressed',
+          delivered: false,
+          suppressed: true,
+          suppressionReason: 'duplicate_idempotency_key',
+          channel: channelId,
+          threadId,
+          kind: message.kind ?? (message.mediaError ? 'media_failure' : 'final'),
+          ...(message.turnId && { turnId: message.turnId }),
+          ...(message.runId && { runId: message.runId }),
+          idempotencyKey: idemKey,
+          chunksSent: 0,
+          mediaFailed: false,
+          deliveredAt: this.clock(),
+        };
+        this.recordDeliveryReceipt(channelId, threadId, dupReceipt);
+        return dupReceipt;
+      }
+    }
+    try {
+      const receipt = await deliverShapedReply(adapter, channelId, threadId, message, this.clock);
+      this.recordDeliveryReceipt(channelId, threadId, receipt);
+      if (idemKey) {
+        this.idempotency.complete('outbound', `${channelId}:${threadId}:${idemKey}`, receipt);
+      }
+      return receipt;
+    } catch (err) {
+      const failed = buildFailedDeliveryReceipt(channelId, threadId, message, err, this.clock);
+      this.recordDeliveryReceipt(channelId, threadId, failed);
+      if (idemKey) {
+        this.idempotency.release('outbound', `${channelId}:${threadId}:${idemKey}`);
+      }
+      throw err;
+    }
+  }
+
+  private recordDeliveryReceipt(channelId: ChannelId, threadId: string, receipt: DeliveryReceipt): void {
     const key = `${channelId}:${threadId}`;
     this.deliveryReceipts.set(key, receipt);
     if (this.deliveryReceipts.size > 500) {
       const oldest = this.deliveryReceipts.keys().next().value;
       if (oldest !== undefined) this.deliveryReceipts.delete(oldest);
     }
-    return receipt;
   }
 
   async send(channelId: ChannelId, threadId: string, message: OutboundMessage): Promise<void> {
@@ -334,7 +378,12 @@ export class ChannelGateway {
           this.recordTurn(msg.userId, 'assistant', outText);
         }
         try {
-          await this.send(target.channel, target.threadId, { text: outText, markdown: outMd, replyTo: target.replyTo });
+          await this.send(target.channel, target.threadId, {
+            text: outText,
+            markdown: outMd,
+            replyTo: target.replyTo,
+            ...(msg.turnId && { turnId: msg.turnId }),
+          });
         } catch (err: any) {
           this.log('warn', `Could not send reply to ${target.channel}/${target.threadId}: ${err?.message ?? err}`);
         }
@@ -365,10 +414,20 @@ export class ChannelGateway {
     const signal = turnOpts?.signal;
     if (signal?.aborted) return;
 
+    const explicitIdemKey = msg.idempotencyKey?.trim();
     const verdict = admitInboundTurn(msg, { voice: turnOpts?.voice, profile: msg.profile ?? this.defaultApp });
     if (!verdict.admitted) {
       this.log('warn', `Rejected inbound message from ${msg.channel}/${msg.threadId}: ${verdict.reason ?? 'not admitted'}`);
       return;
+    }
+
+    const inboundIdemKey = explicitIdemKey ? `${msg.channel}:${msg.threadId}:${explicitIdemKey}` : undefined;
+    if (inboundIdemKey) {
+      const claim = this.idempotency.claim('inbound', inboundIdemKey);
+      if (!claim.claimed) {
+        this.log('info', `Suppressed duplicate inbound message (${claim.status}) for ${msg.channel}/${msg.threadId} key=${explicitIdemKey}`);
+        return;
+      }
     }
 
     const custodyKey = custodyLeaseKey({ channel: msg.channel, accountId: msg.profile, threadId: msg.threadId });
@@ -615,33 +674,57 @@ export class ChannelGateway {
     const auth = authenticateWebhookRequest(adapter, channelId, payload, headers, rawBody);
     if (!auth.ok) return auth;
 
-    if (typeof (adapter as any).handleWebhookPayload === 'function') {
-      const secret = typeof headers['x-telegram-bot-api-secret-token'] === 'string'
-        ? headers['x-telegram-bot-api-secret-token']
-        : undefined;
-      return (adapter as any).handleWebhookPayload(payload, secret);
+    const deliveryId =
+      extractHeaderValue(headers, 'idempotency-key') ||
+      extractHeaderValue(headers, 'x-delivery-id') ||
+      extractHeaderValue(headers, 'x-github-delivery') ||
+      extractHeaderValue(headers, 'x-slack-request-id');
+
+    if (deliveryId) {
+      const claim = this.idempotency.claim('webhook', `${channelId}:${deliveryId}`);
+      if (!claim.claimed) {
+        return { ok: true, status: 200 };
+      }
     }
 
-    if (typeof (adapter as any).handlePayload === 'function') {
-      return (adapter as any).handlePayload(payload, headers);
+    try {
+      if (typeof (adapter as any).handleWebhookPayload === 'function') {
+        const secret = typeof headers['x-telegram-bot-api-secret-token'] === 'string'
+          ? headers['x-telegram-bot-api-secret-token']
+          : undefined;
+        const result = await (adapter as any).handleWebhookPayload(payload, secret);
+        if (deliveryId) this.idempotency.complete('webhook', `${channelId}:${deliveryId}`, result);
+        return result;
+      }
+
+      if (typeof (adapter as any).handlePayload === 'function') {
+        const result = await (adapter as any).handlePayload(payload, headers);
+        if (deliveryId) this.idempotency.complete('webhook', `${channelId}:${deliveryId}`, result);
+        return result;
+      }
+
+      // Generic fallback: interpret body as InboundMessage
+      const b = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+      const text = typeof b.text === 'string' ? b.text : typeof b.message === 'string' ? b.message : '';
+      const inbound: InboundMessage = {
+        channel: channelId,
+        threadId: String(b.threadId ?? b.chatId ?? 'webhook'),
+        userId: String(b.userId ?? 'webhook'),
+        userName: typeof b.userName === 'string' ? b.userName : undefined,
+        text,
+        kind: text.startsWith('/') ? 'command' : 'text',
+        ...(deliveryId && { idempotencyKey: deliveryId }),
+        raw: payload,
+        timestamp: this.clock(),
+      };
+
+      adapter.onMessage(inbound);
+      if (deliveryId) this.idempotency.complete('webhook', `${channelId}:${deliveryId}`);
+      return { ok: true, status: 200 };
+    } catch (err) {
+      if (deliveryId) this.idempotency.release('webhook', `${channelId}:${deliveryId}`);
+      throw err;
     }
-
-    // Generic fallback: interpret body as InboundMessage
-    const b = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
-    const text = typeof b.text === 'string' ? b.text : typeof b.message === 'string' ? b.message : '';
-    const inbound: InboundMessage = {
-      channel: channelId,
-      threadId: String(b.threadId ?? b.chatId ?? 'webhook'),
-      userId: String(b.userId ?? 'webhook'),
-      userName: typeof b.userName === 'string' ? b.userName : undefined,
-      text,
-      kind: text.startsWith('/') ? 'command' : 'text',
-      raw: payload,
-      timestamp: this.clock(),
-    };
-
-    adapter.onMessage(inbound);
-    return { ok: true, status: 200 };
   }
 
   getOverview(): {

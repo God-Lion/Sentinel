@@ -24,6 +24,21 @@ interface ReadCursor {
   totalLines?: number;
 }
 
+export interface CachedReadDigest {
+  readonly filePath: string;
+  readonly offset: number;
+  readonly contentHash: string;
+  readonly startOffset: number;
+  readonly endOffset: number;
+  readonly totalBytes: number;
+  readonly startLine?: number;
+  readonly endLine?: number;
+  readonly totalLines?: number;
+  readonly headPreview: string;
+  readonly tailPreview: string;
+  readonly recordedAt: number;
+}
+
 export interface ToolLoopEntry {
   toolName: string;
   argsHash: string;
@@ -39,6 +54,8 @@ interface GuardState {
   commandCounts: Map<string, number>;
   /** `${normalizedPath}::${offset}` -> read count since last write. */
   readCounts: Map<string, number>;
+  /** `${normalizedPath}::${offset}` -> compact digest of last read so duplicate reads return a digest + diff pointer instead of re-sending 60KB. */
+  readDigests: Map<string, CachedReadDigest>;
   /** Normalized file path -> last truncated read cursor so duplicate-read refusals point to the exact next offset. */
   readCursors: Map<string, ReadCursor>;
   /** Normalized directory path -> list count since last write in that directory. */
@@ -73,6 +90,7 @@ const newState = (): GuardState => ({
   fullSuiteRuns: 0,
   commandCounts: new Map(),
   readCounts: new Map(),
+  readDigests: new Map(),
   readCursors: new Map(),
   dirListCounts: new Map(),
   explorationCalls: 0,
@@ -550,6 +568,50 @@ export function gateDirList(dirPath: string, env: NodeJS.ProcessEnv = process.en
   return null;
 }
 
+/** Records a compact cached digest for `(filePath, offset)` so a 2nd identical read steers the model with a digest + diff pointer. */
+export function recordFileReadDigest(
+  filePath: string,
+  offset: number,
+  content: string,
+  meta: {
+    startOffset: number;
+    endOffset: number;
+    totalBytes: number;
+    startLine?: number;
+    endLine?: number;
+    totalLines?: number;
+  }
+): CachedReadDigest {
+  const normalized = normalizeGuardPath(filePath);
+  const key = `${normalized}::${Math.max(0, Math.floor(offset))}`;
+  const contentHash = createHash('sha256').update(content).digest('hex').slice(0, 16);
+  const headPreview = content.slice(0, 240);
+  const tailPreview = content.length > 400 ? content.slice(-160) : '';
+  const digest: CachedReadDigest = {
+    filePath,
+    offset: Math.max(0, Math.floor(offset)),
+    contentHash,
+    startOffset: meta.startOffset,
+    endOffset: meta.endOffset,
+    totalBytes: meta.totalBytes,
+    ...(meta.startLine !== undefined && { startLine: meta.startLine }),
+    ...(meta.endLine !== undefined && { endLine: meta.endLine }),
+    ...(meta.totalLines !== undefined && { totalLines: meta.totalLines }),
+    headPreview,
+    tailPreview,
+    recordedAt: Date.now(),
+  };
+  state().readDigests.set(key, digest);
+  return digest;
+}
+
+/** Returns the cached read digest for `(filePath, offset)` if the file has not been modified since that read. */
+export function getCachedReadDigest(filePath: string, offset = 0): CachedReadDigest | undefined {
+  const normalized = normalizeGuardPath(filePath);
+  const key = `${normalized}::${Math.max(0, Math.floor(offset))}`;
+  return state().readDigests.get(key);
+}
+
 /** Clears cached read counts for a file (and its parent directory listing count) after it is written. */
 export function invalidateFileRead(filePath: string): void {
   const normalized = normalizeGuardPath(filePath);
@@ -560,6 +622,9 @@ export function invalidateFileRead(filePath: string): void {
   const reads = s.readCounts;
   for (const key of reads.keys()) {
     if (key.startsWith(prefix)) reads.delete(key);
+  }
+  for (const key of s.readDigests.keys()) {
+    if (key.startsWith(prefix)) s.readDigests.delete(key);
   }
   for (const key of s.seenRefusalKeys) {
     if (key.startsWith(`read:${prefix}`)) s.seenRefusalKeys.delete(key);

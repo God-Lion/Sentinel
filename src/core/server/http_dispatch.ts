@@ -16,32 +16,47 @@ import { ServiceError } from './initiative_service.js';
 
 export interface DrainController {
   readonly draining: boolean;
+  readonly drainingSince: number | null;
   readonly activeRequests: number;
   readonly startedAt: number;
   trackRequestStart(): void;
   trackRequestEnd(): void;
-  beginDrain(drainMs?: number): { draining: boolean; activeRequests: number; drainMs: number };
+  beginDrain(drainMs?: number): { draining: boolean; activeRequests: number; drainMs: number; drainingSince: number };
+}
+
+const SERVER_DRAIN_CONTROLLERS = new WeakMap<http.Server, DrainController>();
+
+export function attachServerDrainController(server: http.Server, controller: DrainController): DrainController {
+  SERVER_DRAIN_CONTROLLERS.set(server, controller);
+  return controller;
+}
+
+export function getServerDrainController(server: http.Server): DrainController | undefined {
+  return SERVER_DRAIN_CONTROLLERS.get(server);
 }
 
 export function createDrainController(
-  onDrainReady?: () => void,
+  onDrainReady?: (drainMs: number) => void,
   onDrainStart?: (drainMs: number) => void
 ): DrainController {
   let draining = false;
+  let drainingSince: number | null = null;
   let activeRequests = 0;
   let drainTimer: ReturnType<typeof setTimeout> | undefined;
   let drainNotified = false;
+  let requestedDrainMs = 5_000;
   const startedAt = Date.now();
 
   const notifyOnce = () => {
     if (drainNotified) return;
     drainNotified = true;
     if (drainTimer) clearTimeout(drainTimer);
-    onDrainReady?.();
+    onDrainReady?.(requestedDrainMs);
   };
 
   return {
     get draining() { return draining; },
+    get drainingSince() { return drainingSince; },
     get activeRequests() { return activeRequests; },
     get startedAt() { return startedAt; },
     trackRequestStart() {
@@ -56,7 +71,9 @@ export function createDrainController(
     beginDrain(drainMs = 5_000) {
       const wasDraining = draining;
       draining = true;
+      if (drainingSince === null) drainingSince = Date.now();
       const clampedMs = Math.max(100, Math.min(60_000, Number.isFinite(drainMs) ? drainMs : 5_000));
+      requestedDrainMs = clampedMs;
       if (!wasDraining) onDrainStart?.(clampedMs);
       if (activeRequests === 0) {
         setImmediate(notifyOnce);
@@ -64,7 +81,7 @@ export function createDrainController(
         drainTimer = setTimeout(notifyOnce, clampedMs);
         drainTimer.unref?.();
       }
-      return { draining: true, activeRequests, drainMs: clampedMs };
+      return { draining: true, activeRequests, drainMs: clampedMs, drainingSince };
     },
   };
 }
@@ -146,10 +163,13 @@ export function createHttpRequestHandler(opts: HttpDispatchOptions): http.Reques
 
     if (drainController?.draining && !isAdminDrain) {
       res.setHeader('Retry-After', '2');
+      res.setHeader('X-Server-Draining', '1');
       return sendJson(res, 503, {
-        error: 'Server is draining for restart',
+        error: 'Server is draining for restart; retry shortly.',
+        code: 'SERVER_DRAINING',
         status: 'draining',
         draining: true,
+        drainingSince: drainController.drainingSince,
         pid: process.pid,
         activeRequests: drainController.activeRequests,
       });
@@ -157,7 +177,14 @@ export function createHttpRequestHandler(opts: HttpDispatchOptions): http.Reques
 
     if (drainController && !isAdminDrain) {
       drainController.trackRequestStart();
-      res.once('close', () => drainController.trackRequestEnd());
+      let requestEnded = false;
+      const onEnd = () => {
+        if (requestEnded) return;
+        requestEnded = true;
+        drainController.trackRequestEnd();
+      };
+      res.once('finish', onEnd);
+      res.once('close', onEnd);
     }
 
     try {

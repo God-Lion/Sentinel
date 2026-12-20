@@ -10,6 +10,7 @@
 import type Database from 'better-sqlite3';
 import { openDatabase } from '../utils/sqlite_file.js';
 import { StaleEpochError } from '../utils/lease.js';
+import { redactCwe532Secrets } from '../telemetry/log_sanitizer.js';
 
 export type LedgerRunStatus =
   | 'running'
@@ -55,6 +56,8 @@ export interface ReplayEventLedgerOptions {
   maxProtectedEventsPerRun?: number;
   /** Max runs retained in the ledger (default: 200). */
   maxRuns?: number;
+  /** Optional max age of finished runs in ms before TTL pruning (0 disables TTL pruning; default: 30 days). */
+  maxAgeMs?: number;
   clock?: () => number;
 }
 
@@ -80,6 +83,7 @@ export class ReplayEventLedger {
   private readonly maxEventsPerRun: number;
   private readonly maxProtectedEventsPerRun: number;
   private readonly maxRuns: number;
+  private readonly maxAgeMs: number;
   private readonly clock: () => number;
 
   constructor(
@@ -90,6 +94,7 @@ export class ReplayEventLedger {
     this.maxEventsPerRun = Math.max(4, options.maxEventsPerRun ?? 5000);
     this.maxProtectedEventsPerRun = Math.max(2, options.maxProtectedEventsPerRun ?? Math.min(256, this.maxEventsPerRun));
     this.maxRuns = Math.max(10, options.maxRuns ?? 200);
+    this.maxAgeMs = options.maxAgeMs !== undefined ? Math.max(0, options.maxAgeMs) : 30 * 24 * 60 * 60 * 1000;
     this.clock = options.clock ?? Date.now;
   }
 
@@ -204,7 +209,8 @@ export class ReplayEventLedger {
     }
 
     const at = input.at ?? this.clock();
-    const bytes = Buffer.byteLength(input.payload, 'utf8');
+    const safePayload = redactCwe532Secrets(input.payload);
+    const bytes = Buffer.byteLength(safePayload, 'utf8');
     const isProtected = isProtectedLedgerEvent(input.event) ? 1 : 0;
 
     const tx = this.db.transaction(() => {
@@ -213,7 +219,7 @@ export class ReplayEventLedger {
           `INSERT OR REPLACE INTO replay_events (run_id, seq, event, at, lease_epoch, payload, bytes, protected)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
         )
-        .run(input.runId, input.seq, input.event, at, input.leaseEpoch, input.payload, bytes, isProtected);
+        .run(input.runId, input.seq, input.event, at, input.leaseEpoch, safePayload, bytes, isProtected);
 
       this.db
         .prepare('UPDATE replay_runs SET byte_size = byte_size + ?, updated_at = ? WHERE run_id = ?')
@@ -229,7 +235,7 @@ export class ReplayEventLedger {
       event: input.event,
       at,
       leaseEpoch: input.leaseEpoch,
-      payload: input.payload,
+      payload: safePayload,
       bytes,
       protected: isProtected === 1,
     };
@@ -342,14 +348,26 @@ export class ReplayEventLedger {
   }
 
   private pruneOldRuns(): void {
+    const delEvents = this.db.prepare('DELETE FROM replay_events WHERE run_id = ?');
+    const delRun = this.db.prepare('DELETE FROM replay_runs WHERE run_id = ?');
+
+    if (this.maxAgeMs > 0) {
+      const cutoff = this.clock() - this.maxAgeMs;
+      const expired = this.db
+        .prepare("SELECT run_id FROM replay_runs WHERE status != 'running' AND updated_at < ?")
+        .all(cutoff) as Array<{ run_id: string }>;
+      for (const r of expired) {
+        delEvents.run(r.run_id);
+        delRun.run(r.run_id);
+      }
+    }
+
     const countRow = this.db.prepare('SELECT COUNT(*) AS n FROM replay_runs').get() as { n: number };
     if (countRow.n <= this.maxRuns) return;
     const excess = countRow.n - this.maxRuns;
     const oldRuns = this.db
       .prepare("SELECT run_id FROM replay_runs WHERE status != 'running' ORDER BY updated_at ASC LIMIT ?")
       .all(excess) as Array<{ run_id: string }>;
-    const delEvents = this.db.prepare('DELETE FROM replay_events WHERE run_id = ?');
-    const delRun = this.db.prepare('DELETE FROM replay_runs WHERE run_id = ?');
     for (const r of oldRuns) {
       delEvents.run(r.run_id);
       delRun.run(r.run_id);

@@ -23,7 +23,22 @@ import {
 } from '../config/env_defaults.js';
 import { assertWritable, withProtectedTrees } from './protected_paths.js';
 import { assertNotDenied, PolicyViolation } from './change_policy.js';
-import { buildFileReadPivot, checkConfigRewrite, gateDirList, gateFileRead, gateVerification, getWorkingSetLedger, invalidateFileRead, recordDeniedWrite, recordFileReadCursor, recordWorkspaceFileWrite, validateConfigWrite, type VerificationGate } from './run_guards.js';
+import {
+  buildFileReadPivot,
+  checkConfigRewrite,
+  gateDirList,
+  gateFileRead,
+  gateVerification,
+  getCachedReadDigest,
+  getWorkingSetLedger,
+  invalidateFileRead,
+  recordDeniedWrite,
+  recordFileReadCursor,
+  recordFileReadDigest,
+  recordWorkspaceFileWrite,
+  validateConfigWrite,
+  type VerificationGate,
+} from './run_guards.js';
 import { assertNoSymlinkEscape, resolveWorkspacePath } from '../tools/pathSecurity.js';
 import { omitEnvKeysCaseInsensitive } from '../tools/mcp/sanitizer.js';
 
@@ -387,8 +402,34 @@ export const readWorkspaceFileTool = makeCallableTool(
         throw new Error('Missing path parameter');
       }
 
-      const readRefusal = gateFileRead(targetPath, params.offset ?? 0);
-      if (readRefusal) return { status: 'BLOCKED', filePath: targetPath, error: readRefusal, pivot: buildFileReadPivot(targetPath, params.offset ?? 0) };
+      const requestedOffset = Math.max(0, Math.floor(params.offset ?? 0));
+      const existingDigest = params.format !== 'toon' ? getCachedReadDigest(targetPath, requestedOffset) : undefined;
+      const readRefusal = gateFileRead(targetPath, requestedOffset);
+      if (readRefusal) {
+        return {
+          status: 'BLOCKED',
+          filePath: targetPath,
+          error: readRefusal,
+          pivot: buildFileReadPivot(targetPath, requestedOffset),
+          ...(existingDigest && { cachedDigest: existingDigest }),
+        };
+      }
+
+      if (existingDigest) {
+        const pivot = buildFileReadPivot(targetPath, requestedOffset);
+        return {
+          status: 'CACHED_DIGEST',
+          cached: true,
+          filePath: targetPath,
+          offset: requestedOffset,
+          totalChars: existingDigest.totalBytes,
+          digest: existingDigest,
+          pivot,
+          message:
+            `Unchanged since previous read (sha256=${existingDigest.contentHash}, bytes ${existingDigest.startOffset}-${existingDigest.endOffset}/${existingDigest.totalBytes}). ` +
+            `Returned compact cached digest instead of re-sending full content. ${pivot.suggestedNextAction}`,
+        };
+      }
 
       if (params.format !== 'toon') {
         let streamed: Awaited<ReturnType<typeof readWorkspaceFileStream>>;
@@ -416,6 +457,14 @@ export const readWorkspaceFileTool = makeCallableTool(
         const start = Math.min(requestedOffset, streamed.totalBytes);
         const nextOffset = start + streamed.readBytes;
         getWorkingSetLedger().recordReadRange(targetPath, start, nextOffset, streamed.content);
+        recordFileReadDigest(targetPath, start, streamed.content, {
+          startOffset: start,
+          endOffset: nextOffset,
+          totalBytes: streamed.totalBytes,
+          startLine: streamed.startLine,
+          endLine: streamed.endLine,
+          totalLines: streamed.totalLines,
+        });
         if (streamed.isTruncated) recordFileReadCursor(targetPath, nextOffset, streamed.totalBytes, streamed.endLine, streamed.totalLines);
         const lineSummary =
           streamed.totalLines !== undefined

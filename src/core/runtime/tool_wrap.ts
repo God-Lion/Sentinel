@@ -27,6 +27,7 @@ export function makeCallableTool<T extends FunctionTool>(tool: T): T & ((input: 
         status: breaker.tripped ? 'BLOCKED' : 'ERROR',
         errorCode: 'MODEL_FORMAT_ERROR',
         validationFailed: true,
+        quarantined: breaker.tripped,
         circuitTripped: breaker.tripped,
         failoverRecommended: breaker.failoverRecommended,
         ...(isWriteFile && {
