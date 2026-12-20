@@ -235,7 +235,7 @@ export async function runShadowReplay(input: {
   return cacheShadowReport(report);
 }
 
-export function getCachedShadowReport(proposalId: number): ShadowReplayReport | undefined {
+export function getCachedShadowReport(proposalId: number, target: string, level: number, profile: string): ShadowReplayReport | undefined {
   return reportCache.get(proposalId);
 }
 
