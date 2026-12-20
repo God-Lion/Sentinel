@@ -31,6 +31,7 @@ import type {
   VerificationResult,
 } from './schemas.js';
 import type { ActionHandler, OperationHandler } from '../pipelines/engine.js';
+import { requireChangesFor } from '../board/defaults.js';
 
 // ============================================================================
 // Shared helpers
@@ -325,7 +326,7 @@ export function buildEngineerPrompt(
       '- Inspect the existing code first (list_workspace_directory, read_workspace_file) and follow its conventions.',
       '- Use workspace-relative paths only. Make the change with write_workspace_file (full file contents), or run_claude_code for a large multi-file refactor.',
       '- Do not only describe or plan the change: the pipeline measures the files you actually changed.',
-      initiative.requireChanges
+      requireChangesFor(initiative)
         ? '- This initiative requires code changes; a run that changes no files is reported as failed.'
         : '- If the initiative genuinely needs no file changes, say so explicitly and explain why.',
       '- Never write secrets or credential files, and stay inside the target directory unless the task requires otherwise.',
@@ -550,11 +551,11 @@ export const qualityGateAction: ActionHandler = async (run) => {
   //    Blocked mutations already produced their own findings, so they are not double counted.
   const filesChanged = mutatedFiles.length;
   const emptyDiff = filesChanged === 0 && blockedFiles.length === 0;
-  const changesRequired = initiative.requireChanges === true;
+  const changesRequired = requireChangesFor(initiative);
   const missingRequiredChanges = emptyDiff && changesRequired;
   if (missingRequiredChanges) {
     findings.push(
-      'No files were changed, but this initiative requires code changes. The engineering tier produced an empty diff: implement the initiative by writing files.'
+      'No files were changed, but this initiative requires code changes. The engineering tier produced an empty diff: implement the initiative by writing files, or mark the task read-only if no change was intended.'
     );
   }
 

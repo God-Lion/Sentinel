@@ -18,6 +18,7 @@ export interface TaskRow {
   budget_usd: number;
   verification_commands: string | null;
   require_changes: number;
+  read_only?: number;
   reference_artifact_ids: string | null;
   env_probes: string | null;
   origin: TaskOrigin;
@@ -122,6 +123,7 @@ export const toTask = (r: TaskRow): TaskRecord => ({
   budgetUsd: r.budget_usd,
   verificationCommands: json<string[]>(r.verification_commands),
   requireChanges: r.require_changes === 1,
+  readOnly: r.read_only === 1,
   referenceArtifactIds: json<string[]>(r.reference_artifact_ids),
   envProbes: json<EnvProbe[]>(r.env_probes ?? null),
   origin: r.origin,
@@ -172,6 +174,8 @@ const PATCH_COLUMNS: ReadonlyArray<[keyof TaskPatch, string, (v: unknown) => unk
   ['targetDirectory', 'target_directory', (v) => v],
   ['workspaceRoot', 'workspace_root', (v) => v],
   ['budgetUsd', 'budget_usd', (v) => v],
+  ['requireChanges', 'require_changes', (v) => (v ? 1 : 0)],
+  ['readOnly', 'read_only', (v) => (v ? 1 : 0)],
   ['referenceArtifactIds', 'reference_artifact_ids', (v) => (v ? JSON.stringify(v) : null)],
   ['envProbes', 'env_probes', (v) => (v ? JSON.stringify(v) : null)],
   ['note', 'note', (v) => v],

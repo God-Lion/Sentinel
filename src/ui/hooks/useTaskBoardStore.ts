@@ -390,7 +390,7 @@ export const useTaskBoardStore = create<TaskBoardStore>()((set, get) => {
         targetDirectory: input.targetDirectory ?? 'src',
         budgetUsd: input.budgetUsd ?? 25000,
         ...(input.verificationCommands?.length && { verificationCommands: input.verificationCommands }),
-        ...(input.requireChanges && { requireChanges: true }),
+        ...(input.requireChanges !== undefined && { requireChanges: input.requireChanges }),
         ...(input.referenceArtifactIds?.length && { referenceArtifactIds: [...new Set(input.referenceArtifactIds)] }),
         ...(input.assignee !== undefined && { assignee: input.assignee }),
         ...(input.priority !== undefined && { priority: input.priority }),

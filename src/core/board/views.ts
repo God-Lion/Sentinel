@@ -4,6 +4,7 @@ import type { TaskRecord } from './store.js';
 import type { BoardTask } from './types.js';
 import { OPERATOR_ORIGINS } from './limits.js';
 import { iso } from './helpers.js';
+import { requireChangesFor } from './defaults.js';
 
 /** A task as the API shows it. */
 export function toView(record: TaskRecord): BoardTask {
@@ -24,7 +25,8 @@ export function toView(record: TaskRecord): BoardTask {
     ...(record.workspaceRoot && { workspaceRoot: record.workspaceRoot }),
     budgetUsd: record.budgetUsd,
     ...(record.verificationCommands?.length && { verificationCommands: record.verificationCommands }),
-    ...(record.requireChanges && { requireChanges: true }),
+    ...(requireChangesFor(record) && { requireChanges: true }),
+    ...(record.readOnly && { readOnly: true }),
     ...(record.referenceArtifactIds?.length && { referenceArtifactIds: record.referenceArtifactIds }),
     ...(record.envProbes?.length && { envProbes: record.envProbes }),
     origin: record.origin,
@@ -61,7 +63,8 @@ export function toInitiative(task: TaskRecord): Record<string, unknown> {
     targetDirectory: task.targetDirectory,
     ...(task.workspaceRoot && { workspaceRoot: task.workspaceRoot }),
     ...(task.verificationCommands?.length && { verificationCommands: task.verificationCommands }),
-    ...(task.requireChanges && { requireChanges: true }),
+    ...(requireChangesFor(task) && { requireChanges: true }),
+    ...(task.readOnly && { readOnly: true }),
     ...(task.referenceArtifactIds?.length && { referenceArtifactIds: task.referenceArtifactIds }),
     // The team's pipeline is what runs without an assignee; only one agent on its own changes how the run is made
     ...(task.assignee?.kind === 'agent' && { assignee: task.assignee }),

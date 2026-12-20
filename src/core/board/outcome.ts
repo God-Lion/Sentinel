@@ -7,17 +7,20 @@ import { isProviderTrouble } from './failures.js';
 import { isEnvironmentBlocked, isPolicyOrElevationBlocked } from './env_probe.js';
 import { STOPPED_NOTE, MAX_ACTIVITY, MAX_STEP_SUMMARY } from './limits.js';
 import { messageOf, isCancelled, clip, stringifyOutput } from './helpers.js';
+import { requireChangesFor } from './defaults.js';
 import type { TaskResult, TaskStatus } from './types.js';
 import { SUSPENDED } from './limits.js';
 
-/** Where a task goes when its run ends, how to say so, and the write-up. */
+type Outcome = { status: TaskStatus; note: string; label: string; result?: TaskResult; transient?: boolean; envBlocked?: boolean; policyBlocked?: boolean };
+
+/** Where a task goes when a run ends, how to say so, and the write-up. */
 export function outcomeOf(
   task: TaskRecord,
   result: BoardLaunchResult,
   startedAt: number,
   now: number,
   stopped: boolean
-): { status: TaskStatus; note: string; label: string; result?: TaskResult; transient?: boolean; envBlocked?: boolean; policyBlocked?: boolean } {
+): Outcome {
   const waiting: TaskStatus = task.assignee ? 'todo' : 'backlog';
   if (result.error !== undefined) {
     if (stopped || isCancelled(result.error)) {
@@ -80,8 +83,25 @@ export function outcomeOf(
       return { status: 'failed', note: String(report.summary ?? 'The run failed.'), label: 'failed', result: built };
     }
     default:
-      return { status: 'done', note: String(report.summary ?? ''), label: 'completed', result: built };
+      return finishedOutcome(task, report, built);
   }
+}
+
+/**
+ * A run that finished without an error: done unless the task requires code changes and the run changed nothing.
+ * Even if an older run path let the gate pass, such a task cannot be marked done with no files to show for it.
+ */
+function finishedOutcome(task: TaskRecord, report: RunReport, built: TaskResult): Outcome {
+  const mutated = Array.isArray(report.mutatedFiles) ? report.mutatedFiles : undefined;
+  if (requireChangesFor(task) && mutated && mutated.length === 0) {
+    return {
+      status: 'failed',
+      note: 'No files were changed, but this task requires code changes. Its scope needs a person.',
+      label: 'failed',
+      result: built,
+    };
+  }
+  return { status: 'done', note: String(report.summary ?? ''), label: 'completed', result: built };
 }
 
 /** The write-up a card keeps: the report's deliverables, and the steps and activity the run's events show. */

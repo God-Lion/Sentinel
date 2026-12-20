@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
-import { setWorkspaceRoot, setRepoPath } from '../src/core/index.js';
+import { setWorkspaceRoot, setRepoPath, writeWorkspaceFile } from '../src/core/index.js';
 import { BoardService, useBoardService } from '../src/core/board/service.js';
 import { BoardStore } from '../src/core/board/store.js';
 import { buildPlannerInput } from '../src/core/board/planner.js';
@@ -146,6 +146,7 @@ describe('recall_context (the start of a run)', () => {
       runNode: async (target: any, input: any) => {
         if (target.handler) return { output: await target.handler(ctx, input) };
         prompts.push({ agent: target.name, prompt: String(input) });
+        if (target.name === 'SoftwareEngineerAgent') await writeWorkspaceFile('src/generated.ts', 'export const generated = true;\n');
         return { output: replyFor(target.name, `[${target.name}] done`) };
       },
     };

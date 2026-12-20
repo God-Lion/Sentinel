@@ -56,6 +56,16 @@ export function buildTaskUpdatePatch(
   if (body.workspaceRoot !== undefined) patch.workspaceRoot = textOf(body.workspaceRoot, 'workspaceRoot') ?? null;
   if (body.budgetUsd !== undefined) patch.budgetUsd = budgetOf(body.budgetUsd);
   if (body.referenceArtifactIds !== undefined) patch.referenceArtifactIds = listOf(body.referenceArtifactIds, 'referenceArtifactIds');
+  if (body.requireChanges !== undefined) {
+    const required = body.requireChanges === true;
+    patch.requireChanges = required;
+    patch.readOnly = !required;
+  }
+  if (body.readOnly !== undefined) {
+    const readOnly = body.readOnly === true;
+    patch.readOnly = readOnly;
+    if (readOnly) patch.requireChanges = false;
+  }
   if (body.envProbes !== undefined) patch.envProbes = parseEnvProbes(body.envProbes);
   if (body.assignee !== undefined) patch.assignee = resolveAssignee(task.app, body.assignee);
 

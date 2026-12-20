@@ -24,6 +24,7 @@ export function createBoardSchema(conn: Database.Database): void {
       budget_usd REAL NOT NULL,
       verification_commands TEXT,
       require_changes INTEGER NOT NULL DEFAULT 0,
+      read_only INTEGER NOT NULL DEFAULT 0,
       reference_artifact_ids TEXT,
       origin TEXT NOT NULL,
       created_by TEXT NOT NULL,
@@ -128,6 +129,7 @@ export function createBoardSchema(conn: Database.Database): void {
   const columns = conn.prepare('PRAGMA table_info(board_tasks)').all() as Array<{ name: string }>;
   if (!columns.some((c) => c.name === 'goal_id')) conn.exec('ALTER TABLE board_tasks ADD COLUMN goal_id TEXT');
   if (!columns.some((c) => c.name === 'env_probes')) conn.exec('ALTER TABLE board_tasks ADD COLUMN env_probes TEXT');
+  if (!columns.some((c) => c.name === 'read_only')) conn.exec('ALTER TABLE board_tasks ADD COLUMN read_only INTEGER NOT NULL DEFAULT 0');
   conn.exec('CREATE INDEX IF NOT EXISTS board_tasks_by_goal ON board_tasks (goal_id)');
 }
 

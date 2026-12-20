@@ -17,6 +17,8 @@ export interface TaskRecord {
   budgetUsd: number;
   verificationCommands: string[] | null;
   requireChanges: boolean;
+  /** A person explicitly waived the change requirement for this task. */
+  readOnly?: boolean;
   referenceArtifactIds: string[] | null;
   envProbes?: EnvProbe[] | null;
   origin: TaskOrigin;
@@ -97,6 +99,8 @@ export type TaskPatch = Partial<
     | 'targetDirectory'
     | 'workspaceRoot'
     | 'budgetUsd'
+    | 'requireChanges'
+    | 'readOnly'
     | 'referenceArtifactIds'
     | 'envProbes'
     | 'note'

@@ -142,6 +142,8 @@ describe('the reviewer in the godlion pipeline', () => {
 
   type Answer = (agent: string, prompt: string, nth: number) => unknown | Promise<unknown>;
 
+  /** Each engineer pass writes different bytes, so a second run in the same folder is not an accidental no-op. */
+  let writeSeq = 0;
   /** Agents answer from `answer` (JSON for objects); the engineer, when asked, writes `engineerWrites[nth]`. */
   function context(answer: Answer = () => undefined, engineerWrites: string[] = ['export const widgets = {};\n']) {
     const state = new Map<string, unknown>();
@@ -157,7 +159,8 @@ describe('the reviewer in the godlion pipeline', () => {
         seen.set(name, nth + 1);
         prompts.push({ agent: name, prompt: String(input) });
         if (name === 'SoftwareEngineerAgent' && engineerWrites.length > 0) {
-          await writeWorkspaceFile('src/widget.ts', engineerWrites[Math.min(nth, engineerWrites.length - 1)]);
+          const content = `${engineerWrites[Math.min(nth, engineerWrites.length - 1)]}// write ${++writeSeq}\n`;
+          await writeWorkspaceFile('src/widget.ts', content);
         }
         const said = await answer(name, String(input), nth);
         return { output: said === undefined ? replyFor(name, `[${name}] done`) : typeof said === 'string' ? said : JSON.stringify(said) };
@@ -245,10 +248,11 @@ describe('the reviewer in the godlion pipeline', () => {
     expect(out2.qualityGateResult?.reviewVerdict).toBe('skipped');
   });
 
-  it('is not asked when the engineer changed nothing, because there is nothing to review', async () => {
+  it('is not asked when the engineer changed nothing; the empty-diff gate fails the run instead', async () => {
     const t = context(() => undefined, []);
     const result = await godlion.executeInitiative(t.ctx, ask());
-    expect(result.status).toBe('EXECUTED_SUCCESSFULLY');
+    expect(result.status).toBe('FAILED_EXECUTION');
+    expect(result.qualityGateResult?.findings.join(' ')).toContain('No files were changed');
     expect(t.count('CodeReviewerAgent')).toBe(0);
     expect(result.qualityGateResult?.reviewVerdict).toBe('skipped');
   });

@@ -4,6 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import type { AddressInfo } from 'node:net';
 import { createServer, APP_HEADER } from '../src/core/server/index.js';
+import { setWorkspaceRoot, setRepoPath, writeWorkspaceFile } from '../src/core/index.js';
 import { godlion } from './support/apps.js';
 import { serafort } from './support/apps.js';
 
@@ -11,8 +12,13 @@ import { serafort } from './support/apps.js';
 let server: ReturnType<typeof createServer>;
 let base: string;
 let workspace: string;
-const godlionService = godlion.createInitiativeService({ runAgent: async (agent) => `[${agent.name}] ok` });
-const serafortService = serafort.createInitiativeService({ runAgent: async (agent) => `[${agent.name}] ok` });
+let writes = 0;
+const runAgent = async (agent: { name: string }) => {
+  if (agent.name === 'SoftwareEngineerAgent') await writeWorkspaceFile(`src/generated-${++writes}.ts`, `export const generated = ${writes};\n`);
+  return `[${agent.name}] ok`;
+};
+const godlionService = godlion.createInitiativeService({ runAgent });
+const serafortService = serafort.createInitiativeService({ runAgent });
 
 const call = (route: string, init: { method?: string; body?: unknown; app?: string } = {}) =>
   fetch(`${base}${route}`, {
@@ -31,6 +37,8 @@ async function result(res: Response): Promise<any> {
 
 beforeAll(async () => {
   workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'multi-app-'));
+  setWorkspaceRoot(workspace);
+  setRepoPath(workspace);
   server = createServer({
     apps: {
       godlion: { service: godlionService, catalog: () => godlion.catalog() },

@@ -14,6 +14,7 @@
 import { createHash } from 'node:crypto';
 import type { NewTaskRecord, TaskRecord } from './store.js';
 import type { Assignee, BoardSettings, TaskOrigin } from './types.js';
+import { requireChangesFor } from './defaults.js';
 
 /** What an agent (or the planner) asks for. Everything but the title and description is a suggestion the guards may overrule. */
 export interface TaskDraft {
@@ -149,7 +150,10 @@ export function sanitizeDraft(draft: TaskDraft, ctx: SanitizeContext): DraftReco
     // The parent's allowance is a ceiling, not something to grow
     budgetUsd: parent.budgetUsd,
     verificationCommands: null,
-    requireChanges: false,
+    // Inherit the parent's change requirement, otherwise default from who does it and what it asks for:
+    // a child of an engineering task may not drop the empty-diff rule.
+    requireChanges: requireChangesFor({ requireChanges: parent.requireChanges, readOnly: false, assignee, title, description }),
+    readOnly: false,
     referenceArtifactIds: sources.length > 0 ? sources : null,
     origin: ctx.origin,
     createdBy: ctx.createdBy,

@@ -299,6 +299,17 @@ describe('QualityGate: autonomous engineer and empty diffs', () => {
     expect(result.qualityGateResult?.filesChanged).toBe(0);
     expect(result.qualityGateResult?.remediationSummary).toContain('changed no files');
   });
+
+  it('fails an empty diff by default for change work, and honours a read-only waiver', async () => {
+    const changeWork = { ...baseInitiative, title: 'Add a health endpoint', description: 'Expose GET /health returning ok.' };
+    const failed = await executeInitiative(createMockContext(), changeWork);
+    expect(failed.status).toBe('FAILED_EXECUTION');
+    expect(failed.qualityGateResult?.findings.join(' ')).toContain('No files were changed');
+
+    const waived = await executeInitiative(createMockContext(), { ...changeWork, readOnly: true });
+    expect(waived.status).toBe('EXECUTED_SUCCESSFULLY');
+    expect(waived.qualityGateResult?.filesChanged).toBe(0);
+  });
 });
 
 describe('verification command allow-list', () => {

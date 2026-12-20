@@ -394,6 +394,7 @@ function goalParent(goal: GoalRecord): TaskRecord {
     budgetUsd: 25000,
     verificationCommands: null,
     requireChanges: false,
+    readOnly: false,
     referenceArtifactIds: null,
     origin: 'goal',
     createdBy: 'goal-planner',

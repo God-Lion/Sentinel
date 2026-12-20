@@ -5,7 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 import type { AddressInfo } from 'node:net';
 import type { LlmAgent } from '@google/adk';
-import { setWorkspaceRoot, setRepoPath } from '../src/core/index.js';
+import { setWorkspaceRoot, setRepoPath, writeWorkspaceFile } from '../src/core/index.js';
 import { createServer } from '../src/core/server/index.js';
 import { BoardStore } from '../src/core/board/store.js';
 import { BoardService } from '../src/core/board/service.js';
@@ -390,8 +390,10 @@ describe('end to end, on a server with a real gate', () => {
     workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'trust-ws-'));
     setWorkspaceRoot(workspace);
     setRepoPath(workspace);
+    let writes = 0;
     const runAgent = async (agent: LlmAgent) => {
       if (agent.name === 'TaskPlannerAgent') return JSON.stringify({ reasoning: 'Nothing is left open.', tasks: [] });
+      if (agent.name === 'SoftwareEngineerAgent') await writeWorkspaceFile(`src/generated-${++writes}.ts`, `export const generated = ${writes};\n`);
       return replyFor(agent.name, `[${agent.name}] ok`);
     };
     store = new BoardStore(':memory:');

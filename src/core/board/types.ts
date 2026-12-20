@@ -70,8 +70,10 @@ export interface BoardTask {
   budgetUsd: number;
   /** Allow-listed build/test commands the DevOps tier runs after the engineers finish. */
   verificationCommands?: string[];
-  /** Fail the QualityGate when the run changes no files. */
+  /** Fail the QualityGate when the run changes no files. Derived from the task when nobody said. */
   requireChanges?: boolean;
+  /** A person explicitly marked this task read-only: no file changes are expected of it. */
+  readOnly?: boolean;
   /** Artifacts the operator attached as reference material: the agents get their content with every turn of the run. */
   referenceArtifactIds?: string[];
   /** Optional pre-flight environment checks (DB port, local HTTP health, CLI binary). */
@@ -128,6 +130,7 @@ export interface NewBoardTask {
   budgetUsd?: number;
   verificationCommands?: string[];
   requireChanges?: boolean;
+  readOnly?: boolean;
   referenceArtifactIds?: string[];
   envProbes?: EnvProbe[];
 }
@@ -148,6 +151,8 @@ export type BoardTaskEdit = Partial<
     | 'targetDirectory'
     | 'workspaceRoot'
     | 'budgetUsd'
+    | 'requireChanges'
+    | 'readOnly'
     | 'referenceArtifactIds'
     | 'envProbes'
   >

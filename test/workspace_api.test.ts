@@ -5,7 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 import type { AddressInfo } from 'node:net';
 import type { LlmAgent } from '@google/adk';
-import { setWorkspaceRoot, setRepoPath } from '../src/core/index.js';
+import { setWorkspaceRoot, setRepoPath, writeWorkspaceFile } from '../src/core/index.js';
 import { createServer } from '../src/core/server/index.js';
 import { BoardStore } from '../src/core/board/store.js';
 import { WorkspaceStore } from '../src/core/workspace/store.js';
@@ -29,7 +29,12 @@ describe('/api/workspaces', () => {
     return { status: res.status, body: (await res.json()) as any };
   };
   const listen = async (services: { board?: boolean; workspaces?: boolean } = { board: true, workspaces: true }, allowedRoots: string[] = []) => {
-    const runAgent = async (agent: LlmAgent) => replyFor(agent.name, `[${agent.name}] ok`);
+    const runAgent = async (agent: LlmAgent) => {
+      if (agent.name === 'SoftwareEngineerAgent') {
+        await writeWorkspaceFile('src/generated.ts', 'export const generated = true;\n');
+      }
+      return replyFor(agent.name, `[${agent.name}] ok`);
+    };
     board = new BoardStore(':memory:');
     board.saveSettings({ autoDerive: false });
     workspaces = new WorkspaceStore(':memory:');
@@ -68,8 +73,8 @@ describe('/api/workspaces', () => {
     await new Promise((resolve) => server.close(resolve));
     board.close();
     workspaces.close();
-    await fs.rm(workspace, { recursive: true, force: true });
-    await fs.rm(outside, { recursive: true, force: true });
+    await fs.rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    await fs.rm(outside, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   it('answers 404, and connects as before, when the server keeps no workspaces', async () => {

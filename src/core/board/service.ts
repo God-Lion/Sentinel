@@ -29,6 +29,7 @@ import { claimantAlive, messageOf, asRecord, clip, titleFrom, newTaskId } from '
 import type { BoardLaunchResult, BoardLauncher, BoardServiceOptions, SettledEvent, AgentTaskView } from './contracts.js';
 import { openStatusOf, priorityOf, budgetOf, textOf, listOf, costLimitOf } from './input.js';
 import { toView, toInitiative, runCostUsd } from './views.js';
+import { isZeroDiffFailure } from './defaults.js';
 import { GoalDirector } from './goals.js';
 import { BacklogGrooming } from './grooming.js';
 import { outcomeOf } from './outcome.js';
@@ -299,7 +300,9 @@ export class BoardService {
         workspaceRoot: textOf(body.workspaceRoot, 'workspaceRoot') ?? null,
         budgetUsd: budgetOf(body.budgetUsd),
         verificationCommands: listOf(body.verificationCommands, 'verificationCommands'),
+        // An explicit `requireChanges: false` or `readOnly: true` is the operator's waiver; omitted derives.
         requireChanges: body.requireChanges === true,
+        readOnly: body.readOnly === true || body.requireChanges === false,
         referenceArtifactIds: listOf(body.referenceArtifactIds, 'referenceArtifactIds'),
         envProbes: parseEnvProbes(body.envProbes),
         origin: by?.origin ?? 'human',
@@ -794,6 +797,7 @@ export class BoardService {
         budgetUsd: typeof old.budgetUsd === 'number' && old.budgetUsd >= 0 ? old.budgetUsd : 25000,
         verificationCommands: Array.isArray(old.verificationCommands) ? old.verificationCommands.filter((c): c is string => typeof c === 'string') : null,
         requireChanges: old.requireChanges === true,
+        readOnly: old.readOnly === true,
         referenceArtifactIds: Array.isArray(old.referenceArtifactIds) ? old.referenceArtifactIds.filter((c): c is string => typeof c === 'string') : null,
         origin: 'import',
         createdBy: 'operator',
@@ -1005,8 +1009,32 @@ export class BoardService {
     // behind, like the changes it made
     this.notifySettled({ taskId: id, outcome: done.label, trigger, transient: done.transient === true, ...(done.envBlocked && { envBlocked: true }) });
     const ranToAnEnd = result.error === undefined && (done.label === 'completed' || done.label === 'failed');
-    this.flushProposals(id, runId, ranToAnEnd);
-    if (ranToAnEnd) await this.deriveFollowUps(id, runId, startedAt, done.label === 'completed' ? 'completed' : 'failed', result.report);
+    await this.settleFollowUps(id, runId, startedAt, task, done.label, ranToAnEnd, result.report);
+  }
+
+  /**
+   * What follows a settled run: its queued proposals and the planner's follow-up work. A run that failed having changed
+   * no files is a scope problem, not a seed for more work: its proposals are dropped and the planner is not asked.
+   */
+  private async settleFollowUps(
+    id: string,
+    runId: number,
+    startedAt: number,
+    task: TaskRecord,
+    label: string,
+    ranToAnEnd: boolean,
+    report: RunReport | undefined
+  ): Promise<void> {
+    // Also catches an older run path that reported success but left no files: the outcome still marks it failed.
+    const zeroDiffFailure =
+      isZeroDiffFailure(report) || (label === 'failed' && Array.isArray(report?.mutatedFiles) && report.mutatedFiles.length === 0);
+    this.flushProposals(id, runId, ranToAnEnd && !zeroDiffFailure);
+    if (!ranToAnEnd) return;
+    if (zeroDiffFailure) {
+      this.log('warn', `no follow-up work derived for '${task.title}' (${id}): the run changed no files, so its scope needs a person.`);
+      return;
+    }
+    await this.deriveFollowUps(id, runId, startedAt, label === 'completed' ? 'completed' : 'failed', report);
   }
 
   /**
@@ -1020,6 +1048,7 @@ export class BoardService {
     const plan = this.launcher.planFollowUps;
     const parent = this.store.get(id);
     if (!settings.autoDerive || !plan || !parent || !report) return;
+    if (isZeroDiffFailure(report)) return;
 
     const limits = (askedThisRun: number, duplicate?: TaskRecord) =>
       checkCreate({

@@ -153,11 +153,23 @@ describe('turning a draft into a task', () => {
 
   it('never carries a delegation, and takes nothing the parent was scripted with', () => {
     const task = sanitizeDraft(draft, context());
-    // The parent had autonomous, verification commands, requireChanges and references: none of it passes to a child
+    // The parent had autonomous, verification commands and references: none of it passes to a child
     expect(task.autonomous).toBe(false);
     expect(task.verificationCommands).toBeNull();
-    expect(task.requireChanges).toBe(false);
     expect(task.referenceArtifactIds).toBeNull();
+    // Its change requirement does: a child of engineering work cannot drop the empty-diff rule
+    expect(task.requireChanges).toBe(true);
+  });
+
+  it('defaults the change requirement from who does the work and what it asks for', () => {
+    const unset = context({ parent: parent({ requireChanges: false }) });
+    // Code-writing work must change files even when the parent did not say so
+    expect(sanitizeDraft(draft, unset).requireChanges).toBe(true);
+    expect(sanitizeDraft({ ...draft, assignee: 'software-engineer' }, unset).requireChanges).toBe(true);
+    // A review or an audit does not, and is never read-only by inheritance
+    const review = { title: 'Review the health endpoint', description: 'Audit the current implementation and report findings' };
+    expect(sanitizeDraft(review, unset).requireChanges).toBe(false);
+    expect(sanitizeDraft(review, unset).readOnly).toBe(false);
   });
 
   it('may raise the Co-CEO gate and never lower it', () => {

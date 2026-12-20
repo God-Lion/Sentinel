@@ -4,7 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import type { LlmAgent } from '@google/adk';
 import { parseWorkflow, runWorkflow, type WorkflowHost } from '../src/core/index.js';
-import { setWorkspaceRoot, setRepoPath } from '../src/core/index.js';
+import { setWorkspaceRoot, setRepoPath, writeWorkspaceFile } from '../src/core/index.js';
 import {
   askStructured,
   extractJson,
@@ -272,10 +272,14 @@ describe('handoffs in the godlion pipeline', () => {
   const SPEC = { interfaceSpecifications: 'Modules: auth/passkey.ts', engineeringDirectives: ['Put the ceremony in auth/passkey.ts'] };
   const DESIGN = { themeTokens: { spec: 'DESIGN-SPEC two-column', primary: '#0052CC' }, componentGuidelines: ['Label every icon button'] };
 
+  let writes = 0;
   function recorder(answers: Record<string, unknown> = {}) {
     const calls: Array<{ agent: string; prompt: string }> = [];
     const runAgent = async (agent: LlmAgent, prompt: string) => {
       calls.push({ agent: agent.name, prompt });
+      if (agent.name === 'SoftwareEngineerAgent') {
+        await writeWorkspaceFile(`src/generated-${++writes}.ts`, `export const generated = ${writes};\n`);
+      }
       const canned: Record<string, unknown> = { ProductManagerAgent: PRD, SystemArchitectAgent: SPEC, UxUiDesignerAgent: DESIGN, ...answers };
       const answer = canned[agent.name];
       return answer === undefined ? `[${agent.name}] done` : typeof answer === 'string' ? answer : JSON.stringify(answer);

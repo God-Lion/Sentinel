@@ -4,7 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import type { AddressInfo } from 'node:net';
 import type { LlmAgent } from '@google/adk';
-import { setWorkspaceRoot, setRepoPath } from '../src/core/index.js';
+import { setWorkspaceRoot, setRepoPath, writeWorkspaceFile } from '../src/core/index.js';
 import { createServer } from '../src/core/server/index.js';
 import { BoardStore } from '../src/core/board/store.js';
 import { boardCreateTaskTool } from '../src/core/board/tools.js';
@@ -43,6 +43,8 @@ describe('/api/board', () => {
   /** What the task planner says (as the text of its reply), and what it was asked. */
   let plannerSays: string | undefined;
   const plannerAsked: string[] = [];
+  /** Each run must leave a change behind when it requires one, as a real engineer does. */
+  let writes = 0;
   /** What the goal planner says (the text of its reply) each time it is asked, and what it was asked. */
   const goalPlannerSays: string[] = [];
   const goalPlannerAsked: string[] = [];
@@ -60,6 +62,9 @@ describe('/api/board', () => {
       }
       if (hold) await hold;
       await during?.(agent.name);
+      if (agent.name === 'SoftwareEngineerAgent') {
+        await writeWorkspaceFile(`src/generated-${++writes}.ts`, `export const generated = ${writes};\n`);
+      }
       return replyFor(agent.name, `[${agent.name}] ok`);
     };
     store = new BoardStore(':memory:');
@@ -83,6 +88,7 @@ describe('/api/board', () => {
     setWorkspaceRoot(workspace);
     setRepoPath(workspace);
     asked.length = 0;
+    writes = 0;
     hold = undefined;
     during = undefined;
     plannerSays = undefined;
@@ -96,7 +102,7 @@ describe('/api/board', () => {
     release?.();
     await new Promise((resolve) => server.close(resolve));
     store.close();
-    await fs.rm(workspace, { recursive: true, force: true });
+    await fs.rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   const blockAgents = () => {

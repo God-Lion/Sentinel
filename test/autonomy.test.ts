@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
-import { setWorkspaceRoot, setRepoPath, setVerificationExecutor } from '../src/core/index.js';
+import { setWorkspaceRoot, setRepoPath, setVerificationExecutor, writeWorkspaceFile } from '../src/core/index.js';
 import { godlion, serafort } from './support/apps.js';
 import { replyFor } from './support/replies.js';
 
@@ -15,6 +15,7 @@ const SUSPENDED = 'SUSPENDED_AWAITING_CO_CEO_DECISION';
 
 type Answer = (agent: string, prompt: string) => unknown | Promise<unknown>;
 
+let generated = 0;
 /** A context whose agents answer from `answer` (anything not a string is sent as JSON); records who was asked, in order. */
 function context(answer: Answer = () => undefined, initialState: Record<string, unknown> = {}) {
   const state = new Map<string, unknown>(Object.entries(initialState));
@@ -25,6 +26,10 @@ function context(answer: Answer = () => undefined, initialState: Record<string, 
     runNode: async (target: any, input: any) => {
       if (target.handler) return { output: await target.handler(ctx, input) };
       prompts.push({ agent: target.name, prompt: String(input) });
+      // An engineer turn leaves a change behind, as a real one must for a change-requiring run
+      if (target.name === 'SoftwareEngineerAgent') {
+        await writeWorkspaceFile(`src/generated-${++generated}.ts`, `export const generated = ${generated};\n`);
+      }
       const said = await answer(target.name, String(input));
       return { output: said === undefined ? replyFor(target.name, `[${target.name}] done`) : typeof said === 'string' ? said : JSON.stringify(said) };
     },

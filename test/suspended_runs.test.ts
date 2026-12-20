@@ -4,7 +4,7 @@ process.env.PIPELINE_ALLOWED_ROOTS = '*';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { setWorkspaceRoot, setRepoPath } from '../src/core/index.js';
+import { setWorkspaceRoot, setRepoPath, writeWorkspaceFile } from '../src/core/index.js';
 import { BUILTIN_PROFILES_DIR } from '../src/core/app/profile.js';
 import { ProfileManager } from '../src/core/server/profile_manager.js';
 import { SuspendedRunDB, deserializeRunStore, serializeRunStore, suspendedRunsFromEnv, type SuspendedRuns } from '../src/core/server/suspended_runs.js';
@@ -41,7 +41,15 @@ const initiative = (initiativeId: string, overrides: Record<string, unknown> = {
 /** A model that answers every agent, in the shape its stage asks for, and remembers who was asked. */
 function model() {
   const asked: string[] = [];
-  return { asked, runAgent: async (agent: { name: string }) => (asked.push(agent.name), replyFor(agent.name, `[${agent.name}] ok`)) };
+  let writes = 0;
+  return {
+    asked,
+    runAgent: async (agent: { name: string }) => {
+      asked.push(agent.name);
+      if (agent.name === 'SoftwareEngineerAgent') await writeWorkspaceFile(`src/generated-${++writes}.ts`, `export const generated = ${writes};\n`);
+      return replyFor(agent.name, `[${agent.name}] ok`);
+    },
+  };
 }
 
 describe('serializing a run', () => {

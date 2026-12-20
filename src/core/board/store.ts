@@ -235,12 +235,12 @@ export class BoardStore {
       .prepare(
         `INSERT INTO board_tasks (
            id, app, title, description, status, assignee, priority, high_impact, autonomous, target_directory, workspace_root,
-           budget_usd, verification_commands, require_changes, reference_artifact_ids, env_probes, origin, created_by, parent_task_id,
+           budget_usd, verification_commands, require_changes, read_only, reference_artifact_ids, env_probes, origin, created_by, parent_task_id,
            root_task_id, depth, source_artifact_ids, fingerprint, created_by_run_id, goal_id, note, result, artifact_ids, tokens_spent,
            cost_usd, started_at, finished_at, created_at, updated_at, revision
          ) VALUES (
            @id, @app, @title, @description, @status, @assignee, @priority, @highImpact, @autonomous, @targetDirectory, @workspaceRoot,
-           @budgetUsd, @verificationCommands, @requireChanges, @referenceArtifactIds, @envProbes, @origin, @createdBy, @parentTaskId,
+           @budgetUsd, @verificationCommands, @requireChanges, @readOnly, @referenceArtifactIds, @envProbes, @origin, @createdBy, @parentTaskId,
            @rootTaskId, @depth, @sourceArtifactIds, @fingerprint, @createdByRunId, @goalId, @note, @result, @artifactIds, @tokensSpent,
            @costUsd, @startedAt, @finishedAt, @createdAt, @now, @revision
          )`
@@ -260,6 +260,7 @@ export class BoardStore {
         budgetUsd: task.budgetUsd,
         verificationCommands: task.verificationCommands ? JSON.stringify(task.verificationCommands) : null,
         requireChanges: task.requireChanges ? 1 : 0,
+        readOnly: task.readOnly ? 1 : 0,
         referenceArtifactIds: task.referenceArtifactIds ? JSON.stringify(task.referenceArtifactIds) : null,
         envProbes: task.envProbes ? JSON.stringify(task.envProbes) : null,
         origin: task.origin,

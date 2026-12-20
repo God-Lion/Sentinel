@@ -260,6 +260,8 @@ export const InitiativeSchema = z.object({
   verificationSubDirectory: z.string().optional(),
   /** When true, a run that changes no files fails the QualityGate instead of passing on an empty diff. */
   requireChanges: z.boolean().optional(),
+  /** The operator explicitly waived the change requirement for this run (a review, an analysis, a read-only look). */
+  readOnly: z.boolean().optional(),
   /** Artifacts (PRD, blueprint, design...) the operator attached as reference material; their content is put in front of every agent turn. */
   referenceArtifactIds: z.array(z.string()).max(8).optional(),
   /** One agent to run the task on its own (see `AssigneeSchema`). Absent: the team's pipeline runs it. */
