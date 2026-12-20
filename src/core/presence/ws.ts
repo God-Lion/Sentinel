@@ -26,6 +26,7 @@ import type { Duplex } from 'node:stream';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 import type { ApiAuthenticator } from '../server/api_auth.js';
 import { admitUpgrade, refuseUpgrade as refuse, routeUpgrade } from '../server/upgrade.js';
+import { registerServerDisposer } from '../subsystems/registry.js';
 import { CHATTER_KINDS, type Happening } from './bus.js';
 import { getPresence, type PresenceRuntime } from './runtime.js';
 
@@ -234,7 +235,7 @@ export function attachPresenceSocket(server: http.Server, options: PresenceSocke
     for (const client of [...clients]) client.socket.close(1001, 'server stopping');
     wss.close();
   };
-  server.on('close', close);
+  registerServerDisposer(server, 'presence-ws', close, 'feature');
 
   return {
     get clients() {

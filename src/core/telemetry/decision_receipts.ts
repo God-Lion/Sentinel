@@ -71,6 +71,7 @@ const toReceipt = (r: ReceiptRow): DecisionReceipt => ({
 
 export class DecisionReceiptStore {
   private conn: Database.Database | null = null;
+  private cachedCount: number | null = null;
   private sincePrune = 0;
 
   constructor(
@@ -105,44 +106,68 @@ export class DecisionReceiptStore {
   close(): void {
     this.conn?.close();
     this.conn = null;
+    this.invalidateCaches();
+  }
+
+  invalidateCaches(): void {
+    this.cachedCount = null;
+    this.sincePrune = 0;
+  }
+
+  count(): number {
+    if (this.cachedCount !== null) return this.cachedCount;
+    const n = (this.db.prepare('SELECT COUNT(*) AS n FROM decision_receipts').get() as { n: number }).n;
+    this.cachedCount = n;
+    return n;
   }
 
   record(input: DecisionReceiptInput): DecisionReceipt {
     const createdAt = input.createdAt ?? new Date().toISOString();
     const artifactHash = input.artifactHash?.trim() || hashArtifactSummary(input.artifactSummary);
     const durationMs = Math.max(0, Math.round(input.durationMs ?? 0));
-    const info = this.db
-      .prepare(
-        `INSERT INTO decision_receipts (run_id, run_epoch, profile, model, trust_tier, gate_result, artifact_hash, duration_ms, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        input.runId,
-        input.runEpoch ?? null,
-        input.profile,
-        input.model,
-        input.trustTier ?? null,
-        input.gateResult,
+    const tx = this.db.transaction(() => {
+      const info = this.db
+        .prepare(
+          `INSERT INTO decision_receipts (run_id, run_epoch, profile, model, trust_tier, gate_result, artifact_hash, duration_ms, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          input.runId,
+          input.runEpoch ?? null,
+          input.profile,
+          input.model,
+          input.trustTier ?? null,
+          input.gateResult,
+          artifactHash,
+          durationMs,
+          createdAt
+        );
+      return {
+        id: Number(info.lastInsertRowid),
+        runId: input.runId,
+        runEpoch: input.runEpoch ?? null,
+        profile: input.profile,
+        model: input.model,
+        trustTier: input.trustTier ?? null,
+        gateResult: input.gateResult,
         artifactHash,
         durationMs,
-        createdAt
-      );
+        createdAt,
+      };
+    });
+    let receipt: DecisionReceipt;
+    try {
+      receipt = tx();
+    } catch (err) {
+      this.invalidateCaches();
+      throw err;
+    }
+    if (this.cachedCount !== null) this.cachedCount += 1;
     if (++this.sincePrune >= 250) {
       this.sincePrune = 0;
       this.prune();
     }
-    return {
-      id: Number(info.lastInsertRowid),
-      runId: input.runId,
-      runEpoch: input.runEpoch ?? null,
-      profile: input.profile,
-      model: input.model,
-      trustTier: input.trustTier ?? null,
-      gateResult: input.gateResult,
-      artifactHash,
-      durationMs,
-      createdAt,
-    };
+    return receipt;
   }
 
   recent(options: { runId?: string; profile?: string; limit?: number } = {}): DecisionReceipt[] {
@@ -166,16 +191,29 @@ export class DecisionReceiptStore {
   }
 
   prune(nowMs: number = Date.now()): number {
-    let deleted = 0;
-    const cutoff = this.db
-      .prepare('SELECT id FROM decision_receipts ORDER BY id DESC LIMIT 1 OFFSET ?')
-      .get(this.maxRows) as { id: number } | undefined;
-    if (cutoff) {
-      deleted += this.db.prepare('DELETE FROM decision_receipts WHERE id <= ?').run(cutoff.id).changes;
+    const tx = this.db.transaction(() => {
+      let deleted = 0;
+      const cutoff = this.db
+        .prepare('SELECT id FROM decision_receipts ORDER BY id DESC LIMIT 1 OFFSET ?')
+        .get(this.maxRows) as { id: number } | undefined;
+      if (cutoff) {
+        deleted += this.db.prepare('DELETE FROM decision_receipts WHERE id <= ?').run(cutoff.id).changes;
+      }
+      if (this.maxAgeDays > 0) {
+        const cutoffIso = new Date(nowMs - this.maxAgeDays * DAY_MS).toISOString();
+        deleted += this.db.prepare('DELETE FROM decision_receipts WHERE created_at < ?').run(cutoffIso).changes;
+      }
+      return deleted;
+    });
+    let deleted: number;
+    try {
+      deleted = tx();
+    } catch (err) {
+      this.invalidateCaches();
+      throw err;
     }
-    if (this.maxAgeDays > 0) {
-      const cutoffIso = new Date(nowMs - this.maxAgeDays * DAY_MS).toISOString();
-      deleted += this.db.prepare('DELETE FROM decision_receipts WHERE created_at < ?').run(cutoffIso).changes;
+    if (deleted > 0) {
+      this.cachedCount = this.cachedCount !== null ? Math.max(0, this.cachedCount - deleted) : null;
     }
     return deleted;
   }

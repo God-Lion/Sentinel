@@ -8,6 +8,7 @@
  * - Queue depth is bounded (`PIPELINE_OFFLOAD_MAX_QUEUE`, default 128); when saturated, jobs degrade cleanly to in-process execution.
  */
 import { createHash } from 'node:crypto';
+import vm from 'node:vm';
 import { Worker } from 'node:worker_threads';
 import {
   getDynamicSecretsSnapshot,
@@ -24,6 +25,7 @@ const INLINE_WORKER_SCRIPT = `
 'use strict';
 const { parentPort } = require('node:worker_threads');
 const { createHash } = require('node:crypto');
+const vm = require('node:vm');
 
 const REDACTED_MARKER = '[REDACTED]';
 const SENSITIVE_KEY_PATTERN = /authorization|bearer|token|password|secret|credential|api_?key|private_?key|jwt|connection_?string|passphrase/i;
@@ -79,6 +81,19 @@ parentPort.on('message', (job) => {
     if (job.op === 'sanitize') {
       const result = redact(job.payload, job.options, job.dynamicSecrets || []);
       parentPort.postMessage({ id: job.id, ok: true, result });
+      return;
+    }
+    if (job.op === 'validate_script') {
+      try {
+        new vm.Script(String(job.source || ''), { filename: String(job.filename || 'widget.js') });
+        parentPort.postMessage({ id: job.id, ok: true, result: { valid: true } });
+      } catch (syntaxErr) {
+        parentPort.postMessage({
+          id: job.id,
+          ok: true,
+          result: { valid: false, error: syntaxErr && syntaxErr.message ? syntaxErr.message : String(syntaxErr) },
+        });
+      }
       return;
     }
     parentPort.postMessage({ id: job.id, ok: false, error: 'Unknown worker op: ' + job.op });
@@ -300,6 +315,48 @@ export async function hashSha256Async(
   } catch {
     pool.noteInlineFallback();
     return createHash('sha256').update(data).digest('hex');
+  }
+}
+
+export interface ScriptValidationResult {
+  valid: boolean;
+  error?: string;
+  offloaded: boolean;
+}
+
+function validateScriptInline(source: string, filename: string): ScriptValidationResult {
+  try {
+    new vm.Script(source, { filename });
+    return { valid: true, offloaded: false };
+  } catch (err) {
+    return { valid: false, error: err instanceof Error ? err.message : String(err), offloaded: false };
+  }
+}
+
+/**
+ * Validates JavaScript syntax without executing code, offloading large scripts
+ * (>= `PIPELINE_OFFLOAD_MIN_BYTES`) to the bounded worker pool.
+ */
+export async function validateScriptSyntaxAsync(
+  source: string,
+  options?: { filename?: string; forceWorker?: boolean }
+): Promise<ScriptValidationResult> {
+  const filename = options?.filename ?? 'widget.js';
+  const bytes = Buffer.byteLength(source, 'utf8');
+  if (!pool.shouldOffload(bytes, options?.forceWorker) || !pool.canEnqueue()) {
+    pool.noteInlineFallback();
+    return validateScriptInline(source, filename);
+  }
+  try {
+    const res = await pool.submit<{ valid: boolean; error?: string }>({
+      op: 'validate_script',
+      source,
+      filename,
+    });
+    return { ...res, offloaded: true };
+  } catch {
+    pool.noteInlineFallback();
+    return validateScriptInline(source, filename);
   }
 }
 

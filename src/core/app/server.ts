@@ -12,6 +12,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { resolveAllowedRoots } from '../server/allowed_roots.js';
 import { DEFAULT_PORT, startServer } from '../server/index.js';
+import { registerServerDisposer } from '../subsystems/registry.js';
 import { getSharedHandoffBus } from '../chat/handoff_bus.js';
 import { checkpointDatabase, getDbDir } from '../utils/sqlite_file.js';
 import { ProfileManager, type ProfileManagerOptions } from '../server/profile_manager.js';
@@ -143,10 +144,15 @@ export function startProfileServer(options: ProfileManagerOptions & { port?: num
     port: options.port ??Number(process.env.SERVER_PORT || process.env[`${primaryPrefix}_SERVER_PORT`] || DEFAULT_PORT),
   });
   // The runtime's timer and stores end with the server
-  server.on('close', () => {
-    useA2ARuntime(undefined);
-    a2a.stop();
-  });
+  registerServerDisposer(
+    server,
+    'a2a-runtime',
+    () => {
+      useA2ARuntime(undefined);
+      a2a.stop();
+    },
+    'feature'
+  );
   return server;
 }
 

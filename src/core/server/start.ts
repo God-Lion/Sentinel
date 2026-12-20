@@ -22,6 +22,7 @@ import { assertProductionSecurityBoundaries } from '../security/provenance.js';
 import { DEFAULT_PORT, createServer } from './index.js';
 import { InitiativeService, describeLlm } from './initiative_service.js';
 import { sharedGitHubAuthMonitor } from '../daemon/github_auth_guard.js';
+import { ensureServerSubsystemRegistry } from '../subsystems/registry.js';
 
 export interface StartServerOptions {
   /** The one application to host. Give this, or `apps`. */
@@ -138,6 +139,7 @@ export function startServer(options: StartServerOptions): http.Server {
 
   // Runs whose task names no folder work in the one connected last, not in the default workspace, also right after a restart
   const restoredRoot = options.workspaces ? restoreWorkspaceRoot(options.workspaces, banner.map((b) => b.allowedRoots)) : undefined;
+  const subsystems = ensureServerSubsystemRegistry(server);
 
   server.listen(port, '127.0.0.1', () => {
     const addr = server.address();
@@ -146,7 +148,9 @@ export function startServer(options: StartServerOptions): http.Server {
     try {
       const lease = acquireServerLease({ port: boundPort, command: process.argv.join(' '), force: true });
       leaseInstanceId = lease.instanceId;
-      server.once('close', () => releaseServerLease(leaseInstanceId));
+      subsystems.registerDisposer('server-lease', () => {
+        releaseServerLease(leaseInstanceId);
+      }, 'server');
     } catch {
       // Non-fatal in read-only or ephemeral test environments
     }
@@ -243,20 +247,21 @@ export function startServer(options: StartServerOptions): http.Server {
       });
     };
 
-    if (options.onDrain) {
-      void runBoundedDrain(options.onDrain, drainGraceMs)
-        .then(({ timedOut, elapsedMs, budgetMs }) => {
-          if (timedOut) {
-            console.warn(`[ServerDrain] onDrain checkpoint flush timed out after ${elapsedMs}ms (budget=${budgetMs}ms); proceeding to close sockets.`);
-          }
-        })
-        .catch((err) => {
-          console.warn(`[ServerDrain] Checkpoint flush hook error: ${err instanceof Error ? err.message : String(err)}`);
-        })
-        .finally(finishClose);
-    } else {
-      finishClose();
-    }
+    const runDrainHooks = async (signalObj: AbortSignal) => {
+      await subsystems.drainAll(signalObj);
+      if (options.onDrain) await options.onDrain(signalObj);
+    };
+
+    void runBoundedDrain(runDrainHooks, drainGraceMs)
+      .then(({ timedOut, elapsedMs, budgetMs }) => {
+        if (timedOut) {
+          console.warn(`[ServerDrain] onDrain checkpoint flush timed out after ${elapsedMs}ms (budget=${budgetMs}ms); proceeding to close sockets.`);
+        }
+      })
+      .catch((err) => {
+        console.warn(`[ServerDrain] Checkpoint flush hook error: ${err instanceof Error ? err.message : String(err)}`);
+      })
+      .finally(finishClose);
   };
 
   const onSigterm = () => initiateDrain('SIGTERM');
@@ -266,12 +271,16 @@ export function startServer(options: StartServerOptions): http.Server {
     process.once('SIGINT', onSigint);
   }
 
-  server.on('close', () => {
-    process.removeListener('SIGTERM', onSigterm);
-    process.removeListener('SIGINT', onSigint);
-    sharedGitHubAuthMonitor.stop();
-    // Anything the shutdown prints still lands in the file; give it a moment to be written before the console is released
-    void logWriter.flush().finally(stopConsoleLog);
-  });
+  subsystems.registerDisposer(
+    'start-server-teardown',
+    () => {
+      process.removeListener('SIGTERM', onSigterm);
+      process.removeListener('SIGINT', onSigint);
+      sharedGitHubAuthMonitor.stop();
+      // Anything the shutdown prints still lands in the file; give it a moment to be written before the console is released
+      void logWriter.flush().finally(stopConsoleLog);
+    },
+    'server'
+  );
   return server;
 }

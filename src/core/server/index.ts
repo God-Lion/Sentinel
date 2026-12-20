@@ -126,6 +126,8 @@ import { getSharedDaemon } from '../daemon/index.js';
 import type { ApiAuthenticator } from './api_auth.js';
 import { getEntity, metaRoutineStore, translateEventToThought } from '../entity/index.js';
 import { getDbDir } from '../utils/sqlite_file.js';
+import { ensureServerSubsystemRegistry } from '../subsystems/registry.js';
+import { registerSupportingSubsystems } from '../subsystems/supporting.js';
 
 /** The port the API listens on (`SERVER_PORT`; a profile's own `<PREFIX>_SERVER_PORT` is honoured when it is unset). */
 export const DEFAULT_PORT = envInt('SERVER_PORT', 8787);
@@ -568,6 +570,12 @@ export function createServer(target: InitiativeService | HostedApps | AppDirecto
     })
   );
 
+  const subsystems = ensureServerSubsystemRegistry(server);
+  registerSupportingSubsystems(subsystems, {
+    trust,
+    workspaceStore: services.workspaces?.store,
+  });
+
   // The entity's whole cognitive stream (heartbeat, dreams, reflection, perception as well as run thoughts) goes to the file too
   const stopThoughtLog = logWriter ? entity.monologue.onThought((thought) => logWriter.writeThought({ ...thought, at: thought.timestamp })) : undefined;
   // Runs the board did not launch (a person at the UI, a schedule, the entity's own routines) spend from the same daily budget: the
@@ -587,63 +595,98 @@ export function createServer(target: InitiativeService | HostedApps | AppDirecto
         costUsd: runCostUsd(e.usage, budget.settings().usdPerMillionTokens),
       });
     });
-    server.on('close', stopSpend);
+    subsystems.registerDisposer('board-external-spend', stopSpend, 'telemetry');
   }
-  server.on('close', () => {
-    ledgerListeners.forEach((stop) => stop());
-    stopThoughtLog?.();
-    entity.stopHeartbeat();
-    // Before the idle store closes below: a live graph refresh writes its time there
-    void presence?.stop();
-    void primer?.stop();
-    home?.stop();
-    trust?.close();
-    closeDecisionReceiptStore();
-  });
+  subsystems.registerDisposer(
+    'server-core-resources',
+    () => {
+      ledgerListeners.forEach((stop) => stop());
+      stopThoughtLog?.();
+      entity.stopHeartbeat();
+      // Before the idle store closes below: a live graph refresh writes its time there
+      void presence?.stop();
+      void primer?.stop();
+      home?.stop();
+      trust?.close();
+      closeDecisionReceiptStore();
+    },
+    'server'
+  );
   serveSockets(server, { presence, gateway: channelsGateway, authenticate: services.apiAuth });
   if (scheduler && services.schedules?.autoStart !== false) {
-    server.on('listening', () => scheduler.start());
-    server.on('close', () => scheduler.stop());
+    subsystems.registerLifecycle(
+      'scheduler',
+      {
+        start: () => scheduler.start(),
+        dispose: () => scheduler.stop(),
+      },
+      'feature'
+    );
   }
   // What the last shutdown left running, or waiting for a decision that can no longer come, is closed once the server is up. This
   // does not wait for Autopilot's lease: a lease from a process that was just killed lasts a minute, and a dead run must not show as running that long
   if (board) {
-    server.on('listening', () => {
-      void Promise.resolve()
-        .then(async () => {
-          board.reconcile();
-          if (process.env.VITEST) return;
-          const bStore = services.board?.store;
-          const activeTaskIds = new Set([
-            ...(bStore?.running().map((t) => t.id) ?? []),
-            ...(bStore?.awaitingApproval().map((t) => t.id) ?? []),
-          ]);
-          const reaped = await reapOrphanedWorktrees(getWorkspaceRoot(), { activeTaskIds });
-          if (reaped.removedWorktrees.length > 0 || reaped.removedBranches.length > 0) {
-            logWriter?.write({
-              level: 'info',
-              component: 'Worktree',
-              message:
-                `Reaped ${reaped.removedWorktrees.length} orphaned worktree(s) and ${reaped.removedBranches.length} empty branch(es)` +
-                (reaped.keptBranchesWithCommits.length > 0 ? ` (kept ${reaped.keptBranchesWithCommits.length} branch(es) with commits)` : ''),
-            });
-          }
-        })
-        .catch(() => undefined);
-    });
+    subsystems.registerLifecycle(
+      'board-reconcile',
+      {
+        start: () => {
+          void Promise.resolve()
+            .then(async () => {
+              board.reconcile();
+              if (process.env.VITEST) return;
+              const bStore = services.board?.store;
+              const activeTaskIds = new Set([
+                ...(bStore?.running().map((t) => t.id) ?? []),
+                ...(bStore?.awaitingApproval().map((t) => t.id) ?? []),
+              ]);
+              const reaped = await reapOrphanedWorktrees(getWorkspaceRoot(), { activeTaskIds });
+              if (reaped.removedWorktrees.length > 0 || reaped.removedBranches.length > 0) {
+                logWriter?.write({
+                  level: 'info',
+                  component: 'Worktree',
+                  message:
+                    `Reaped ${reaped.removedWorktrees.length} orphaned worktree(s) and ${reaped.removedBranches.length} empty branch(es)` +
+                    (reaped.keptBranchesWithCommits.length > 0 ? ` (kept ${reaped.keptBranchesWithCommits.length} branch(es) with commits)` : ''),
+                });
+              }
+            })
+            .catch(() => undefined);
+        },
+      },
+      'workspace'
+    );
   }
   if (autopilot && services.board?.autoStart !== false) {
-    server.on('listening', () => autopilot.start());
-    server.on('close', () => autopilot.stop());
+    subsystems.registerLifecycle(
+      'autopilot',
+      {
+        start: () => autopilot.start(),
+        dispose: () => autopilot.stop(),
+      },
+      'feature'
+    );
   }
   if (idleWork) {
-    server.on('listening', () => idleWork.start());
-    // The idle-state database is closed once the jobs that use it have stopped: an open file also blocks removing it on Windows
-    server.on('close', () => void idleWork.stop().finally(() => idleStore?.close()));
+    subsystems.registerLifecycle(
+      'idle-work',
+      {
+        start: () => idleWork.start(),
+        // The idle-state database is closed once the jobs that use it have stopped: an open file also blocks removing it on Windows
+        dispose: () => void idleWork.stop().finally(() => idleStore?.close()),
+      },
+      'runtime'
+    );
   }
   if (channelsGateway && channelsConfig?.autoStart !== false) {
-    server.on('listening', () => void channelsGateway.start().catch((err) => logWriter?.write({ level: 'warn', component: 'Channels', message: `failed to start channel gateway: ${err}` })));
-    server.on('close', () => void channelsGateway.stop().catch(() => undefined));
+    subsystems.registerLifecycle(
+      'channels-gateway',
+      {
+        start: () =>
+          void channelsGateway.start().catch((err) => logWriter?.write({ level: 'warn', component: 'Channels', message: `failed to start channel gateway: ${err}` })),
+        dispose: () => void channelsGateway.stop().catch(() => undefined),
+      },
+      'feature'
+    );
   }
 
   const daemon = getSharedDaemon({
@@ -678,15 +721,21 @@ export function createServer(target: InitiativeService | HostedApps | AppDirecto
   });
   daemon.attachServer(server);
   if (process.env.PIPELINE_DAEMON === '1' || process.env.GITHUB_REPOSITORY || process.env.EMAIL_HOST) {
-    server.on('listening', () => void daemon.start().catch((err) => logWriter?.write({ level: 'warn', component: 'Daemon', message: `failed to start background daemon: ${err}` })));
-    server.on('close', () => void daemon.stop().catch(() => undefined));
+    subsystems.registerLifecycle(
+      'daemon',
+      {
+        start: () => void daemon.start().catch((err) => logWriter?.write({ level: 'warn', component: 'Daemon', message: `failed to start background daemon: ${err}` })),
+        dispose: () => void daemon.stop().catch(() => undefined),
+      },
+      'feature'
+    );
   }
 
   const customRoutesPath = fileURLToPath(new URL('./routes', import.meta.url));
-  server.on('listening', () => void loadCustomRoutes(customRoutesPath).catch(() => undefined));
+  subsystems.registerLifecycle('custom-routes', { start: () => void loadCustomRoutes(customRoutesPath).catch(() => undefined) }, 'server');
 
   const crashFile = process.env.PIPELINE_CRASH_FILE?.trim() || path.join(getDbDir(), 'last_crash.json');
-  server.on('listening', () => handlePriorCrashRecovery(crashFile, directory, logWriter, autopilot));
+  subsystems.registerLifecycle('crash-recovery', { start: () => handlePriorCrashRecovery(crashFile, directory, logWriter, autopilot) }, 'server');
   return server;
 }
 

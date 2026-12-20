@@ -22,6 +22,14 @@ type Outcome = {
   emptyDiff?: boolean;
 };
 
+const REPORT_STATUS_ALIASES: Record<string, string> = {
+  BLOCKED_ENV: 'BLOCKED_BY_ENVIRONMENT',
+};
+
+function normalizeReportStatus(status: string): string {
+  return REPORT_STATUS_ALIASES[status] ?? status;
+}
+
 /** Where a task goes when a run ends, how to say so, and the write-up. */
 export function outcomeOf(
   task: TaskRecord,
@@ -49,7 +57,7 @@ export function outcomeOf(
   const report = result.report!;
   const built = buildResult(startedAt, now, report, result.events);
   if (stopped) return { status: waiting, note: STOPPED_NOTE, label: 'cancelled', result: built };
-  switch (report.status) {
+  switch (normalizeReportStatus(report.status)) {
     case SUSPENDED:
     case 'SUSPENDED_AWAITING_CO_CEO_DECISION':
     case 'AWAITING_APPROVAL': {

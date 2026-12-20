@@ -452,6 +452,54 @@ export function gateBashCommand(command: string, env: NodeJS.ProcessEnv = proces
 const normalizeGuardPath = (filePath: string): string =>
   path.posix.normalize(filePath.replace(/\\/g, '/')).replace(/^\.\//, '').toLowerCase();
 
+export interface FileReadPivot {
+  filePath: string;
+  requestedOffset: number;
+  alreadyReadRanges: Array<{ startOffset: number; endOffset: number; contentHash: string }>;
+  nextOffset?: number;
+  totalBytes?: number;
+  endLine?: number;
+  totalLines?: number;
+  suggestedTool: 'read_workspace_file' | 'write_workspace_file';
+  suggestedNextAction: string;
+}
+
+/**
+ * Builds a structured pivot payload for a refused duplicate file read so smaller models
+ * receive exact already-read byte ranges and the next offset or edit action instead of prose alone.
+ */
+export function buildFileReadPivot(filePath: string, requestedOffset = 0): FileReadPivot {
+  const s = state();
+  const normalized = normalizeGuardPath(filePath);
+  const cursor = s.readCursors.get(normalized);
+  const snapshot = s.workingSet.snapshot();
+  const matching = snapshot.readFiles.find((f) => normalizeGuardPath(f.path) === normalized);
+  const alreadyReadRanges = matching ? matching.ranges.map((r) => ({ ...r })) : [];
+
+  if (cursor && cursor.nextOffset > requestedOffset) {
+    const lineHint = cursor.endLine && cursor.totalLines ? `, after line ${cursor.endLine} of ${cursor.totalLines}` : '';
+    return {
+      filePath,
+      requestedOffset,
+      alreadyReadRanges,
+      nextOffset: cursor.nextOffset,
+      totalBytes: cursor.totalBytes,
+      ...(cursor.endLine !== undefined && { endLine: cursor.endLine }),
+      ...(cursor.totalLines !== undefined && { totalLines: cursor.totalLines }),
+      suggestedTool: 'read_workspace_file',
+      suggestedNextAction: `Pass offset=${cursor.nextOffset} (bytes ${cursor.nextOffset}/${cursor.totalBytes}${lineHint}) to read_workspace_file instead of re-reading offset ${requestedOffset}.`,
+    };
+  }
+  return {
+    filePath,
+    requestedOffset,
+    alreadyReadRanges,
+    ...(cursor ? { totalBytes: cursor.totalBytes } : {}),
+    suggestedTool: 'write_workspace_file',
+    suggestedNextAction: `Content for "${filePath}" is already in context. Proceed directly to editing with write_workspace_file (or a targeted patch) instead of re-reading.`,
+  };
+}
+
 /**
  * Refuses identical `(filePath, offset)` reads repeated more than `PIPELINE_FILE_READ_REPEAT_LIMIT`
  * (default 2) times without an intervening write to that file.
@@ -464,13 +512,13 @@ export function gateFileRead(filePath: string, offset = 0, env: NodeJS.ProcessEn
   const key = `${normalized}::${Math.max(0, Math.floor(offset))}`;
   const count = s.readCounts.get(key) ?? 0;
   if (count >= max) {
-    const cursor = s.readCursors.get(normalized);
-    const nextHint =
-      cursor && cursor.nextOffset > offset
-        ? `Pass offset=${cursor.nextOffset} (bytes ${cursor.nextOffset}/${cursor.totalBytes}${cursor.endLine && cursor.totalLines ? `, after line ${cursor.endLine} of ${cursor.totalLines}` : ''}) instead of re-reading offset ${offset}.`
-        : `Use the content already in context, advance the offset, or proceed to editing.`;
+    const pivot = buildFileReadPivot(filePath, offset);
+    const rangesSummary =
+      pivot.alreadyReadRanges.length > 0
+        ? ` Already-read byte ranges: ${pivot.alreadyReadRanges.map((r) => `${r.startOffset}..${r.endOffset}`).join(', ')}.`
+        : '';
     return recordRefusal(
-      `Read refused: '${filePath}' at offset ${offset} was already read ${count} times in this run with no intervening edits. ${nextHint}`,
+      `Read refused: '${filePath}' at offset ${offset} was already read ${count} times in this run with no intervening edits.${rangesSummary} ${pivot.suggestedNextAction}`,
       env,
       `read:${key}`
     );

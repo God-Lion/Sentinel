@@ -88,6 +88,26 @@ export default defineConfig({
           };
           proxy.on('proxyReq', addToken);
           proxy.on('proxyReqWs', addToken);
+          // Surface clean 503 Retry-After during brief API drain/respawn windows instead of raw ECONNREFUSED storms.
+          proxy.on('error', (err: NodeJS.ErrnoException, _req, res) => {
+            const code = err?.code ?? '';
+            if (code !== 'ECONNREFUSED' && code !== 'ECONNRESET' && code !== 'EPIPE') return;
+            if (res && 'writeHead' in res && typeof res.writeHead === 'function' && !res.headersSent) {
+              res.writeHead(503, {
+                'content-type': 'application/json',
+                'cache-control': 'no-store',
+                'retry-after': '2',
+                'x-server-draining': '1',
+              });
+              res.end(
+                JSON.stringify({
+                  error: 'API server is restarting; retry shortly.',
+                  code: 'SERVER_DRAINING',
+                  retryAfterSeconds: 2,
+                })
+              );
+            }
+          });
         },
       },
     },

@@ -23,7 +23,7 @@ import {
 } from '../config/env_defaults.js';
 import { assertWritable, withProtectedTrees } from './protected_paths.js';
 import { assertNotDenied, PolicyViolation } from './change_policy.js';
-import { checkConfigRewrite, gateDirList, gateFileRead, gateVerification, invalidateFileRead, recordDeniedWrite, recordFileReadCursor, recordWorkspaceFileWrite, validateConfigWrite, type VerificationGate } from './run_guards.js';
+import { buildFileReadPivot, checkConfigRewrite, gateDirList, gateFileRead, gateVerification, getWorkingSetLedger, invalidateFileRead, recordDeniedWrite, recordFileReadCursor, recordWorkspaceFileWrite, validateConfigWrite, type VerificationGate } from './run_guards.js';
 import { assertNoSymlinkEscape, resolveWorkspacePath } from '../tools/pathSecurity.js';
 import { omitEnvKeysCaseInsensitive } from '../tools/mcp/sanitizer.js';
 
@@ -388,7 +388,7 @@ export const readWorkspaceFileTool = makeCallableTool(
       }
 
       const readRefusal = gateFileRead(targetPath, params.offset ?? 0);
-      if (readRefusal) return { status: 'BLOCKED', filePath: targetPath, error: readRefusal };
+      if (readRefusal) return { status: 'BLOCKED', filePath: targetPath, error: readRefusal, pivot: buildFileReadPivot(targetPath, params.offset ?? 0) };
 
       if (params.format !== 'toon') {
         let streamed: Awaited<ReturnType<typeof readWorkspaceFileStream>>;
@@ -415,9 +415,8 @@ export const readWorkspaceFileTool = makeCallableTool(
         }
         const start = Math.min(requestedOffset, streamed.totalBytes);
         const nextOffset = start + streamed.readBytes;
-        if (streamed.isTruncated) {
-          recordFileReadCursor(targetPath, nextOffset, streamed.totalBytes, streamed.endLine, streamed.totalLines);
-        }
+        getWorkingSetLedger().recordReadRange(targetPath, start, nextOffset, streamed.content);
+        if (streamed.isTruncated) recordFileReadCursor(targetPath, nextOffset, streamed.totalBytes, streamed.endLine, streamed.totalLines);
         const lineSummary =
           streamed.totalLines !== undefined
             ? ` (lines ${streamed.startLine}-${streamed.endLine} of ${streamed.totalLines})`

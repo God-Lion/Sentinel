@@ -14,6 +14,7 @@
 import { createHash } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { DB_DIR, openDatabase } from '../utils/sqlite_file.js';
+import { redactCwe532Secrets } from './log_sanitizer.js';
 import type { AuditLogArchivalJob } from '../types/telemetry.js';
 
 export interface AuditRow extends AuditLogArchivalJob {
@@ -96,6 +97,7 @@ const toRow = (r: Row): AuditRow => ({
 export class AuditStore {
   private conn: Database.Database | null = null;
   private lastHash: string | null = null;
+  private cachedCount: number | null = null;
   private sincePrune = 0;
   private readonly maxAgeDays: number;
   private readonly now: () => number;
@@ -148,7 +150,14 @@ export class AuditStore {
   close(): void {
     this.conn?.close();
     this.conn = null;
+    this.invalidateCaches();
+  }
+
+  /** Invalidates in-memory retention/chain caches (called on close and on SQLite transaction rollback). */
+  invalidateCaches(): void {
     this.lastHash = null;
+    this.cachedCount = null;
+    this.sincePrune = 0;
   }
 
   /** The last pruned row's id and hash, when the head has ever been pruned: the root the kept chain starts from. */
@@ -158,43 +167,56 @@ export class AuditStore {
       .get() as { id: number; hash: string } | undefined;
   }
 
-  /** Appends one record. The caller passes what it already redacted. */
+  /** Appends one record, applying CWE-532 secret redaction to `taskTree` and invalidating caches on rollback. */
   append(job: AuditLogArchivalJob): AuditRow {
+    const sanitizedJob: AuditLogArchivalJob = {
+      ...job,
+      taskTree: redactCwe532Secrets(job.taskTree ?? {}) as Record<string, unknown>,
+    };
     const tx = this.db.transaction(() => {
       const last = this.db.prepare('SELECT hash FROM audit_log ORDER BY id DESC LIMIT 1').get() as { hash: string } | undefined;
       // After a full prune the kept table is empty: chain from the anchor, not from GENESIS, or verify() sees a break.
       const prevHash = last?.hash ?? this.chainAnchor()?.hash ?? GENESIS;
-      const taskTree = JSON.stringify(job.taskTree ?? {});
-      const hash = hashOf(prevHash, job);
+      const taskTree = JSON.stringify(sanitizedJob.taskTree ?? {});
+      const hash = hashOf(prevHash, sanitizedJob);
       const info = this.db
         .prepare(
           `INSERT INTO audit_log (run_id, tenant_id, workflow_name, task_tree, token_count, duration_ms, actor_id, timestamp, hop_index, attenuation_hash, payload_digest, idempotency_key, prev_hash, hash)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
-          job.runId,
-          job.tenantId,
-          job.workflowName,
+          sanitizedJob.runId,
+          sanitizedJob.tenantId,
+          sanitizedJob.workflowName,
           taskTree,
-          job.tokenCount,
-          job.durationMs,
-          job.actorId,
-          job.timestamp,
-          job.hopIndex ?? null,
-          job.attenuationHash ?? null,
-          job.payloadDigest ?? null,
-          job.idempotencyKey ?? null,
+          sanitizedJob.tokenCount,
+          sanitizedJob.durationMs,
+          sanitizedJob.actorId,
+          sanitizedJob.timestamp,
+          sanitizedJob.hopIndex ?? null,
+          sanitizedJob.attenuationHash ?? null,
+          sanitizedJob.payloadDigest ?? null,
+          sanitizedJob.idempotencyKey ?? null,
           prevHash,
           hash
         );
-      this.lastHash = hash;
-      if (++this.sincePrune >= PRUNE_EVERY) {
-        this.sincePrune = 0;
-        this.prune();
-      }
-      return { ...job, id: Number(info.lastInsertRowid), prevHash, hash };
+      return { ...sanitizedJob, id: Number(info.lastInsertRowid), prevHash, hash };
     });
-    return tx();
+    let row: AuditRow;
+    try {
+      row = tx();
+    } catch (err) {
+      // Cache-invalidation-on-rollback: never let a rolled-back transaction poison subsequent inserts or counts.
+      this.invalidateCaches();
+      throw err;
+    }
+    this.lastHash = row.hash;
+    if (this.cachedCount !== null) this.cachedCount += 1;
+    if (++this.sincePrune >= PRUNE_EVERY) {
+      this.sincePrune = 0;
+      this.prune();
+    }
+    return row;
   }
 
   /** The newest records, newest first; optionally only one run's, or one kind of event. */
@@ -211,7 +233,10 @@ export class AuditStore {
   }
 
   count(): number {
-    return (this.db.prepare('SELECT COUNT(*) AS n FROM audit_log').get() as { n: number }).n;
+    if (this.cachedCount !== null) return this.cachedCount;
+    const n = (this.db.prepare('SELECT COUNT(*) AS n FROM audit_log').get() as { n: number }).n;
+    this.cachedCount = n;
+    return n;
   }
 
   /** Drops the oldest rows past `maxRows` or `maxAgeDays`, anchoring the chain at the last dropped row; returns how many went. */
@@ -249,7 +274,16 @@ export class AuditStore {
         .run(cutoff.id, cutoff.hash, new Date(nowMs).toISOString());
       return this.db.prepare('DELETE FROM audit_log WHERE id <= ?').run(cutoff.id).changes;
     });
-    const deleted = tx();
+    let deleted: number;
+    try {
+      deleted = tx();
+    } catch (err) {
+      this.invalidateCaches();
+      throw err;
+    }
+    if (deleted > 0) {
+      this.cachedCount = this.cachedCount !== null ? Math.max(0, this.cachedCount - deleted) : null;
+    }
     if (deleted >= 1000 && this.dbPath !== ':memory:') {
       try {
         this.db.pragma('wal_checkpoint(TRUNCATE)');

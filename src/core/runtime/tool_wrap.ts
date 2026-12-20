@@ -22,12 +22,18 @@ export function makeCallableTool<T extends FunctionTool>(tool: T): T & ((input: 
     const validated = repairAndValidateToolInput(toolName, input, (tool as any).parameters);
     if (!validated.ok) {
       const breaker = recordToolValidationFailure(toolName, validated.errors);
+      const isWriteFile = toolName === 'write_workspace_file';
       return {
         status: breaker.tripped ? 'BLOCKED' : 'ERROR',
         errorCode: 'MODEL_FORMAT_ERROR',
         validationFailed: true,
         circuitTripped: breaker.tripped,
         failoverRecommended: breaker.failoverRecommended,
+        ...(isWriteFile && {
+          chunkedWriteFallback: true,
+          suggestedAction:
+            'Emit "filePath" FIRST before "content" and break large file writes into smaller chunked modules or targeted edits.',
+        }),
         error: breaker.message,
       };
     }

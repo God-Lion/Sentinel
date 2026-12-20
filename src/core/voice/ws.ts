@@ -27,6 +27,7 @@ import type { ChannelGateway } from '../channels/gateway.js';
 import type { PresenceRuntime } from '../presence/runtime.js';
 import type { ApiAuthenticator } from '../server/api_auth.js';
 import { admitUpgrade, refuseUpgrade, routeUpgrade } from '../server/upgrade.js';
+import { registerServerDisposer } from '../subsystems/registry.js';
 import { redactCwe532Secrets } from '../telemetry/log_sanitizer.js';
 import { primeVoiceModel } from '../channels/voice_primer.js';
 import { voiceUsesPrimary } from '../channels/slm_dispatcher.js';
@@ -271,7 +272,7 @@ export function attachVoiceSocket(server: http.Server, options: VoiceSocketOptio
     wss.close();
     await engines?.close();
   };
-  server.on('close', () => void close());
+  registerServerDisposer(server, 'voice-ws', close, 'feature');
 
   Object.defineProperty(emitter, 'sessions', {
     get() {

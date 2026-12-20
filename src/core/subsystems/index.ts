@@ -41,3 +41,8 @@ export * as Scheduler from '../scheduler/index.js';
 export * as Teaching from '../teaching/index.js';
 export * as Voice from '../voice/index.js';
 export * as Workspace from '../workspace/index.js';
+
+// Unified Supporting Subsystems control plane & sandbox guards
+export * from './registry.js';
+export * from './supporting.js';
+export * from './artifacts/widget_guard.js';
