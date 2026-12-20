@@ -4,14 +4,78 @@
 import type { RollbackReport } from '../pipelines/index.js';
 import type { ServerEvent } from './types.js';
 
+export type ServiceErrorCode =
+  | 'BAD_REQUEST'
+  | 'UNAUTHORIZED'
+  | 'FORBIDDEN'
+  | 'NOT_FOUND'
+  | 'CONFLICT'
+  | 'PAYLOAD_TOO_LARGE'
+  | 'UNPROCESSABLE_ENTITY'
+  | 'RATE_LIMITED'
+  | 'INTERNAL_ERROR'
+  | 'BAD_GATEWAY'
+  | 'SERVICE_UNAVAILABLE';
+
+export interface ServiceErrorOptions {
+  code?: ServiceErrorCode;
+  details?: Record<string, unknown>;
+  retryable?: boolean;
+  cause?: unknown;
+}
+
+export function defaultServiceErrorCode(status: number): ServiceErrorCode {
+  switch (status) {
+    case 400: return 'BAD_REQUEST';
+    case 401: return 'UNAUTHORIZED';
+    case 403: return 'FORBIDDEN';
+    case 404: return 'NOT_FOUND';
+    case 409: return 'CONFLICT';
+    case 413: return 'PAYLOAD_TOO_LARGE';
+    case 422: return 'UNPROCESSABLE_ENTITY';
+    case 429: return 'RATE_LIMITED';
+    case 502: return 'BAD_GATEWAY';
+    case 503: return 'SERVICE_UNAVAILABLE';
+    default: return status >= 500 ? 'INTERNAL_ERROR' : 'BAD_REQUEST';
+  }
+}
+
 export class ServiceError extends Error {
+  public readonly code: ServiceErrorCode;
+  public readonly details?: Record<string, unknown>;
+  public readonly retryable: boolean;
+
   constructor(
     public readonly status: number,
-    message: string
+    message: string,
+    options?: ServiceErrorOptions
   ) {
-    super(message);
+    super(message, options?.cause !== undefined ? { cause: options.cause } : undefined);
     this.name = 'ServiceError';
+    this.code = options?.code ?? defaultServiceErrorCode(status);
+    this.details = options?.details;
+    this.retryable = options?.retryable ?? (status === 429 || status >= 500);
   }
+
+  toJSON(): { error: string; code: ServiceErrorCode; status: number; retryable: boolean; details?: Record<string, unknown> } {
+    return {
+      error: this.message,
+      code: this.code,
+      status: this.status,
+      retryable: this.retryable,
+      ...(this.details ? { details: this.details } : {}),
+    };
+  }
+}
+
+export function isServiceError(err: unknown): err is ServiceError {
+  return err instanceof ServiceError;
+}
+
+export function toServiceError(err: unknown, fallbackStatus = 500): ServiceError {
+  if (err instanceof ServiceError) return err;
+  const message = err instanceof Error ? err.message : String(err);
+  return new ServiceError(fallbackStatus, message, { cause: err });
 }
 
 export const DEFAULT_RUN_MAX_TOKENS = 60_000_000;

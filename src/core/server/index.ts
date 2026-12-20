@@ -645,7 +645,11 @@ export function createServer(target: InitiativeService | HostedApps | AppDirecto
         req.socket?.destroy();
         return void res.end();
       }
-      sendJson(res, status, { error: err?.message ?? String(err) });
+      const body =
+        err instanceof ServiceError
+          ? { error: err.message, code: err.code, ...(err.details ? { details: err.details } : {}) }
+          : { error: err?.message ?? String(err) };
+      sendJson(res, status, body);
       if (status === 413) res.on('finish', () => req.socket?.destroy());
       return;
     }

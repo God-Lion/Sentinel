@@ -87,12 +87,19 @@ export interface SessionDefinition {
   ttlMs: number;
 }
 
+export interface BranchCase {
+  when: string;
+  label?: string;
+  steps: Step[];
+}
+
 export type Step = { when?: string } & (
   | { kind: 'stage'; stage: string; record: boolean; into?: string }
   | { kind: 'parallel'; stages: string[]; record: boolean }
   | { kind: 'let'; values: Record<string, unknown> }
   | { kind: 'set'; values: Record<string, unknown> }
   | { kind: 'if'; cond: string; then: Step[]; otherwise: Step[] }
+  | { kind: 'branch'; cases: BranchCase[]; defaultSteps: Step[] }
   | { kind: 'finish'; result: string }
   | { kind: 'approval'; approval: ApprovalDefinition }
   | { kind: 'guard'; session?: SessionDefinition; onError: Step[]; steps: Step[] }
@@ -173,6 +180,8 @@ export interface WorkflowSpec {
   journal: boolean;
   audit?: AuditDefinition;
   maxRemediationIterations: number;
+  /** Maximum number of stage/branch/reroute/repeat hops allowed in a single run (0 = unlimited). */
+  maxHops?: number;
   /** State key templates, by name. */
   state: Record<string, string>;
   routing?: RoutingDefinition;
@@ -196,7 +205,7 @@ const RESERVED = new Set([
 ]);
 
 const TOP_LEVEL_KEYS = new Set([
-  'version', 'description', 'request', 'workspace', 'journal', 'audit', 'remediation', 'state', 'stages', 'routing', 'flow', 'results',
+  'version', 'description', 'request', 'workspace', 'journal', 'audit', 'remediation', 'max_hops', 'state', 'stages', 'routing', 'flow', 'results',
 ]);
 const STAGE_KEYS = new Set(['agent', 'prompt', 'requires', 'label', 'node', 'action', 'vars', 'args', 'schema', 'output', 'bypass', 'fallback', 'invalid', 'artifact']);
 
@@ -249,9 +258,28 @@ interface FlowContext {
 }
 
 const STEP_KINDS = [
-  'stage', 'parallel', 'let', 'set', 'if', 'finish', 'approval', 'guard', 'repeat', 'verify', 'track_changes', 'rollback',
+  'stage', 'parallel', 'let', 'set', 'if', 'branch', 'finish', 'approval', 'guard', 'repeat', 'verify', 'track_changes', 'rollback',
   'discard_changes', 'sla', 'call', 'reroute',
 ] as const;
+
+function parseBranchStep(raw: unknown, where: string, cx: FlowContext): { cases: BranchCase[]; defaultSteps: Step[] } {
+  const { fail } = cx;
+  const b = mapOf(raw, where, fail);
+  onlyKeys(b, ['cases', 'default'], where, fail);
+  if (!Array.isArray(b.cases) || b.cases.length === 0) fail(`${where}.cases must be a non-empty list`);
+  const cases: BranchCase[] = b.cases.map((entry: unknown, i: number) => {
+    const cWhere = `${where}.cases[${i}]`;
+    const c = mapOf(entry, cWhere, fail);
+    onlyKeys(c, ['when', 'label', 'steps'], cWhere, fail);
+    if (c.label !== undefined && (typeof c.label !== 'string' || !c.label.trim())) fail(`${cWhere}.label must be a non-empty string`);
+    return {
+      when: expression(c.when, `${cWhere}.when`, fail),
+      ...(c.label !== undefined ? { label: c.label } : {}),
+      steps: parseSteps(c.steps, `${cWhere}.steps`, cx),
+    };
+  });
+  return { cases, defaultSteps: parseSteps(b.default, `${where}.default`, cx) };
+}
 
 function parseSteps(raw: unknown, where: string, cx: FlowContext): Step[] {
   const { fail } = cx;
@@ -331,6 +359,10 @@ function parseStep(raw: unknown, where: string, cx: FlowContext): Step {
         then: parseSteps(step.then, `${where}.then`, cx),
         otherwise: parseSteps(step.else, `${where}.else`, cx),
       };
+    }
+    case 'branch': {
+      allow();
+      return { ...base, kind, ...parseBranchStep(step.branch, `${where}.branch`, cx) };
     }
     case 'finish': {
       allow();
@@ -596,6 +628,11 @@ export function parseWorkflowSpec(doc: Raw, stageIds: Set<string>, maxRemediatio
   const workspace = mapOf(doc.workspace, 'workspace', fail);
   onlyKeys(workspace, ['root'], 'workspace', fail);
   if (doc.journal !== undefined && typeof doc.journal !== 'boolean') fail('"journal" must be true or false');
+  let maxHops: number | undefined;
+  if (doc.max_hops !== undefined) {
+    if (!Number.isInteger(doc.max_hops) || doc.max_hops < 0) fail('"max_hops" must be a non-negative integer');
+    maxHops = doc.max_hops;
+  }
 
   let audit: AuditDefinition | undefined;
   if (doc.audit !== undefined) {
@@ -658,6 +695,7 @@ export function parseWorkflowSpec(doc: Raw, stageIds: Set<string>, maxRemediatio
     journal: doc.journal === true,
     audit,
     maxRemediationIterations,
+    ...(maxHops !== undefined ? { maxHops } : {}),
     state,
     routing,
     flow,

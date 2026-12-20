@@ -313,6 +313,24 @@ export class RunCancelledError extends Error {
   }
 }
 
+/** Default maximum number of stage/branch/reroute/repeat hops a single workflow run may take. */
+export const DEFAULT_MAX_HOPS = 100;
+
+/** Thrown when a workflow exceeds its configured hop cap (`max_hops`), preventing runaway branching or loops. */
+export class HopCapExceededError extends Error {
+  constructor(
+    public readonly workflowId: string,
+    public readonly maxHops: number,
+    public readonly hops: number,
+    public readonly lastHop?: string
+  ) {
+    super(
+      `Workflow "${workflowId}" exceeded its hop cap (${hops}/${maxHops})${lastHop ? ` at ${lastHop}` : ''}. Stopping to prevent an infinite loop.`
+    );
+    this.name = 'HopCapExceededError';
+  }
+}
+
 /** The host's briefing on the run's workspace, or nothing when the host gives none or cannot build it. */
 async function workspaceBrief(host: WorkflowHost, scope: Scope): Promise<string> {
   if (!host.workspace?.brief) return '';
@@ -473,6 +491,17 @@ interface RunState {
   startedAt: number;
   /** Escalations (by position in `routing.escalations`) that have already been applied to the plan. */
   applied: Set<number>;
+  /** Number of stage/branch/reroute/repeat transitions executed so far in this run. */
+  hops: number;
+  /** Maximum hops permitted before throwing `HopCapExceededError` (0 = unlimited). */
+  maxHops: number;
+}
+
+function recordHop(rs: RunState, label: string): void {
+  rs.hops += 1;
+  if (rs.maxHops > 0 && rs.hops > rs.maxHops) {
+    throw new HopCapExceededError(rs.definition.id, rs.maxHops, rs.hops, label);
+  }
 }
 
 /** Every step of a flow, including those nested in `if`, `guard`, `repeat` and approval branches. */
@@ -483,6 +512,10 @@ export function collectSteps(steps: Step[], into: Step[] = []): Step[] {
       case 'if':
         collectSteps(step.then, into);
         collectSteps(step.otherwise, into);
+        break;
+      case 'branch':
+        for (const c of step.cases) collectSteps(c.steps, into);
+        collectSteps(step.defaultSteps, into);
         break;
       case 'guard':
         collectSteps(step.steps, into);
@@ -625,6 +658,23 @@ async function execute(
 
   const stageMs: Record<string, number> = {};
   const scope: Scope = { request, stages: {}, remediation: { max: spec.maxRemediationIterations } };
+  const maxHops = spec.maxHops ?? DEFAULT_MAX_HOPS;
+  const rs: RunState = {
+    ctx,
+    definition,
+    spec,
+    host,
+    journal,
+    scope,
+    stageMs,
+    nodes: new Map(),
+    gates: new Map(),
+    tokens,
+    startedAt,
+    applied: new Set(),
+    hops: 0,
+    maxHops,
+  };
   Object.defineProperty(scope, 'run', {
     enumerable: true,
     value: {
@@ -642,6 +692,10 @@ async function execute(
       get durationMs() {
         return Date.now() - startedAt;
       },
+      get hops() {
+        return rs.hops;
+      },
+      maxHops,
       stageMs,
     },
   });
@@ -651,21 +705,6 @@ async function execute(
   for (const name of Object.keys(keys)) Object.defineProperty(stateView, name, { enumerable: true, get: () => ctx.state.get(keys[name]) });
   scope.state = stateView;
   if (spec.routing) scope.patterns = spec.routing.patterns;
-
-  const rs: RunState = {
-    ctx,
-    definition,
-    spec,
-    host,
-    journal,
-    scope,
-    stageMs,
-    nodes: new Map(),
-    gates: new Map(),
-    tokens,
-    startedAt,
-    applied: new Set(),
-  };
 
   // Names a flow's expressions may rely on before the step that normally sets them has run
   scope.loop = { iteration: 0 };
@@ -782,6 +821,7 @@ async function runStage(rs: RunState, stageId: string, record: boolean, extra: R
     return saved.output;
   }
 
+  recordHop(rs, `stage "${stageId}"`);
   const startedAt = Date.now();
   const vars = renderVars(stage.vars, rs.scope);
   const args = renderTree(stage.args, rs.scope) as Record<string, unknown>;
@@ -876,6 +916,12 @@ async function execStep(step: Step, rs: RunState): Promise<Finished | undefined>
     case 'if':
       return execSteps(isTrue(step.cond, scope) ? step.then : step.otherwise, rs);
 
+    case 'branch': {
+      const matched = step.cases.find((c) => isTrue(c.when, scope));
+      recordHop(rs, matched?.label ? `branch "${matched.label}"` : 'branch');
+      return execSteps(matched ? matched.steps : step.defaultSteps, rs);
+    }
+
     case 'finish':
       return finish(rs, step.result);
 
@@ -941,6 +987,7 @@ async function execStep(step: Step, rs: RunState): Promise<Finished | undefined>
       const carried: Record<string, unknown> = {};
       scope.loop = { iteration: 0 };
       for (let iteration = 1; iteration <= max; iteration++) {
+        recordHop(rs, `repeat iteration ${iteration}`);
         scope.loop = { ...carried, iteration };
         if (step.as) scope[step.as] = iteration;
         const outcome = await execSteps(step.steps, rs);
@@ -1041,6 +1088,7 @@ async function execStep(step: Step, rs: RunState): Promise<Finished | undefined>
     }
 
     case 'reroute':
+      recordHop(rs, 'reroute');
       await reroute(rs, step.event);
       return undefined;
 

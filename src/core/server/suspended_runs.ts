@@ -9,6 +9,7 @@
  * The file holds agent outputs as they were produced, so it is as sensitive as the workspace. It is opened on first
  * use (importing this module creates nothing) and is git-ignored.
  */
+import { createHash } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { openDatabase, DB_DIR } from '../utils/sqlite_file.js';
 import type { RunStore } from './context.js';
@@ -28,17 +29,42 @@ interface Row {
 
 const entriesOf = (map: Map<string, unknown>): Array<[string, unknown]> => [...map.entries()];
 
+function payloadDigest(body: { initiative: unknown; state: Array<[string, unknown]>; memo: Array<[string, string]>; createdAt: number }): string {
+  return createHash('sha256').update(JSON.stringify(body)).digest('hex');
+}
+
 export function serializeRunStore(store: RunStore): string {
-  return JSON.stringify({
+  const body = {
     initiative: store.initiative,
     state: entriesOf(store.state),
-    memo: entriesOf(store.memo),
+    memo: entriesOf(store.memo) as Array<[string, string]>,
     createdAt: store.createdAt,
-  });
+  };
+  return JSON.stringify({ ...body, checksum: payloadDigest(body) });
 }
 
 export function deserializeRunStore(payload: string): RunStore {
-  const raw = JSON.parse(payload) as { initiative: unknown; state: Array<[string, unknown]>; memo: Array<[string, string]>; createdAt: number };
+  const raw = JSON.parse(payload) as {
+    initiative: unknown;
+    state: Array<[string, unknown]>;
+    memo: Array<[string, string]>;
+    createdAt: number;
+    checksum?: string;
+  };
+  if (!Array.isArray(raw.state) || !Array.isArray(raw.memo) || typeof raw.createdAt !== 'number') {
+    throw new Error('Corrupt suspended run payload: missing required fields');
+  }
+  if (typeof raw.checksum === 'string') {
+    const expected = payloadDigest({
+      initiative: raw.initiative,
+      state: raw.state,
+      memo: raw.memo,
+      createdAt: raw.createdAt,
+    });
+    if (raw.checksum !== expected) {
+      throw new Error('Corrupt suspended run payload: checksum mismatch');
+    }
+  }
   return { initiative: raw.initiative, state: new Map(raw.state), memo: new Map(raw.memo), createdAt: raw.createdAt };
 }
 
@@ -82,15 +108,19 @@ export class SuspendedRunDB {
           try {
             return [{ id: row.initiative_id, store: deserializeRunStore(row.payload) }];
           } catch {
-            // A row that cannot be read is dropped, not allowed to stop the server from starting
+            // A row that cannot be read or fails checksum verification is dropped, not allowed to stop startup
             this.db.prepare('DELETE FROM suspended_runs WHERE namespace = ? AND initiative_id = ?').run(namespace, row.initiative_id);
             return [];
           }
         }),
       save: (id, store) => {
-        this.db
-          .prepare('INSERT OR REPLACE INTO suspended_runs (namespace, initiative_id, created_at, payload) VALUES (?, ?, ?, ?)')
-          .run(namespace, id, store.createdAt, serializeRunStore(store));
+        const serialized = serializeRunStore(store);
+        const upsert = this.db.transaction(() => {
+          this.db
+            .prepare('INSERT OR REPLACE INTO suspended_runs (namespace, initiative_id, created_at, payload) VALUES (?, ?, ?, ?)')
+            .run(namespace, id, store.createdAt, serialized);
+        });
+        upsert.immediate();
       },
       remove: (id) => {
         this.db.prepare('DELETE FROM suspended_runs WHERE namespace = ? AND initiative_id = ?').run(namespace, id);
