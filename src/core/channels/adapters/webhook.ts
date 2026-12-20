@@ -6,7 +6,8 @@
  */
 import { createHash } from 'node:crypto';
 import { safeEqual } from '../../security/webhook_auth.js';
-import type { ChannelAdapter, InboundMessage, MessageKind, OutboundMessage } from '../types.js';
+import { resolveTrustTier } from '../../security/trust_tiers.js';
+import type { ChannelAdapter, CommandSource, InboundMessage, MessageKind, OutboundMessage } from '../types.js';
 
 export interface WebhookAdapterOptions {
   secret?: string;
@@ -123,65 +124,77 @@ export class WebhookAdapter implements ChannelAdapter {
     }
   }
 
+  private isAuthorized(headers: Record<string, string | string[] | undefined>): boolean {
+    if (!this.secret) return true;
+    const provided =
+      headers['x-webhook-secret'] ||
+      headers['x-hub-signature'] ||
+      (typeof headers.authorization === 'string' && headers.authorization.startsWith('Bearer ')
+        ? headers.authorization.slice(7)
+        : undefined);
+    return typeof provided === 'string' && safeEqual(provided, this.secret);
+  }
+
+  private checkInboundDuplicate(headers: Record<string, string | string[] | undefined>, nowMs: number): boolean {
+    const rawIdem = headers['idempotency-key'] ?? headers['x-delivery-id'];
+    const key = Array.isArray(rawIdem) ? rawIdem[0]?.trim() : rawIdem?.trim();
+    if (!key) return false;
+    this.pruneInboundKeys(nowMs);
+    const existingExpiry = this.seenInboundKeys.get(key);
+    if (existingExpiry !== undefined && existingExpiry > nowMs) return true;
+    this.seenInboundKeys.set(key, nowMs + this.idempotencyTtlMs);
+    return false;
+  }
+
   /** Processes an incoming webhook request, deduplicating retries carrying `Idempotency-Key` or `X-Delivery-Id`. */
   async handlePayload(
     body: unknown,
     headers: Record<string, string | string[] | undefined> = {}
   ): Promise<{ ok: boolean; status?: number; error?: string; deduplicated?: boolean }> {
-    if (this.secret) {
-      const providedSecret = headers['x-webhook-secret']
-        || headers['x-hub-signature']
-        || (typeof headers.authorization === 'string' && headers.authorization.startsWith('Bearer ') ? headers.authorization.slice(7) : undefined);
-
-      if (typeof providedSecret !== 'string' || !safeEqual(providedSecret, this.secret)) {
-        return { ok: false, status: 401, error: 'Unauthorized webhook request' };
-      }
+    if (!this.isAuthorized(headers)) {
+      return { ok: false, status: 401, error: 'Unauthorized webhook request' };
     }
 
-    const rawIdem = headers['idempotency-key'] ?? headers['x-delivery-id'];
-    const idempotencyKey = Array.isArray(rawIdem) ? rawIdem[0]?.trim() : rawIdem?.trim();
     const nowMs = this.now();
-    if (idempotencyKey) {
-      this.pruneInboundKeys(nowMs);
-      const existingExpiry = this.seenInboundKeys.get(idempotencyKey);
-      if (existingExpiry !== undefined && existingExpiry > nowMs) {
-        return { ok: true, status: 200, deduplicated: true };
-      }
-      this.seenInboundKeys.set(idempotencyKey, nowMs + this.idempotencyTtlMs);
+    if (this.checkInboundDuplicate(headers, nowMs)) {
+      return { ok: true, status: 200, deduplicated: true };
     }
 
     const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
-    const text = typeof b.text === 'string' ? b.text
-      : typeof b.message === 'string' ? b.message
-      : typeof b.prompt === 'string' ? b.prompt
-      : typeof body === 'string' ? body
-      : '';
+    const text =
+      (typeof b.text === 'string' && b.text) ||
+      (typeof b.message === 'string' && b.message) ||
+      (typeof b.prompt === 'string' && b.prompt) ||
+      (typeof body === 'string' ? body : '');
 
-    const threadId = String(b.threadId ?? b.chatId ?? b.channel ?? 'default');
-    const userId = String(b.userId ?? b.user ?? b.sender ?? 'webhook');
-    const userName = typeof b.userName === 'string' ? b.userName : typeof b.user === 'string' ? b.user : undefined;
-    const replyTo = typeof b.replyTo === 'string' ? b.replyTo : undefined;
+    const rawSource = b.commandSource;
+    const isSuppressedSource =
+      rawSource === 'external_artifact' || rawSource === 'internal_digest' || rawSource === 'quoted_reply';
+    const commandSource: CommandSource = isSuppressedSource ? rawSource : 'webhook';
+    const commandInterpretationSuppressed = b.commandInterpretationSuppressed === true || isSuppressedSource;
+    const trustTier = resolveTrustTier(commandSource === 'external_artifact' || !this.secret ? 'external_artifact' : 'webhook');
 
-    let kind: MessageKind = 'text';
-    if (b.kind === 'voice' || b.kind === 'image' || b.kind === 'file' || b.kind === 'command') {
-      kind = b.kind;
-    } else if (text.trim().startsWith('/')) {
-      kind = 'command';
-    }
+    const kind: MessageKind =
+      b.kind === 'voice' || b.kind === 'image' || b.kind === 'file' || b.kind === 'command'
+        ? b.kind
+        : text.trim().startsWith('/')
+          ? 'command'
+          : 'text';
 
-    const inbound: InboundMessage = {
+    this.onMessage({
       channel: 'webhook',
-      threadId,
-      userId,
-      userName,
+      threadId: String(b.threadId ?? b.chatId ?? b.channel ?? 'default'),
+      userId: String(b.userId ?? b.user ?? b.sender ?? 'webhook'),
+      userName: typeof b.userName === 'string' ? b.userName : typeof b.user === 'string' ? b.user : undefined,
       text,
       kind,
-      replyTo,
+      replyTo: typeof b.replyTo === 'string' ? b.replyTo : undefined,
       raw: body,
       timestamp: nowMs,
-    };
-
-    this.onMessage(inbound);
+      commandSource,
+      commandInterpretationSuppressed,
+      trustTier,
+    });
     return { ok: true, status: 200 };
   }
 }

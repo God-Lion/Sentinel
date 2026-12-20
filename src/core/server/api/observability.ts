@@ -6,8 +6,28 @@ import { computeRunScorecard } from '../../telemetry/scorecard.js';
 import { getImprovementStore } from '../../improvement/store.js';
 import { getCachedShadowReport, runShadowReplay } from '../../improvement/shadow_eval.js';
 
+function handleReceiptsRoute(
+  req: Parameters<ApiHandler>[0]['req'],
+  res: Parameters<ApiHandler>[0]['res'],
+  url: URL,
+  sendJson: Parameters<ApiHandler>[0]['sendJson'],
+  sendJsonUnredacted: Parameters<ApiHandler>[0]['sendJsonUnredacted']
+) {
+  if (req.method !== 'GET') return sendJson(res, 405, { error: 'Use GET' });
+  const store = getDecisionReceiptStore();
+  if (!store) return sendJsonUnredacted(res, 200, { receipts: [] });
+  const runId = url.searchParams.get('runId')?.trim() || undefined;
+  const profile = url.searchParams.get('profile')?.trim() || undefined;
+  const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 50, 500));
+  return sendJsonUnredacted(res, 200, { receipts: store.recent({ runId, profile, limit }) });
+}
+
 export const observabilityRoutes: ApiHandler = async (rq, deps) => {
   const { req, res, url, sendJson, sendJsonUnredacted, readJson } = rq;
+
+  if (url.pathname === '/api/observability/receipts') {
+    return handleReceiptsRoute(req, res, url, sendJson, sendJsonUnredacted);
+  }
 
   if (url.pathname === '/api/observability/traces') {
     if (req.method !== 'GET') return sendJson(res, 405, { error: 'Use GET' });
@@ -26,16 +46,6 @@ export const observabilityRoutes: ApiHandler = async (rq, deps) => {
     const traces = runTraceCollector.listTraces(window);
     const runs = getImprovementStore().recentRunsAll(window, { excludeSelfMaintenance: true });
     return sendJsonUnredacted(res, 200, { scorecard: computeRunScorecard(traces, runs, window) });
-  }
-
-  if (url.pathname === '/api/observability/receipts') {
-    if (req.method !== 'GET') return sendJson(res, 405, { error: 'Use GET' });
-    const store = getDecisionReceiptStore();
-    if (!store) return sendJsonUnredacted(res, 200, { receipts: [] });
-    const runId = url.searchParams.get('runId')?.trim() || undefined;
-    const profile = url.searchParams.get('profile')?.trim() || undefined;
-    const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 50, 500));
-    return sendJsonUnredacted(res, 200, { receipts: store.recent({ runId, profile, limit }) });
   }
 
   const traceOtlpMatch = /^\/api\/observability\/traces\/([^/]+)\/otlp$/.exec(url.pathname);

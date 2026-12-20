@@ -240,6 +240,8 @@ export class SlackAdapter implements ChannelAdapter {
       kind: 'command',
       raw: payload,
       timestamp: Date.now(),
+      commandSource: 'slack',
+      trustTier: 'T2_AUTHENTICATED_USER',
     };
   }
 
@@ -259,6 +261,8 @@ export class SlackAdapter implements ChannelAdapter {
       kind: text.startsWith('/') ? 'command' : 'text',
       raw: payload,
       timestamp: Date.now(),
+      commandSource: 'slack',
+      trustTier: 'T2_AUTHENTICATED_USER',
     };
   }
 

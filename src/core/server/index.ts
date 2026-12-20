@@ -93,6 +93,7 @@ import { KnowledgeService } from './knowledge_service.js';
 import type { ServerEvent } from './context.js';
 import type { Catalog } from './catalog.js';
 import type { DailyLogWriter } from './log_writer.js';
+import { closeDecisionReceiptStore } from '../telemetry/decision_receipts.js';
 import { RunJournal } from './run_journal.js';
 import { RunCancelledError } from '../pipelines/engine.js';
 import { triggerAutoHealAfterCrash } from '../improvement/auto_heal.js';
@@ -685,6 +686,7 @@ export function createServer(target: InitiativeService | HostedApps | AppDirecto
     void primer?.stop();
     home?.stop();
     trust?.close();
+    closeDecisionReceiptStore();
   });
   serveSockets(server, { presence, gateway: channelsGateway, authenticate: services.apiAuth });
   if (scheduler && services.schedules?.autoStart !== false) {

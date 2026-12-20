@@ -172,6 +172,8 @@ export class TeamsAdapter implements ChannelAdapter {
           kind: 'command',
           raw: payload,
           timestamp: Date.now(),
+          commandSource: 'teams',
+          trustTier: 'T2_AUTHENTICATED_USER',
         };
         this.onMessage(inbound);
         return { ok: true, status: 200 };
@@ -193,6 +195,8 @@ export class TeamsAdapter implements ChannelAdapter {
       kind: text.startsWith('/') ? 'command' : 'text',
       raw: payload,
       timestamp: Date.now(),
+      commandSource: 'teams',
+      trustTier: 'T2_AUTHENTICATED_USER',
     };
 
     this.onMessage(inbound);

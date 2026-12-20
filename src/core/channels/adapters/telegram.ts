@@ -269,6 +269,8 @@ export class TelegramAdapter implements ChannelAdapter {
       kind: 'command',
       raw: query,
       timestamp: Date.now(),
+      commandSource: 'telegram',
+      trustTier: 'T2_AUTHENTICATED_USER',
     });
   }
 
@@ -306,6 +308,8 @@ export class TelegramAdapter implements ChannelAdapter {
       replyTo: rawMsg.reply_to_message ? String(rawMsg.reply_to_message.message_id) : undefined,
       raw: update,
       timestamp: (rawMsg.date || Math.floor(Date.now() / 1000)) * 1000,
+      commandSource: rawMsg.voice ? 'voice' : 'telegram',
+      trustTier: 'T2_AUTHENTICATED_USER',
     };
 
     this.onMessage(inbound);

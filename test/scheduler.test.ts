@@ -775,9 +775,12 @@ describe('/api/schedules', () => {
     asked.length = 0;
   });
   afterEach(async () => {
+    server.closeAllConnections?.();
     await new Promise((resolve) => server.close(resolve));
     store.close();
-    await fs.rm(workspace, { recursive: true, force: true });
+    setWorkspaceRoot(process.cwd());
+    setRepoPath(process.cwd());
+    await fs.rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   it('creates, lists, runs, edits and deletes a schedule, and a firing runs the real pipeline', async () => {

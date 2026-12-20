@@ -268,6 +268,55 @@ export function listBackupSnapshots(backupDir = resolveBackupDir()): BackupManif
   return manifests.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
+function verifyAndSwapRestoredDb(dbDir: string, entry: BackupFileEntry, bytes: Buffer): DatabaseVerification {
+  const targetPath = path.join(dbDir, entry.database);
+  const tmpPath = `${targetPath}.restore.tmp`;
+  writeFileSync(tmpPath, bytes);
+  try {
+    const check = inspectSqliteFile(tmpPath);
+    if (!check.integrityOk) {
+      throw new Error(`Post-restore PRAGMA integrity_check failed for '${entry.database}'`);
+    }
+    if (!check.foreignKeysOk) {
+      throw new Error(`Post-restore PRAGMA foreign_key_check failed for '${entry.database}'`);
+    }
+    if (entry.schemaVersion !== undefined && check.schemaVersion !== entry.schemaVersion) {
+      throw new Error(
+        `Post-restore schema version mismatch for '${entry.database}': expected ${entry.schemaVersion}, got ${check.schemaVersion}`
+      );
+    }
+    if (entry.tableCounts) {
+      for (const [table, expectedCount] of Object.entries(entry.tableCounts)) {
+        if (check.tableCounts[table] !== expectedCount) {
+          throw new Error(
+            `Post-restore row count mismatch for '${entry.database}.${table}': expected ${expectedCount}, got ${check.tableCounts[table]}`
+          );
+        }
+      }
+    }
+    for (const suffix of ['-wal', '-shm']) {
+      const sidecar = `${targetPath}${suffix}`;
+      if (existsSync(sidecar)) {
+        try { unlinkSync(sidecar); } catch {}
+      }
+    }
+    renameSync(tmpPath, targetPath);
+    return {
+      database: entry.database,
+      integrityOk: check.integrityOk,
+      foreignKeysOk: check.foreignKeysOk,
+      schemaVersion: check.schemaVersion,
+      rowCountsMatch: true,
+      tableCounts: check.tableCounts,
+    };
+  } catch (err) {
+    if (existsSync(tmpPath)) {
+      try { unlinkSync(tmpPath); } catch {}
+    }
+    throw err;
+  }
+}
+
 /**
  * Verifies every backed-up file's decryption and SHA-256 checksum before restoring into `dbDir`.
  * With `dryRun: true`, verifies integrity without writing any files.
@@ -311,63 +360,7 @@ export async function restoreBackupSnapshot(
   if (!opts.dryRun) {
     mkdirSync(dbDir, { recursive: true });
     for (const { entry, bytes } of verified) {
-      const targetPath = path.join(dbDir, entry.database);
-      const tmpPath = `${targetPath}.restore.tmp`;
-      writeFileSync(tmpPath, bytes);
-      try {
-        const check = inspectSqliteFile(tmpPath);
-        if (!check.integrityOk) {
-          throw new Error(`Post-restore PRAGMA integrity_check failed for '${entry.database}'`);
-        }
-        if (!check.foreignKeysOk) {
-          throw new Error(`Post-restore PRAGMA foreign_key_check failed for '${entry.database}'`);
-        }
-        if (entry.schemaVersion !== undefined && check.schemaVersion !== entry.schemaVersion) {
-          throw new Error(
-            `Post-restore schema version mismatch for '${entry.database}': expected ${entry.schemaVersion}, got ${check.schemaVersion}`
-          );
-        }
-        let rowCountsMatch = true;
-        if (entry.tableCounts) {
-          for (const [table, expectedCount] of Object.entries(entry.tableCounts)) {
-            if (check.tableCounts[table] !== expectedCount) {
-              rowCountsMatch = false;
-              throw new Error(
-                `Post-restore row count mismatch for '${entry.database}.${table}': expected ${expectedCount}, got ${check.tableCounts[table]}`
-              );
-            }
-          }
-        }
-        // Remove stale WAL/SHM sidecars before atomically swapping the verified database into place
-        for (const suffix of ['-wal', '-shm']) {
-          const sidecar = `${targetPath}${suffix}`;
-          if (existsSync(sidecar)) {
-            try {
-              unlinkSync(sidecar);
-            } catch {
-              // Best-effort cleanup
-            }
-          }
-        }
-        renameSync(tmpPath, targetPath);
-        verification.push({
-          database: entry.database,
-          integrityOk: check.integrityOk,
-          foreignKeysOk: check.foreignKeysOk,
-          schemaVersion: check.schemaVersion,
-          rowCountsMatch,
-          tableCounts: check.tableCounts,
-        });
-      } catch (err) {
-        if (existsSync(tmpPath)) {
-          try {
-            unlinkSync(tmpPath);
-          } catch {
-            // Best-effort cleanup
-          }
-        }
-        throw err;
-      }
+      verification.push(verifyAndSwapRestoredDb(dbDir, entry, bytes));
     }
   }
 

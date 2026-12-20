@@ -90,6 +90,70 @@ function coerceScalar(value: unknown, expectedType: string | undefined): { value
   return { value, changed: false };
 }
 
+function parseRawObject(rawArgs: string | Record<string, unknown> | undefined | null): {
+  obj: Record<string, unknown> | null;
+  repaired: boolean;
+} {
+  if (rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
+    return { obj: { ...rawArgs }, repaired: false };
+  }
+  const trimmed = (typeof rawArgs === 'string' ? rawArgs : '{}').trim() || '{}';
+  try {
+    const direct = JSON.parse(trimmed);
+    if (direct && typeof direct === 'object' && !Array.isArray(direct)) {
+      return { obj: direct as Record<string, unknown>, repaired: false };
+    }
+  } catch {
+    // Fall through to deterministic repair
+  }
+  const cleaned = extractOuterObject(stripMarkdownFences(trimmed));
+  const loose = parseLooseJson(cleaned);
+  if (loose.ok && loose.value && typeof loose.value === 'object' && !Array.isArray(loose.value)) {
+    return { obj: loose.value as Record<string, unknown>, repaired: true };
+  }
+  return { obj: null, repaired: false };
+}
+
+function normalizeAgainstProperties(
+  obj: Record<string, unknown>,
+  props: Record<string, { type?: string; description?: string }>
+): { mapped: Record<string, unknown>; repaired: boolean } {
+  const normalizedPropMap = new Map<string, string | null>();
+  for (const propName of Object.keys(props)) {
+    const norm = normalizeKey(propName);
+    normalizedPropMap.set(norm, normalizedPropMap.has(norm) ? null : propName);
+  }
+
+  let repaired = false;
+  const mapped: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(obj)) {
+    let targetKey = key;
+    if (!(key in props)) {
+      const canonical = normalizedPropMap.get(normalizeKey(key));
+      if (canonical && !(canonical in obj)) {
+        targetKey = canonical;
+        repaired = true;
+      }
+    }
+    const coerced = coerceScalar(val, props[targetKey]?.type);
+    if (coerced.changed) repaired = true;
+    mapped[targetKey] = coerced.value;
+  }
+  return { mapped, repaired };
+}
+
+function findMissingRequired(obj: Record<string, unknown>, required: string[] | undefined): string[] {
+  if (!Array.isArray(required)) return [];
+  const errors: string[] = [];
+  for (const reqKey of required) {
+    const val = obj[reqKey];
+    if (val === undefined || val === null || val === '') {
+      errors.push(`Missing required parameter '${reqKey}'`);
+    }
+  }
+  return errors;
+}
+
 /**
  * Parses, repairs, and schema-validates a tool call's arguments deterministically.
  */
@@ -97,34 +161,8 @@ export function repairToolCallArgs(
   rawArgs: string | Record<string, unknown> | undefined | null,
   schema?: ToolJsonSchema
 ): ToolCallRepairResult {
-  let obj: Record<string, unknown> | null = null;
-  let repaired = false;
-
-  if (rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
-    obj = { ...rawArgs };
-  } else {
-    const rawText = typeof rawArgs === 'string' ? rawArgs : '{}';
-    const trimmed = rawText.trim() || '{}';
-    try {
-      const direct = JSON.parse(trimmed);
-      if (direct && typeof direct === 'object' && !Array.isArray(direct)) {
-        obj = direct as Record<string, unknown>;
-      }
-    } catch {
-      // Fall through to deterministic repair
-    }
-
-    if (!obj) {
-      const cleaned = extractOuterObject(stripMarkdownFences(trimmed));
-      const loose = parseLooseJson(cleaned);
-      if (loose.ok && loose.value && typeof loose.value === 'object' && !Array.isArray(loose.value)) {
-        obj = loose.value as Record<string, unknown>;
-        repaired = true;
-      }
-    }
-  }
-
-  if (!obj) {
+  const parsed = parseRawObject(rawArgs);
+  if (!parsed.obj) {
     return {
       ok: false,
       args: {},
@@ -133,43 +171,15 @@ export function repairToolCallArgs(
     };
   }
 
-  const errors: string[] = [];
-  const props = schema?.properties;
-  if (props && typeof props === 'object') {
-    const normalizedPropMap = new Map<string, string | null>();
-    for (const propName of Object.keys(props)) {
-      const norm = normalizeKey(propName);
-      // Refuse ambiguous alias mapping if two properties collapse to the same normalized key
-      normalizedPropMap.set(norm, normalizedPropMap.has(norm) ? null : propName);
-    }
-
-    const mapped: Record<string, unknown> = {};
-    for (const [key, val] of Object.entries(obj)) {
-      let targetKey = key;
-      if (!(key in props)) {
-        const canonical = normalizedPropMap.get(normalizeKey(key));
-        if (canonical && !(canonical in obj)) {
-          targetKey = canonical;
-          repaired = true;
-        }
-      }
-      const propSchema = props[targetKey];
-      const coerced = coerceScalar(val, propSchema?.type);
-      if (coerced.changed) repaired = true;
-      mapped[targetKey] = coerced.value;
-    }
-    obj = mapped;
+  let obj = parsed.obj;
+  let repaired = parsed.repaired;
+  if (schema?.properties && typeof schema.properties === 'object') {
+    const norm = normalizeAgainstProperties(obj, schema.properties);
+    obj = norm.mapped;
+    repaired = repaired || norm.repaired;
   }
 
-  if (Array.isArray(schema?.required)) {
-    for (const reqKey of schema.required) {
-      const val = obj[reqKey];
-      if (val === undefined || val === null || val === '') {
-        errors.push(`Missing required parameter '${reqKey}'`);
-      }
-    }
-  }
-
+  const errors = findMissingRequired(obj, schema?.required);
   return {
     ok: errors.length === 0,
     args: obj,

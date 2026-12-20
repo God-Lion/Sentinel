@@ -233,6 +233,8 @@ export class WebAdapter implements ChannelAdapter {
       raw: { message, user, meta, messageId, sessionId },
       timestamp: Date.now(),
       isCommand,
+      commandSource: meta?.voice ? 'voice' : 'web_ui',
+      trustTier: 'T3_LOCAL_OPERATOR',
     };
 
     // A request that streams is shown to be alive by its tokens; any other is detached when the answer is slow

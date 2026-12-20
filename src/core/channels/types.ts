@@ -7,6 +7,8 @@
  * through the same API path as the browser, so the full security perimeter applies unchanged.
  */
 
+import type { TrustTier } from '../security/trust_tiers.js';
+
 /** Supported channel identifiers. New adapters register themselves here. */
 export type ChannelId =
   | 'whatsapp'
@@ -27,6 +29,18 @@ export type OutgoingMessage = OutboundMessage;
 
 /** How an inbound message was sent. */
 export type MessageKind = 'text' | 'voice' | 'image' | 'file' | 'command' | 'reaction';
+
+/** Explicit ingress origin used to guard command interpretation and trust-tier stamping. */
+export type CommandSource =
+  | 'web_ui'
+  | 'voice'
+  | 'telegram'
+  | 'slack'
+  | 'teams'
+  | 'webhook'
+  | 'internal_digest'
+  | 'quoted_reply'
+  | 'external_artifact';
 
 export interface Attachment {
   /** Original filename when known (voice notes usually have none). */
@@ -68,6 +82,12 @@ export interface InboundMessage {
   timestamp: number;
   /** Whether the message was identified as a slash command */
   isCommand?: boolean;
+  /** Explicit origin of the inbound message, stamped at the adapter edge. */
+  commandSource?: CommandSource;
+  /** When true, control commands (`/stop`, `/approve`, `!`) must not be parsed from `text`. */
+  commandInterpretationSuppressed?: boolean;
+  /** Resolved ingress trust tier stamped at the adapter edge before intent routing. */
+  trustTier?: TrustTier;
 }
 
 export interface CardAction {
@@ -103,6 +123,8 @@ export interface OutboundMessage {
   attachments?: OutboundAttachment[];
   /** Interactive approval card with quick Approve / Reject action buttons (Slack Block Kit, Teams Adaptive Cards). */
   card?: InteractiveApprovalCard;
+  /** When true (or when text is `NO_REPLY`), delivery is silently suppressed. */
+  silent?: boolean;
 }
 
 export interface OutboundAttachment {

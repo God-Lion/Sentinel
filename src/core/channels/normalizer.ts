@@ -98,19 +98,27 @@ function replyTarget(msg: InboundMessage) {
   return { channel: msg.channel, threadId: msg.threadId, replyTo: msg.replyTo } as const;
 }
 
+/** Sources whose text must never trigger control commands (`/stop`, `/approve`, etc.). */
+const SUPPRESSED_COMMAND_SOURCES = new Set<string>(['internal_digest', 'quoted_reply', 'external_artifact']);
+
+export function isCommandInterpretationSuppressed(msg: Pick<InboundMessage, 'commandInterpretationSuppressed' | 'commandSource'>): boolean {
+  return msg.commandInterpretationSuppressed === true || (msg.commandSource !== undefined && SUPPRESSED_COMMAND_SOURCES.has(msg.commandSource));
+}
+
 /**
  * Turns an inbound message into a resolved action the gateway can act on.
  *
- * Slash commands are mapped to `command` actions. Everything else becomes an `initiative` action, with the full
- * message text as the initiative description. A very short message (fewer than 10 characters that is not a command)
- * is treated as a reply to a running conversation thread, not a new initiative.
+ * Slash commands are mapped to `command` actions (unless `commandInterpretationSuppressed` is set). Everything else
+ * becomes an `initiative` action, with the full message text as the initiative description. A very short message
+ * (fewer than 10 characters that is not a command) is treated as a reply to a running conversation thread, not a new initiative.
  */
 export function parseIntent(msg: InboundMessage, defaultApp?: string): ParsedIntent {
   const text = (msg.text ?? '').trim();
   const target = replyTarget(msg);
+  const suppressCommands = isCommandInterpretationSuppressed(msg);
 
-  // Slash command extraction with prefix matching
-  const cmdMatch = text.match(COMMAND_REGEX);
+  // Slash command extraction with prefix matching (skipped when command interpretation is suppressed)
+  const cmdMatch = suppressCommands ? null : text.match(COMMAND_REGEX);
   if (cmdMatch) {
     const verb = cmdMatch[1].toLowerCase();
     const argsRaw = (cmdMatch[2] ?? '').trim();

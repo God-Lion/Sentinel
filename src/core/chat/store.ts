@@ -199,6 +199,19 @@ export interface ListOptions {
 
 export class ChatStore {
   private conn: Database.Database | null = null;
+  private readonly turnEpochs = new Map<string, number>();
+
+  /** Returns the current monotonic turn epoch for `conversationId` (0 if never bumped). */
+  currentEpoch(conversationId: string): number {
+    return this.turnEpochs.get(conversationId) ?? 0;
+  }
+
+  /** Increments and returns the turn epoch for `conversationId`, fencing out stale late-settling turns. */
+  bumpEpoch(conversationId: string): number {
+    const next = (this.turnEpochs.get(conversationId) ?? 0) + 1;
+    this.turnEpochs.set(conversationId, next);
+    return next;
+  }
 
   constructor(
     private readonly dbPath: string = ':memory:',
@@ -443,8 +456,12 @@ export class ChatStore {
     return this.get(id) as Conversation;
   }
 
-  /** The text of a `pending` answer so far, kept so a reload or a restart still has what was written. Does nothing once it has settled. */
-  setPartial(id: string, content: string): void {
+  /** The text of a `pending` answer so far, kept so a reload or a restart still has what was written. Does nothing once it has settled or if fenced by a newer epoch. */
+  setPartial(id: string, content: string, expectedEpoch?: number): void {
+    if (expectedEpoch !== undefined) {
+      const existing = this.getMessage(id);
+      if (existing && expectedEpoch < this.currentEpoch(existing.conversationId)) return;
+    }
     this.db.prepare("UPDATE chat_messages SET content = ?, updated_at = ? WHERE id = ? AND status = 'pending'").run(clip(content), this.clock(), id);
   }
 
@@ -455,9 +472,16 @@ export class ChatStore {
 
   /**
    * Settles a `pending` message with its answer. A message that is no longer pending (already answered, or interrupted by a
-   * restart) is left as it is, so a late or repeated settle cannot overwrite what is stored.
+   * restart) or whose `expectedEpoch` has been superseded is left as it is, so a late or repeated settle cannot write ghost replies.
    */
-  settle(id: string, result: { content: string; status?: Exclude<ChatMessageStatus, 'pending'>; markdown?: string; card?: unknown; model?: string }): ChatMessage | undefined {
+  settle(
+    id: string,
+    result: { content: string; status?: Exclude<ChatMessageStatus, 'pending'>; markdown?: string; card?: unknown; model?: string; expectedEpoch?: number }
+  ): ChatMessage | undefined {
+    if (result.expectedEpoch !== undefined) {
+      const existing = this.getMessage(id);
+      if (existing && result.expectedEpoch < this.currentEpoch(existing.conversationId)) return undefined;
+    }
     const now = this.clock();
     const changed = this.db
       .prepare("UPDATE chat_messages SET content = ?, markdown = ?, card = ?, model = ?, status = ?, updated_at = ? WHERE id = ? AND status = 'pending'")

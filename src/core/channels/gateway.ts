@@ -10,7 +10,10 @@ import type { BoardLauncher, BoardService } from '../board/service.js';
 import type { Scheduler } from '../scheduler/scheduler.js';
 import { authenticateWebhookRequest } from './webhook_request_auth.js';
 import { sensoryReplyOptions } from './reply_options.js';
-import { helpText, parseIntent, resolveIntent, CONVERT_TO_TASK_REGEX } from './normalizer.js';
+import { helpText, isCommandInterpretationSuppressed, parseIntent, resolveIntent, CONVERT_TO_TASK_REGEX } from './normalizer.js';
+import { isActiveRunSafeCommand, ThreadAbortCustody, ThreadReplyQueue } from './turn_custody.js';
+import { CHANNEL_MAX_CHARS, chunkMarkdownFenceAware, isRenderablePayload } from './outbound_hygiene.js';
+import { resolveTrustTier } from '../security/trust_tiers.js';
 import type { IntentClassifier } from './intent_classifier.js';
 import type {
   ChannelAdapter,
@@ -79,6 +82,8 @@ export class ChannelGateway {
   /** When a person last spoke on any channel; what background work uses to know it is quiet, and to be told it is not. */
   readonly activity: ActivityWatcher;
   private readonly intakeStore: IntakeDraftStore;
+  readonly replyQueue = new ThreadReplyQueue();
+  readonly abortCustody = new ThreadAbortCustody();
 
   private messageCount = 0;
   private lastActivityAt: number | null = null;
@@ -250,6 +255,26 @@ export class ChannelGateway {
     if (!adapter) {
       throw new Error(`No adapter registered for channel "${channelId}"`);
     }
+    const hasRichPayload = Boolean(message.card) || Boolean(message.attachments && message.attachments.length > 0);
+    if (!hasRichPayload && !isRenderablePayload(message.text, message.markdown, message.silent)) {
+      return;
+    }
+    const maxChars = CHANNEL_MAX_CHARS[channelId];
+    if (maxChars && !message.card && (message.text.length > maxChars || (message.markdown && message.markdown.length > maxChars))) {
+      const textChunks = chunkMarkdownFenceAware(message.text, maxChars);
+      const mdChunks = message.markdown ? chunkMarkdownFenceAware(message.markdown, maxChars) : undefined;
+      const total = Math.max(textChunks.length, mdChunks?.length ?? 0);
+      for (let i = 0; i < total; i++) {
+        await adapter.send(threadId, {
+          ...message,
+          text: textChunks[i] ?? textChunks[textChunks.length - 1] ?? '',
+          ...(mdChunks && { markdown: mdChunks[i] }),
+          // Only attach files once on the final chunk
+          attachments: i === total - 1 ? message.attachments : undefined,
+        });
+      }
+      return;
+    }
     await adapter.send(threadId, message);
   }
 
@@ -268,21 +293,40 @@ export class ChannelGateway {
   private buildReplySender(
     msg: InboundMessage,
     status: TurnStatus,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    custody?: { threadKey: string; epoch: number; bypassQueue: boolean }
   ): (target: { channel: ChannelId; threadId: string; replyTo?: string }, text: string, markdown?: string) => Promise<void> {
     return async (target, text, markdown) => {
       if (signal?.aborted) return;
-      status.done();
-      const outText = applyReplyFooter(text);
-      const outMd = markdown ? applyReplyFooter(markdown) : undefined;
-      this.recordTurn(target.threadId, 'assistant', outText);
-      if (msg.userId && msg.userId !== target.threadId) {
-        this.recordTurn(msg.userId, 'assistant', outText);
+      if (custody && !custody.bypassQueue && this.abortCustody.isSuperseded(custody.threadKey, { epoch: custody.epoch })) {
+        return;
       }
-      try {
-        await this.send(target.channel, target.threadId, { text: outText, markdown: outMd, replyTo: target.replyTo });
-      } catch (err: any) {
-        this.log('warn', `Could not send reply to ${target.channel}/${target.threadId}: ${err?.message ?? err}`);
+      if (!isRenderablePayload(text, markdown)) {
+        status.done();
+        return;
+      }
+      const deliver = async () => {
+        if (signal?.aborted) return;
+        if (custody && !custody.bypassQueue && this.abortCustody.isSuperseded(custody.threadKey, { epoch: custody.epoch })) {
+          return;
+        }
+        status.done();
+        const outText = applyReplyFooter(text);
+        const outMd = markdown ? applyReplyFooter(markdown) : undefined;
+        this.recordTurn(target.threadId, 'assistant', outText);
+        if (msg.userId && msg.userId !== target.threadId) {
+          this.recordTurn(msg.userId, 'assistant', outText);
+        }
+        try {
+          await this.send(target.channel, target.threadId, { text: outText, markdown: outMd, replyTo: target.replyTo });
+        } catch (err: any) {
+          this.log('warn', `Could not send reply to ${target.channel}/${target.threadId}: ${err?.message ?? err}`);
+        }
+      };
+      if (custody) {
+        await this.replyQueue.enqueue(custody.threadKey, deliver, { bypass: custody.bypassQueue });
+      } else {
+        await deliver();
       }
     };
   }
@@ -304,6 +348,40 @@ export class ChannelGateway {
     const turnOpts = msg.channel === 'web' ? this.webAdapter?.turnOf(msg.replyTo) : undefined;
     const signal = turnOpts?.signal;
     if (signal?.aborted) return;
+
+    // Ensure every inbound message carries an explicit trustTier & commandSource before routing
+    if (!msg.commandSource) {
+      msg.commandSource =
+        msg.channel === 'web'
+          ? (turnOpts?.voice ? 'voice' : 'web_ui')
+          : msg.channel === 'telegram' || msg.channel === 'slack' || msg.channel === 'teams' || msg.channel === 'webhook'
+            ? msg.channel
+            : 'external_artifact';
+    }
+    if (!msg.trustTier) {
+      msg.trustTier = resolveTrustTier(
+        msg.channel === 'web'
+          ? 'loopback_ui'
+          : msg.channel === 'telegram' || msg.channel === 'slack' || msg.channel === 'teams'
+            ? 'channel_owner'
+            : msg.channel === 'webhook'
+              ? 'webhook'
+              : 'external_artifact'
+      );
+    }
+
+    const custodyKey = `${msg.channel}:${msg.threadId}`;
+    const trimmedRaw = (msg.text ?? '').trim();
+    const suppressCommands = isCommandInterpretationSuppressed(msg);
+    const isStopCmd = !suppressCommands && /^\/(?:stop|cancel)\b/i.test(trimmedRaw);
+    const bypassQueue = !suppressCommands && isActiveRunSafeCommand(trimmedRaw);
+
+    if (isStopCmd) {
+      this.abortCustody.recordStop(custodyKey, msg.timestamp || this.clock(), msg.replyTo);
+    } else if (this.abortCustody.isSuperseded(custodyKey, { timestamp: msg.timestamp, messageId: msg.replyTo })) {
+      return;
+    }
+    const turnEpoch = this.abortCustody.currentEpoch(custodyKey);
 
     this.messageCount++;
     this.lastActivityAt = this.clock();
@@ -335,7 +413,11 @@ export class ChannelGateway {
       return;
     }
 
-    const replyToTarget = this.buildReplySender(msg, status, signal);
+    const replyToTarget = this.buildReplySender(msg, status, signal, {
+      threadKey: custodyKey,
+      epoch: turnEpoch,
+      bypassQueue,
+    });
     const trimmedText = msg.text?.trim() ?? '';
     const isVoice = Boolean(turnOpts?.voice);
     if (trimmedText && !trimmedText.startsWith('/') && this.intakeStore.get(intakeKeyOf(msg))) {
