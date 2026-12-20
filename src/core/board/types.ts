@@ -26,6 +26,20 @@ export type Assignee = { kind: 'team' } | { kind: 'agent'; agentId: string };
 /** How a task came to exist. Only a `human` task may carry the operator's own "autonomous delegation" waiver. */
 export type TaskOrigin = 'human' | 'agent' | 'artifact-derivation' | 'schedule' | 'import' | 'goal' | 'delegation';
 
+/** Origin chat/WebSocket binding stored on a queued board task so completions report back to the right session. */
+export interface JobOriginBinding {
+  conversationId: string;
+  connectionId?: string;
+  channel?: string;
+  threadId?: string;
+  userId?: string;
+  principalSubject?: string;
+  tenantId?: string;
+  turnId?: string;
+  handoffJobId?: string;
+  fallbackWebhookUrl?: string;
+}
+
 /** What a run produced for a task, kept so a card can show a full write-up after the run. */
 export interface TaskResult {
   startedAt: string;
@@ -104,6 +118,8 @@ export interface BoardTask {
    */
   totalTokens: number;
   costUsd: number;
+  /** Origin chat/WS binding for async completion pushback ("side-queue + keep talking"). */
+  jobOrigin?: JobOriginBinding;
   /**
    * Set on a card that is not a board task: work the personal assistant handed to this profile, shown from the A2A ledger so its
    * board holds everything. It is run by the delegation, never by the board (no Run, no claim); only cancelling it goes through here.
@@ -133,6 +149,8 @@ export interface NewBoardTask {
   readOnly?: boolean;
   referenceArtifactIds?: string[];
   envProbes?: EnvProbe[];
+  /** Optional origin chat/WS binding so background completion reports back to the originating session. */
+  jobOrigin?: JobOriginBinding;
 }
 
 /** The fields of a task that is not running that a person may change. */

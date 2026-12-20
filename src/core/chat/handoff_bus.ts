@@ -1,12 +1,17 @@
 /**
- * Session-Bound Async Handoff & Completion Bus.
+ * Session-Bound Async Handoff & Completion Bus ("Side-Queue + Keep Talking").
  *
  * Enables non-blocking conversational turns:
  * 1. Immediate admission receipt (`jobId`, `status: 'queued'`) + short ack / clarifying question.
- * 2. Background execution fenced by `(runEpoch, AbortSignal, trustTier)`.
- * 3. Targeted WebSocket push back to the exact `conversationId` subscribers on `job.needs_input`,
- *    `job.completed`, or `job.failed`, with `ChatStore` persistence and `pending_delivery` replay
- *    when the client reconnects after a disconnect.
+ * 2. Background execution fenced by `(runEpoch, AbortSignal, trustTier)` and bound to the
+ *    originating authenticated principal (`principalSubject`, `tenantId`, `userId`, `connectionId`).
+ * 3. Principal-verified WebSocket push back to `conversationId` subscribers on `job.progress`,
+ *    `job.needs_input`, `job.approval_needed`, `job.completed`, or `job.failed`:
+ *    - Buffers non-intrusively while a turn is actively streaming (`beginStream` / `endStream`),
+ *      flushing cleanly once the active reply settles.
+ *    - Deduplicates completion receipts by `(jobId, attempt, event)` so reconnects/replays
+ *      never emit duplicate "I finished X" messages.
+ *    - Persists to `ChatStore` and buffers in `pendingDelivery` for reconnect replay.
  */
 import { randomUUID } from 'node:crypto';
 import type { ChannelId } from '../channels/types.js';
@@ -17,13 +22,18 @@ import { getPresenceBus } from '../presence/bus.js';
 import type { ChatStore } from './store.js';
 
 export type ReplyPolicy = 'immediate_ack_and_push' | 'ask_before_queue' | 'silent_until_done';
-export type HandoffJobState = 'queued' | 'needs_input' | 'completed' | 'failed' | 'cancelled';
+export type HandoffJobState = 'queued' | 'needs_input' | 'approval_needed' | 'completed' | 'failed' | 'cancelled';
+export type HandoffEventKind = 'job.queued' | 'job.progress' | 'job.needs_input' | 'job.approval_needed' | 'job.completed' | 'job.failed';
 
 export interface ReplyTargetBinding {
   conversationId: string;
   channel?: ChannelId;
   threadId?: string;
   originClientId?: string;
+  connectionId?: string;
+  userId?: string;
+  principalSubject?: string;
+  tenantId?: string;
   turnId?: string;
   idempotencyKey?: string;
   profile?: string;
@@ -35,7 +45,7 @@ export interface ReplyTargetBinding {
 
 export interface HandoffJobUpdateFrame {
   type: 'job_update';
-  event: 'job.queued' | 'job.needs_input' | 'job.completed' | 'job.failed';
+  event: HandoffEventKind;
   jobId: string;
   conversationId: string;
   runEpoch: number;
@@ -43,8 +53,11 @@ export interface HandoffJobUpdateFrame {
   title: string;
   message: string;
   question?: string;
+  attempt: number;
+  receiptKey: string;
   assistantMessageId?: string;
   voiceDeferred?: boolean;
+  deferredAfterStream?: boolean;
   replayed?: boolean;
   at: number;
 }
@@ -64,6 +77,10 @@ export interface HandoffEnqueueInput {
   channel?: ChannelId;
   threadId?: string;
   originClientId?: string;
+  connectionId?: string;
+  userId?: string;
+  principalSubject?: string;
+  tenantId?: string;
   turnId?: string;
   profile?: string;
   profileSensitivity?: ProfileSensitivity;
@@ -75,14 +92,23 @@ export interface HandoffEnqueueInput {
 
 export interface HandoffSubscriber {
   clientId: string;
+  principalSubject?: string;
+  tenantId?: string;
+  userId?: string;
   send(frame: HandoffJobUpdateFrame): void;
 }
 
 export interface AsyncHandoffBusOptions {
   chatStore?: () => ChatStore | undefined;
   isVoiceActive?: (conversationId: string) => boolean;
+  isStreaming?: (conversationId: string) => boolean;
   now?: () => number;
   maxPendingPerConversation?: number;
+}
+
+interface PendingEnvelope {
+  frame: HandoffJobUpdateFrame;
+  binding: ReplyTargetBinding;
 }
 
 interface TrackedJob {
@@ -95,6 +121,20 @@ interface TrackedJob {
   createdAt: number;
   resolveDone: () => void;
   done: Promise<void>;
+}
+
+const MAX_DELIVERED_RECEIPTS = 2_000;
+
+/**
+ * Verifies that a WS subscriber belongs to the same authenticated principal/tenant/user
+ * that queued the job. Never broadcasts a principal-bound job to another user's socket.
+ */
+export function subscriberMatchesBinding(binding: ReplyTargetBinding, subscriber: HandoffSubscriber): boolean {
+  if (binding.principalSubject && subscriber.principalSubject !== binding.principalSubject) return false;
+  if (binding.tenantId && subscriber.tenantId && subscriber.tenantId !== binding.tenantId) return false;
+  if (binding.tenantId && binding.principalSubject && !subscriber.tenantId) return false;
+  if (binding.userId && subscriber.userId && subscriber.userId !== binding.userId) return false;
+  return true;
 }
 
 /**
@@ -116,18 +156,22 @@ export function formatHandoffAck(opts: {
 
 export class AsyncHandoffBus {
   private readonly subscribers = new Map<string, Set<HandoffSubscriber>>();
-  private readonly pendingDelivery = new Map<string, HandoffJobUpdateFrame[]>();
+  private readonly pendingDelivery = new Map<string, PendingEnvelope[]>();
+  private readonly streamingCounts = new Map<string, number>();
   private readonly jobs = new Map<string, TrackedJob>();
   private readonly idempotencyIndex = new Map<string, string>();
+  private readonly deliveredReceipts = new Set<string>();
   private readonly epochs = new Map<string, number>();
   private readonly maxPending: number;
   private readonly now: () => number;
   private readonly chatStore?: () => ChatStore | undefined;
   private readonly isVoiceActive?: (conversationId: string) => boolean;
+  private readonly isStreamingFn?: (conversationId: string) => boolean;
 
   constructor(options: AsyncHandoffBusOptions = {}) {
     this.chatStore = options.chatStore;
     this.isVoiceActive = options.isVoiceActive;
+    this.isStreamingFn = options.isStreaming;
     this.now = options.now ?? Date.now;
     this.maxPending = Math.max(1, options.maxPendingPerConversation ?? 25);
   }
@@ -136,7 +180,50 @@ export class AsyncHandoffBus {
     return this.epochs.get(conversationId) ?? 0;
   }
 
-  /** Subscribes a WS client to `conversationId` and immediately replays any buffered `pending_delivery` updates. */
+  /** Marks an active conversational stream on `conversationId` so completion pushes defer until it settles. */
+  beginStream(conversationId: string): void {
+    this.streamingCounts.set(conversationId, (this.streamingCounts.get(conversationId) ?? 0) + 1);
+  }
+
+  /** Ends an active stream on `conversationId` and flushes any deferred completion frames to authorized sockets. */
+  endStream(conversationId: string): number {
+    const next = Math.max(0, (this.streamingCounts.get(conversationId) ?? 0) - 1);
+    if (next === 0) this.streamingCounts.delete(conversationId);
+    else this.streamingCounts.set(conversationId, next);
+    if (next > 0) return 0;
+    return this.flushPendingToSubscribers(conversationId, { deferredAfterStream: true });
+  }
+
+  isConversationStreaming(conversationId: string): boolean {
+    return (this.streamingCounts.get(conversationId) ?? 0) > 0 || Boolean(this.isStreamingFn?.(conversationId));
+  }
+
+  private flushPendingToSubscribers(
+    conversationId: string,
+    flags: { replayed?: boolean; deferredAfterStream?: boolean }
+  ): number {
+    const queued = this.pendingDelivery.get(conversationId);
+    const subs = this.subscribers.get(conversationId);
+    if (!queued || queued.length === 0 || !subs || subs.size === 0) return 0;
+
+    const remaining: PendingEnvelope[] = [];
+    let delivered = 0;
+    for (const env of queued) {
+      const authorized = [...subs].filter((s) => subscriberMatchesBinding(env.binding, s));
+      if (authorized.length === 0) {
+        remaining.push(env);
+        continue;
+      }
+      const outFrame: HandoffJobUpdateFrame = { ...env.frame, ...flags };
+      for (const sub of authorized) sub.send(outFrame);
+      delivered++;
+    }
+    if (remaining.length > 0) this.pendingDelivery.set(conversationId, remaining);
+    else this.pendingDelivery.delete(conversationId);
+    return delivered;
+  }
+
+  /** Subscribes a WS client to `conversationId` and replays any authorized buffered `pending_delivery` updates. */
   subscribe(conversationId: string, subscriber: HandoffSubscriber): () => void {
     let set = this.subscribers.get(conversationId);
     if (!set) {
@@ -145,12 +232,8 @@ export class AsyncHandoffBus {
     }
     set.add(subscriber);
 
-    const queued = this.pendingDelivery.get(conversationId);
-    if (queued && queued.length > 0) {
-      this.pendingDelivery.delete(conversationId);
-      for (const frame of queued) {
-        subscriber.send({ ...frame, replayed: true });
-      }
+    if (!this.isConversationStreaming(conversationId)) {
+      this.flushPendingToSubscribers(conversationId, { replayed: true });
     }
 
     return () => {
@@ -163,6 +246,16 @@ export class AsyncHandoffBus {
 
   subscriberCount(conversationId: string): number {
     return this.subscribers.get(conversationId)?.size ?? 0;
+  }
+
+  authorizedSubscriberCount(conversationId: string, binding: ReplyTargetBinding): number {
+    const subs = this.subscribers.get(conversationId);
+    if (!subs) return 0;
+    let count = 0;
+    for (const sub of subs) {
+      if (subscriberMatchesBinding(binding, sub)) count++;
+    }
+    return count;
   }
 
   /** Enqueues a background job bound to `conversationId` and returns an immediate admission receipt. */
@@ -194,6 +287,10 @@ export class AsyncHandoffBus {
       ...(input.channel && { channel: input.channel }),
       ...(input.threadId && { threadId: input.threadId }),
       ...(input.originClientId && { originClientId: input.originClientId }),
+      ...(input.connectionId && { connectionId: input.connectionId }),
+      ...(input.userId && { userId: input.userId }),
+      ...(input.principalSubject && { principalSubject: input.principalSubject }),
+      ...(input.tenantId && { tenantId: input.tenantId }),
       ...(input.turnId && { turnId: input.turnId }),
       ...(idem && { idempotencyKey: idem }),
       ...(input.profile && { profile: input.profile }),
@@ -254,7 +351,7 @@ export class AsyncHandoffBus {
     let cancelled = 0;
     for (const job of this.jobs.values()) {
       if (job.binding.conversationId !== conversationId) continue;
-      if (job.state === 'queued' || job.state === 'needs_input') {
+      if (job.state === 'queued' || job.state === 'needs_input' || job.state === 'approval_needed') {
         job.state = 'cancelled';
         job.abort.abort(new Error('Conversation job cancelled'));
         job.resolveDone();
@@ -265,21 +362,20 @@ export class AsyncHandoffBus {
   }
 
   /** Explicit settlement contract alias for completing a background handoff job. */
-  markComplete(jobId: string, summary: string): boolean {
-    return this.notifyCompleted(jobId, summary);
+  markComplete(jobId: string, summary: string, attempt = 1): boolean {
+    return this.notifyCompleted(jobId, summary, attempt);
   }
 
-  /** Bounded drain waiting for active (`queued` / `needs_input`) handoff jobs to settle. */
+  /** Bounded drain waiting for active (`queued` / `needs_input` / `approval_needed`) handoff jobs to settle. */
   async waitForIdle(timeoutMs = 5000, conversationId?: string): Promise<{
     idle: boolean;
     timedOut: boolean;
     activeJobs: number;
   }> {
-    const active = [...this.jobs.values()].filter(
-      (j) =>
-        (j.state === 'queued' || j.state === 'needs_input') &&
-        (!conversationId || j.binding.conversationId === conversationId)
-    );
+    const isActive = (j: TrackedJob) =>
+      (j.state === 'queued' || j.state === 'needs_input' || j.state === 'approval_needed') &&
+      (!conversationId || j.binding.conversationId === conversationId);
+    const active = [...this.jobs.values()].filter(isActive);
     if (active.length === 0) {
       return { idle: true, timedOut: false, activeJobs: 0 };
     }
@@ -294,11 +390,7 @@ export class AsyncHandoffBus {
     });
     await Promise.race([Promise.allSettled(active.map((j) => j.done)), timeoutPromise]);
     if (timer) clearTimeout(timer);
-    const remaining = [...this.jobs.values()].filter(
-      (j) =>
-        (j.state === 'queued' || j.state === 'needs_input') &&
-        (!conversationId || j.binding.conversationId === conversationId)
-    ).length;
+    const remaining = [...this.jobs.values()].filter(isActive).length;
     return { idle: remaining === 0 && !timedOut, timedOut, activeJobs: remaining };
   }
 
@@ -319,38 +411,69 @@ export class AsyncHandoffBus {
     };
   }
 
-  notifyNeedsInput(jobId: string, question: string): boolean {
-    return this.deliver(jobId, 'job.needs_input', 'needs_input', question, question);
+  notifyProgress(jobId: string, message: string, attempt = 1): boolean {
+    return this.deliver(jobId, 'job.progress', 'queued', message, undefined, attempt, false);
   }
 
-  notifyCompleted(jobId: string, summary: string): boolean {
-    return this.deliver(jobId, 'job.completed', 'completed', summary);
+  notifyNeedsInput(jobId: string, question: string, attempt = 1): boolean {
+    return this.deliver(jobId, 'job.needs_input', 'needs_input', question, question, attempt, true);
   }
 
-  notifyFailed(jobId: string, error: string): boolean {
-    return this.deliver(jobId, 'job.failed', 'failed', error);
+  notifyApprovalNeeded(jobId: string, summary: string, attempt = 1): boolean {
+    return this.deliver(jobId, 'job.approval_needed', 'approval_needed', summary, undefined, attempt, true);
+  }
+
+  notifyCompleted(jobId: string, summary: string, attempt = 1): boolean {
+    return this.deliver(jobId, 'job.completed', 'completed', summary, undefined, attempt, true);
+  }
+
+  notifyFailed(jobId: string, error: string, attempt = 1): boolean {
+    return this.deliver(jobId, 'job.failed', 'failed', error, undefined, attempt, true);
+  }
+
+  private recordReceipt(receiptKey: string): boolean {
+    if (this.deliveredReceipts.has(receiptKey)) return false;
+    this.deliveredReceipts.add(receiptKey);
+    if (this.deliveredReceipts.size > MAX_DELIVERED_RECEIPTS) {
+      const oldest = this.deliveredReceipts.values().next().value;
+      if (oldest !== undefined) this.deliveredReceipts.delete(oldest);
+    }
+    return true;
+  }
+
+  private bufferPending(convId: string, envelope: PendingEnvelope): void {
+    const buf = this.pendingDelivery.get(convId) ?? [];
+    buf.push(envelope);
+    while (buf.length > this.maxPending) buf.shift();
+    this.pendingDelivery.set(convId, buf);
   }
 
   private deliver(
     jobId: string,
-    event: 'job.needs_input' | 'job.completed' | 'job.failed',
+    event: Exclude<HandoffEventKind, 'job.queued'>,
     nextState: HandoffJobState,
     message: string,
-    question?: string
+    question: string | undefined,
+    attempt: number,
+    persistToChat: boolean
   ): boolean {
     const job = this.jobs.get(jobId);
     if (!job || job.state === 'cancelled') return false;
     const convId = job.binding.conversationId;
     if (job.binding.runEpoch < this.currentEpoch(convId)) return false;
 
+    const receiptKey = `${jobId}:${attempt}:${event}`;
+    if (event !== 'job.progress' && !this.recordReceipt(receiptKey)) {
+      return false;
+    }
+
     job.state = nextState;
     if (nextState === 'completed' || nextState === 'failed') {
       job.resolveDone();
     }
 
-    // Persist follow-up into ChatStore so refreshes/reconnects always see the completion in history
     let assistantMessageId: string | undefined;
-    const store = this.chatStore?.();
+    const store = persistToChat ? this.chatStore?.() : undefined;
     if (store && store.get(convId)) {
       const saved = store.append(convId, {
         role: 'assistant',
@@ -371,28 +494,32 @@ export class AsyncHandoffBus {
       title: job.title,
       message,
       ...(question && { question }),
+      attempt,
+      receiptKey,
       ...(assistantMessageId && { assistantMessageId }),
       ...(voiceDeferred && { voiceDeferred }),
       at: this.now(),
     };
 
-    getPresenceBus().publish({
-      kind: event,
-      jobId,
-      conversationId: convId,
-      title: job.title,
-      runEpoch: job.binding.runEpoch,
-      message,
-    });
+    const presenceKind = event === 'job.approval_needed' ? 'job.needs_input' : event;
+    if (presenceKind !== 'job.progress') {
+      getPresenceBus().publish({
+        kind: presenceKind,
+        jobId,
+        conversationId: convId,
+        title: job.title,
+        runEpoch: job.binding.runEpoch,
+        message,
+      });
+    }
 
+    const streaming = this.isConversationStreaming(convId);
     const subs = this.subscribers.get(convId);
-    if (subs && subs.size > 0) {
-      for (const sub of subs) sub.send(frame);
-    } else {
-      const buf = this.pendingDelivery.get(convId) ?? [];
-      buf.push(frame);
-      while (buf.length > this.maxPending) buf.shift();
-      this.pendingDelivery.set(convId, buf);
+    const authorized = subs ? [...subs].filter((s) => subscriberMatchesBinding(job.binding, s)) : [];
+    if (!streaming && authorized.length > 0) {
+      for (const sub of authorized) sub.send(frame);
+    } else if (event !== 'job.progress') {
+      this.bufferPending(convId, { frame, binding: job.binding });
     }
     return true;
   }

@@ -12,7 +12,7 @@ import { randomUUID } from 'node:crypto';
 import type http from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
-import type { ApiAuthenticator } from '../server/api_auth.js';
+import type { ApiAuthenticator, ApiPrincipal } from '../server/api_auth.js';
 import { admitUpgrade, refuseUpgrade, routeUpgrade } from '../server/upgrade.js';
 import type { ChannelGateway } from '../channels/gateway.js';
 import { getSharedWebAdapter, type WebAdapter } from '../channels/adapters/web.js';
@@ -134,6 +134,10 @@ interface Client {
   alive: boolean;
   /** Conversation id this tab is viewing (`null` = not scoped to a single thread). */
   conversationId: string | null;
+  /** Authenticated principal metadata bound at WS upgrade for origin-verified job pushes. */
+  principalSubject?: string;
+  tenantId?: string;
+  userId?: string;
   /** Unsubscribe hook for the active conversation's AsyncHandoffBus listener. */
   unsubscribeHandoff?: () => void;
   /** Client-local turn ids started by this socket so it always receives its own turn events even before conversationId is assigned. */
@@ -163,6 +167,9 @@ export function attachChatSocket(server: http.Server, options: ChatSocketOptions
     if (!convId) return;
     client.unsubscribeHandoff = handoffBus.subscribe(convId, {
       clientId: client.clientId,
+      ...(client.principalSubject && { principalSubject: client.principalSubject }),
+      ...(client.tenantId && { tenantId: client.tenantId }),
+      ...(client.userId && { userId: client.userId }),
       send: (frame) => sendRaw(client.socket, frame),
     });
   };
@@ -232,8 +239,11 @@ export function attachChatSocket(server: http.Server, options: ChatSocketOptions
 
       const conversationId = saved.persisted.conversationId || saved.sessionId;
       active.conversationId = conversationId;
+      if (!client.userId) client.userId = senderId;
       if (conversationId) {
         client.conversationId = conversationId;
+        bindHandoffSubscription(client, conversationId);
+        handoffBus.beginStream(conversationId);
         fanOut({
           type: 'turn.accepted',
           seq: nextSeq(),
@@ -341,6 +351,9 @@ export function attachChatSocket(server: http.Server, options: ChatSocketOptions
       activeTurns.delete(clientTurnId);
       activeTurns.delete(messageId);
       client.ownedTurns.delete(clientTurnId);
+      if (active.conversationId) {
+        handoffBus.endStream(active.conversationId);
+      }
     }
   };
 
@@ -407,12 +420,14 @@ export function attachChatSocket(server: http.Server, options: ChatSocketOptions
     sendRaw(client.socket, { type: 'error', message: `Unknown frame type: ${(msg as any).type}` });
   };
 
-  wss.on('connection', (socket) => {
+  const registerClient = (socket: WebSocket, principal?: ApiPrincipal): void => {
     const client: Client = {
       clientId: `ws-${randomUUID().slice(0, 8)}`,
       socket,
       alive: true,
       conversationId: null,
+      ...(principal?.subject && { principalSubject: principal.subject }),
+      ...(principal?.tenantId && { tenantId: principal.tenantId }),
       ownedTurns: new Set(),
       lastAckSeq: 0,
     };
@@ -430,7 +445,7 @@ export function attachChatSocket(server: http.Server, options: ChatSocketOptions
       clients.delete(client);
     });
     sendRaw(socket, { type: 'hello', protocol: CHAT_WS_PROTOCOL, serverTime: Date.now(), lastSeq: seq });
-  });
+  };
 
   const heartbeat = setInterval(() => {
     for (const client of clients) {
@@ -453,8 +468,9 @@ export function attachChatSocket(server: http.Server, options: ChatSocketOptions
   const stopUpgrade = routeUpgrade(server, CHAT_WS_PATH, async (req: http.IncomingMessage, socket: Duplex, head: Buffer) => {
     if (!(await admitUpgrade(req, socket, options.authenticate))) return;
     if (clients.size >= maxClients) return refuseUpgrade(socket, 503, 'Service Unavailable');
+    const principal = options.authenticate ? await options.authenticate.authenticate(req.headers) : undefined;
     wss.handleUpgrade(req, socket, head, (ws) => {
-      wss.emit('connection', ws, req);
+      registerClient(ws, principal);
     });
   });
 
