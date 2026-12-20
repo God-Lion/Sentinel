@@ -38,6 +38,7 @@ import { assertWritable, withProtectedTrees } from './protected_paths.js';
 import { evaluatePath } from './change_policy.js';
 import { getActiveJournal } from './workspace_journal.js';
 import { getRunScope } from './run_scope.js';
+import { checkCapability } from '../security/trust_tiers.js';
 import { gateBashCommand, gateVerification } from './run_guards.js';
 import { assertEgressAllowed, parseEgressAllowlist, planProfileSandbox, resolveSandboxProfile, type SandboxProfile } from './sandbox_profile.js';
 
@@ -418,6 +419,8 @@ export async function runBash(params: BashParams): Promise<BashResult> {
   };
 
   if (!bashEnabled()) return blocked('The bash tool is switched off (PIPELINE_BASH=off).');
+  const cap = checkCapability('canRunBash', getRunScope());
+  if (!cap.allowed) return blocked(cap.reason);
 
   let cwd: string;
   try {

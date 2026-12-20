@@ -139,6 +139,8 @@ export class Scheduler {
   private ticking = false;
   /** Firings that have started and not yet ended or parked. */
   private readonly inflight = new Set<Promise<void>>();
+  /** Deterministic slot keys (`sched:<id>:<scheduledFor>`) already launched, preventing double-fire on failover. */
+  private readonly firedSlotKeys = new Set<string>();
   private readonly eventListeners = new Set<(event: ScheduleEvent) => void>();
 
   constructor(options: SchedulerOptions) {
@@ -410,13 +412,24 @@ export class Scheduler {
 
   /** Starts one firing without waiting for it: a long run must not hold up the other schedules. */
   private begin(schedule: ScheduleRecord, initiativeId: string, scheduledFor: number, now: number): void {
+    const idempotencyKey = `sched:${schedule.id}:${scheduledFor}`;
+    if (this.firedSlotKeys.has(idempotencyKey)) {
+      this.log('warn', `skipping duplicate firing slot ${idempotencyKey}`);
+      return;
+    }
+    this.firedSlotKeys.add(idempotencyKey);
+    if (this.firedSlotKeys.size > 500) {
+      const oldest = this.firedSlotKeys.values().next().value;
+      if (oldest !== undefined) this.firedSlotKeys.delete(oldest);
+    }
+
     const runId = this.store.addRun({ scheduleId: schedule.id, initiativeId, scheduledFor, startedAt: now, finishedAt: null, status: 'running' });
     this.liveRuns.add(runId);
     this.log('info', `firing '${schedule.name}' (${schedule.id}) as ${initiativeId}`);
     this.announce({ scheduleId: schedule.id, name: schedule.name, state: 'fired', initiativeId });
 
     const work = Promise.resolve()
-      .then(() => this.launcher.launch(schedule.app, { ...schedule.initiative, initiativeId }))
+      .then(() => this.launcher.launch(schedule.app, { ...schedule.initiative, initiativeId, idempotency_key: idempotencyKey }))
       .then(
         (report) => {
           this.finishRun(schedule.id, runId, outcomeOf(report.status), report.summary ?? report.status);

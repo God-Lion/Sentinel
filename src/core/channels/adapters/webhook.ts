@@ -4,6 +4,7 @@
  * Allows any HTTP client, automation service (Zapier, Make, n8n), or microservice
  * to submit initiatives, commands, or messages, and receive outbound results.
  */
+import { createHash } from 'node:crypto';
 import { safeEqual } from '../../security/webhook_auth.js';
 import type { ChannelAdapter, InboundMessage, MessageKind, OutboundMessage } from '../types.js';
 
@@ -13,7 +14,14 @@ export interface WebhookAdapterOptions {
   fetch?: typeof fetch;
   log?: (level: 'info' | 'warn' | 'error', message: string) => void;
   maxRecentSent?: number;
+  /** How long inbound `Idempotency-Key` / `X-Delivery-Id` values are remembered (default 15 minutes). */
+  idempotencyTtlMs?: number;
+  /** Clock override for tests. */
+  now?: () => number;
 }
+
+const DEFAULT_IDEMPOTENCY_TTL_MS = 15 * 60_000;
+const MAX_IDEMPOTENCY_KEYS = 2_000;
 
 export class WebhookAdapter implements ChannelAdapter {
   readonly id = 'webhook' as const;
@@ -25,8 +33,11 @@ export class WebhookAdapter implements ChannelAdapter {
   readonly callbackUrl?: string;
   private readonly sendHttp: typeof fetch;
   private readonly log: (level: 'info' | 'warn' | 'error', message: string) => void;
+  private readonly idempotencyTtlMs: number;
+  private readonly now: () => number;
+  private readonly seenInboundKeys = new Map<string, number>();
 
-  readonly sentHistory: Array<{ threadId: string; message: OutboundMessage; sentAt: number }> = [];
+  readonly sentHistory: Array<{ threadId: string; message: OutboundMessage; sentAt: number; idempotencyKey: string }> = [];
   private readonly maxRecentSent: number;
 
   constructor(options: WebhookAdapterOptions = {}) {
@@ -34,6 +45,8 @@ export class WebhookAdapter implements ChannelAdapter {
     this.callbackUrl = options.callbackUrl;
     this.sendHttp = options.fetch ?? fetch;
     this.maxRecentSent = options.maxRecentSent ?? 50;
+    this.idempotencyTtlMs = options.idempotencyTtlMs ?? DEFAULT_IDEMPOTENCY_TTL_MS;
+    this.now = options.now ?? Date.now;
     this.log = options.log ?? ((level, msg) => {
       const fn = level === 'error' ? console.error : level === 'warn' ? console.warn : console.log;
       fn(`[WebhookAdapter] ${msg}`);
@@ -53,15 +66,31 @@ export class WebhookAdapter implements ChannelAdapter {
     this._connected = false;
   }
 
+  private pruneInboundKeys(nowMs: number): void {
+    for (const [k, expiresAt] of this.seenInboundKeys) {
+      if (expiresAt <= nowMs) this.seenInboundKeys.delete(k);
+    }
+    while (this.seenInboundKeys.size > MAX_IDEMPOTENCY_KEYS) {
+      const oldest = this.seenInboundKeys.keys().next().value;
+      if (oldest === undefined) break;
+      this.seenInboundKeys.delete(oldest);
+    }
+  }
+
   async send(threadId: string, message: OutboundMessage): Promise<void> {
-    const record = { threadId, message, sentAt: Date.now() };
+    const idempotencyKey = createHash('sha256')
+      .update(JSON.stringify([threadId, message.replyTo ?? '', message.text ?? '', message.markdown ?? '']))
+      .digest('hex')
+      .slice(0, 32);
+
+    const record = { threadId, message, sentAt: this.now(), idempotencyKey };
     this.sentHistory.push(record);
     if (this.sentHistory.length > this.maxRecentSent) {
       this.sentHistory.shift();
     }
 
     const targetUrl = this.callbackUrl;
-if (!targetUrl) {
+    if (!targetUrl) {
       this.log('info', `Outbound webhook message recorded for thread "${threadId}" (no callback URL configured)`);
       return;
     }
@@ -72,6 +101,7 @@ if (!targetUrl) {
         headers: {
           'content-type': 'application/json',
           'x-pipeline-channel': 'webhook',
+          'idempotency-key': idempotencyKey,
           ...(this.secret ? { 'x-webhook-secret': this.secret } : {}),
         },
         body: JSON.stringify({
@@ -79,7 +109,8 @@ if (!targetUrl) {
           text: message.text,
           markdown: message.markdown,
           replyTo: message.replyTo,
-          timestamp: Date.now(),
+          idempotencyKey,
+          timestamp: record.sentAt,
         }),
       });
 
@@ -92,11 +123,11 @@ if (!targetUrl) {
     }
   }
 
-  /** Processes an incoming webhook request */
+  /** Processes an incoming webhook request, deduplicating retries carrying `Idempotency-Key` or `X-Delivery-Id`. */
   async handlePayload(
     body: unknown,
     headers: Record<string, string | string[] | undefined> = {}
-  ): Promise<{ ok: boolean; status?: number; error?: string }> {
+  ): Promise<{ ok: boolean; status?: number; error?: string; deduplicated?: boolean }> {
     if (this.secret) {
       const providedSecret = headers['x-webhook-secret']
         || headers['x-hub-signature']
@@ -105,6 +136,18 @@ if (!targetUrl) {
       if (typeof providedSecret !== 'string' || !safeEqual(providedSecret, this.secret)) {
         return { ok: false, status: 401, error: 'Unauthorized webhook request' };
       }
+    }
+
+    const rawIdem = headers['idempotency-key'] ?? headers['x-delivery-id'];
+    const idempotencyKey = Array.isArray(rawIdem) ? rawIdem[0]?.trim() : rawIdem?.trim();
+    const nowMs = this.now();
+    if (idempotencyKey) {
+      this.pruneInboundKeys(nowMs);
+      const existingExpiry = this.seenInboundKeys.get(idempotencyKey);
+      if (existingExpiry !== undefined && existingExpiry > nowMs) {
+        return { ok: true, status: 200, deduplicated: true };
+      }
+      this.seenInboundKeys.set(idempotencyKey, nowMs + this.idempotencyTtlMs);
     }
 
     const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
@@ -135,7 +178,7 @@ if (!targetUrl) {
       kind,
       replyTo,
       raw: body,
-      timestamp: Date.now(),
+      timestamp: nowMs,
     };
 
     this.onMessage(inbound);

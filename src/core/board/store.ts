@@ -7,7 +7,7 @@
  */
 import * as path from 'node:path';
 import type Database from 'better-sqlite3';
-import { acquireSqlLease, releaseSqlLease, sqlLease, type LeaseBackend } from '../utils/lease.js';
+import { acquireSqlLease, assertSqlLeaseEpoch, releaseSqlLease, sqlLease, type LeaseBackend } from '../utils/lease.js';
 import { openDatabase, DB_DIR } from '../utils/sqlite_file.js';
 import { normalizeScopePath, pathsOverlap } from './concurrency.js';
 import { DEFAULT_BOARD_SETTINGS, type BoardSettings, type TaskStatus } from './types.js';
@@ -415,7 +415,18 @@ export class BoardStore {
     return Number(result.lastInsertRowid);
   }
 
-  finishRun(runId: number, outcome: { status: string; tokens: number; costUsd: number; finishedAt: number; detail?: string | null }): void {
+  /** Asserts that `expectedEpoch` has not been superseded for `leaseName` (e.g. `autopilot`), throwing `StaleEpochError` if fenced. */
+  assertLeaseEpoch(leaseName: string, expectedEpoch: number): void {
+    assertSqlLeaseEpoch(this.db, leaseName, expectedEpoch);
+  }
+
+  finishRun(
+    runId: number,
+    outcome: { status: string; tokens: number; costUsd: number; finishedAt: number; detail?: string | null; leaseName?: string; expectedEpoch?: number }
+  ): void {
+    if (outcome.leaseName && outcome.expectedEpoch !== undefined) {
+      assertSqlLeaseEpoch(this.db, outcome.leaseName, outcome.expectedEpoch);
+    }
     this.db
       .prepare('UPDATE board_runs SET status = ?, tokens = ?, cost_usd = ?, finished_at = ?, detail = ? WHERE id = ?')
       .run(outcome.status, Math.round(outcome.tokens), outcome.costUsd, outcome.finishedAt, cleanDetail(outcome.detail), runId);

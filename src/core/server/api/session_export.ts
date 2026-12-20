@@ -36,6 +36,17 @@ function keepCountFromEnv(): number | undefined {
   return Number.isInteger(raw) && raw > 0 ? raw : 10;
 }
 
+const EXPORT_IDEMPOTENCY_TTL_MS = 10 * 60_000;
+const recentIdempotentExports = new Map<string, { expiresAt: number; payload: Record<string, unknown> }>();
+
+function lookupIdempotentExport(key: string): Record<string, unknown> | undefined {
+  const now = Date.now();
+  for (const [k, v] of recentIdempotentExports) {
+    if (v.expiresAt <= now) recentIdempotentExports.delete(k);
+  }
+  return recentIdempotentExports.get(key)?.payload;
+}
+
 export const sessionExportRoutes: ApiHandler = async (rq) => {
   const { req, res, url, route, sendJson, readJson } = rq;
   const outputDir = resolveSessionExportDir();
@@ -60,6 +71,12 @@ export const sessionExportRoutes: ApiHandler = async (rq) => {
   }
 
   if (route === 'POST /api/session/export') {
+    const rawKey = req.headers['idempotency-key'];
+    const idempotencyKey = (Array.isArray(rawKey) ? rawKey[0] : rawKey)?.trim();
+    if (idempotencyKey) {
+      const cached = lookupIdempotentExport(idempotencyKey);
+      if (cached) return sendJson(res, 200, { ...cached, deduplicated: true });
+    }
     const body = (await readJson(req).catch(() => ({}))) as { label?: unknown } | undefined;
     const label = typeof body?.label === 'string' && body.label.trim() ? body.label.trim() : undefined;
     const result = await exportSessionBundle({
@@ -68,10 +85,14 @@ export const sessionExportRoutes: ApiHandler = async (rq) => {
       label,
       keepCount: keepCountFromEnv(),
     });
-    return sendJson(res, 201, {
+    const payload = {
       ...result,
       downloadUrl: `/api/session/exports/${encodeURIComponent(result.bundleId)}`,
-    });
+    };
+    if (idempotencyKey) {
+      recentIdempotentExports.set(idempotencyKey, { expiresAt: Date.now() + EXPORT_IDEMPOTENCY_TTL_MS, payload });
+    }
+    return sendJson(res, 201, payload);
   }
 
   if (route === 'GET /api/session/exports') {

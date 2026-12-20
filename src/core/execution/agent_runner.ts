@@ -23,7 +23,8 @@ import {
   type FallbackModel,
   type Provider,
 } from '../models/index.js';
-import { getRunScope } from '../runtime/run_scope.js';
+import { getRunScope, runInScope } from '../runtime/run_scope.js';
+import { recordToolOutcomeForLoopGuard } from '../runtime/run_guards.js';
 import { RunCancelledError } from '../pipelines/engine.js';
 import { EscalationRequestedError } from '../tools/escalation.js';
 import { isOfflineLocalOnly } from '../preferences/store.js';
@@ -114,7 +115,20 @@ export function maxLlmCalls(
 export { LIMIT_ERROR } from '../models/ring.js';
 const RETRYABLE = /429|503|RESOURCE_EXHAUSTED|UNAVAILABLE|overloaded|fetch failed|ECONNRESET|ETIMEDOUT/i;
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+export function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(new RunCancelledError());
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new RunCancelledError());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 const textOf = (event: any): string =>
   (event?.content?.parts ?? [])
@@ -155,21 +169,32 @@ function computeTurnBudget(agent: LlmAgent, provider: Provider | undefined): { s
   return { streams, timeoutMs, ceilingMs, budgets };
 }
 
-function logToolActivity(e: any, agent: LlmAgent, startedAt: Map<string, number>, hooks?: AgentRunHooks): void {
+function logToolActivity(
+  e: any,
+  agent: LlmAgent,
+  startedAt: Map<string, number>,
+  pendingArgs: Map<string, unknown>,
+  hooks?: AgentRunHooks
+): void {
   for (const part of e?.content?.parts ?? []) {
     if (part?.functionCall) {
       const fnName = part.functionCall.name;
+      const key = part.functionCall.id ?? fnName;
       const rawArgs = JSON.stringify(part.functionCall.args ?? {});
       const shortArgs = rawArgs.length > 100 ? `${rawArgs.slice(0, 100)}...` : rawArgs;
       console.log(`[${agent.name}] Tool call: ${fnName}(${shortArgs})`);
-      startedAt.set(part.functionCall.id ?? fnName, Date.now());
+      startedAt.set(key, Date.now());
+      pendingArgs.set(key, part.functionCall.args ?? {});
       hooks?.onToolCall?.(fnName, shortArgs);
     }
     if (part?.functionResponse) {
       const fnName = part.functionResponse.name;
       const key = part.functionResponse.id ?? fnName;
       const started = startedAt.get(key);
+      const args = pendingArgs.get(key);
       startedAt.delete(key);
+      pendingArgs.delete(key);
+      recordToolOutcomeForLoopGuard(fnName, args, part.functionResponse.response);
       hooks?.onToolResult?.(fnName, {
         ...judgeToolResponse(part.functionResponse.response),
         ms: started === undefined ? 0 : Date.now() - started,
@@ -208,33 +233,38 @@ async function runTurn(agent: LlmAgent, prompt: string, hooks?: AgentRunHooks, p
   let lastText = '';
   let error = '';
   const startedAt = new Map<string, number>();
+  const pendingArgs = new Map<string, unknown>();
+  const parentScope = getRunScope();
+  const turnScope = { ...(parentScope ?? {}), signal: abort.signal };
 
   try {
-    for await (const event of runner.runAsync({
-      userId: USER_ID,
-      sessionId: session.id,
-      newMessage: { role: 'user', parts: [{ text: prompt }] },
-      abortSignal: abort.signal,
-      runConfig: { maxLlmCalls: maxLlmCalls(agent as any), ...(streams && { streamingMode: StreamingMode.SSE }) },
-    })) {
-      const e = event as any;
-      arm(budgets && e.partial ? budgets.stallMs : undefined);
-      if (e.errorMessage) error = `${e.errorCode ?? ''} ${e.errorMessage}`.trim();
-      if (e.partial) continue;
+    await runInScope(turnScope, async () => {
+      for await (const event of runner.runAsync({
+        userId: USER_ID,
+        sessionId: session.id,
+        newMessage: { role: 'user', parts: [{ text: prompt }] },
+        abortSignal: abort.signal,
+        runConfig: { maxLlmCalls: maxLlmCalls(agent as any), ...(streams && { streamingMode: StreamingMode.SSE }) },
+      })) {
+        const e = event as any;
+        arm(budgets && e.partial ? budgets.stallMs : undefined);
+        if (e.errorMessage) error = `${e.errorCode ?? ''} ${e.errorMessage}`.trim();
+        if (e.partial) continue;
 
-      for (const part of e.content?.parts ?? []) {
-        if (part.functionCall) {
-          // Tool execution started: extend watchdog to allow long-running tool execution
-          arm(Math.max(idleMs, 300_000));
+        for (const part of e.content?.parts ?? []) {
+          if (part.functionCall) {
+            // Tool execution started: extend watchdog to allow long-running tool execution
+            arm(Math.max(idleMs, 300_000));
+          }
         }
+
+        logToolActivity(e, agent, startedAt, pendingArgs, hooks);
+
+        const text = textOf(e);
+        if (text) lastText = text;
+        if (text && isFinalResponse(e)) finalText += text;
       }
-
-      logToolActivity(e, agent, startedAt, hooks);
-
-      const text = textOf(e);
-      if (text) lastText = text;
-      if (text && isFinalResponse(e)) finalText += text;
-    }
+    });
   } catch (err) {
     if (stop?.aborted || hookSignal?.aborted) throw new RunCancelledError();
     if (abort.signal.aborted) {
@@ -281,14 +311,18 @@ async function runWithRetries(agent: LlmAgent, prompt: string, hooks?: AgentRunH
           message.includes('returned no text') ||
           message.includes('LOCAL_SLM_TIMEOUT'));
       if (isEscalation || isLocalTimeout || attempt === MAX_ATTEMPTS - 1 || !RETRYABLE.test(message)) break;
+      const retrySignal =
+        hooks?.signal && getRunScope()?.signal
+          ? AbortSignal.any([hooks.signal, getRunScope()!.signal!])
+          : hooks?.signal ?? getRunScope()?.signal;
       const waitMs = retryAfterMsOf(err);
       if (waitMs === undefined) {
-        await sleep(1000 * 2 ** attempt);
+        await abortableSleep(1000 * 2 ** attempt, retrySignal);
       } else if (policy.hasFailoverTarget || waitMs > retryAfterCapMs()) {
         break;
       } else {
         console.warn(`[Retry] ${(agent as any).name ?? 'agent'}: provider asked for ${Math.round(waitMs / 1000)}s; waiting before attempt ${attempt + 2}`);
-        await sleep(waitMs + 250);
+        await abortableSleep(waitMs + 250, retrySignal);
       }
     }
   }

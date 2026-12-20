@@ -12,6 +12,7 @@
  *   PIPELINE_VERIFY_FAIL_LIMIT      consecutive failing type-check/build runs before more are refused (3)
  *   PIPELINE_FULL_SUITE_LIMIT       whole-test-suite runs per run before only targeted runs are allowed (2)
  */
+import { createHash } from 'node:crypto';
 import * as path from 'path';
 import { getRunScope, type RunScope } from './run_scope.js';
 
@@ -20,6 +21,12 @@ interface ReadCursor {
   totalBytes: number;
   endLine?: number;
   totalLines?: number;
+}
+
+export interface ToolLoopEntry {
+  toolName: string;
+  argsHash: string;
+  outputHash: string;
 }
 
 interface GuardState {
@@ -45,6 +52,8 @@ interface GuardState {
   seenRefusalKeys: Set<string>;
   /** Exact last refusal reason recorded in this run (fed into next attempt scratchpad). */
   lastRefusal?: string;
+  /** Sliding window of `(toolName, argsHash, outputHash)` for semantic loop detection across all tools. */
+  toolLoopWindow: ToolLoopEntry[];
 }
 
 const newState = (): GuardState => ({
@@ -60,6 +69,7 @@ const newState = (): GuardState => ({
   consecutiveRefusals: 0,
   seenRefusalKeys: new Set(),
   lastRefusal: undefined,
+  toolLoopWindow: [],
 });
 const scoped = new WeakMap<RunScope, GuardState>();
 let unscoped = newState();
@@ -420,6 +430,115 @@ export function invalidateFileRead(filePath: string): void {
   const parentDir = path.posix.dirname(normalized);
   s.dirListCounts.delete(parentDir);
   s.dirListCounts.delete('.');
+  s.toolLoopWindow.length = 0;
+}
+
+// ----------------------------------------------------------------------------
+// Semantic tool loop-hash breaker (toolName + normalized argsHash + outputHash)
+// ----------------------------------------------------------------------------
+
+const MUTATING_TOOL_RE = /(?:write|edit|patch|create|delete|remove|commit|apply|save|update|insert|upsert|mutate)/i;
+
+function canonicalizeForHash(value: unknown, depth = 0): unknown {
+  if (depth > 6 || value === null || value === undefined) return value;
+  if (typeof value === 'string') return value.trim().replace(/\s+/g, ' ').slice(0, 4000);
+  if (typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.slice(0, 50).map((item) => canonicalizeForHash(item, depth + 1));
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+    if (key === 'durationMs' || key === 'ms' || key === 'timestamp' || key === 'at') continue;
+    out[key] = canonicalizeForHash((value as Record<string, unknown>)[key], depth + 1);
+  }
+  return out;
+}
+
+/** Deterministic 16-hex SHA-256 digest of a canonicalized tool argument or output value. */
+export function hashToolPayload(value: unknown): string {
+  let serialized: string;
+  try {
+    serialized = JSON.stringify(canonicalizeForHash(value)) ?? '';
+  } catch {
+    serialized = String(value ?? '');
+  }
+  return createHash('sha256').update(serialized, 'utf8').digest('hex').slice(0, 16);
+}
+
+/**
+ * Checks whether `(toolName, args)` has already produced identical outputs repeatedly inside the
+ * current sliding window. Returns a refusal / strategy-pivot message when tripped, else null.
+ */
+export function checkToolLoopBreaker(
+  toolName: string,
+  args: unknown,
+  env: NodeJS.ProcessEnv = process.env
+): string | null {
+  const repeatMax = limit('PIPELINE_TOOL_LOOP_REPEAT_LIMIT', 2, env);
+  if (repeatMax === 0 || !toolName) return null;
+  const s = state();
+  if (s.toolLoopWindow.length === 0) return null;
+
+  const argsHash = hashToolPayload(args);
+  const matching = s.toolLoopWindow.filter((e) => e.toolName === toolName && e.argsHash === argsHash);
+  if (matching.length >= repeatMax) {
+    const distinctOutputs = new Set(matching.map((e) => e.outputHash));
+    if (distinctOutputs.size === 1) {
+      return recordRefusal(
+        `Loop breaker: tool '${toolName}' was already called ${matching.length} times with identical arguments and returned the exact same output (${matching[0].outputHash}). ` +
+          `Pivot strategy: use the result already in context, inspect a different target, apply an edit, or escalate.`,
+        env,
+        `loop:${toolName}:${argsHash}`
+      );
+    }
+  }
+  return null;
+}
+
+/**
+ * Records a completed `(toolName, args, output)` tuple into the sliding loop window.
+ * Clears prior read/search loop history when a mutating tool succeeds.
+ * Returns a strategy-pivot warning if the same tool produced identical output across repeated calls
+ * (even with slightly varied arguments), else null.
+ */
+export function recordToolOutcomeForLoopGuard(
+  toolName: string,
+  args: unknown,
+  output: unknown,
+  env: NodeJS.ProcessEnv = process.env
+): string | null {
+  const windowSize = limit('PIPELINE_TOOL_LOOP_WINDOW', 12, env);
+  if (windowSize === 0 || !toolName) return null;
+  const s = state();
+
+  const isError =
+    output &&
+    typeof output === 'object' &&
+    (('error' in (output as Record<string, unknown>) && Boolean((output as Record<string, unknown>).error)) ||
+      /^(error|failed|failure|blocked|denied|rejected)/i.test(String((output as Record<string, unknown>).status ?? '')));
+
+  if (MUTATING_TOOL_RE.test(toolName) && !isError) {
+    s.toolLoopWindow.length = 0;
+    s.consecutiveRefusals = 0;
+    return null;
+  }
+
+  const argsHash = hashToolPayload(args);
+  const outputHash = hashToolPayload(output);
+  s.toolLoopWindow.push({ toolName, argsHash, outputHash });
+  while (s.toolLoopWindow.length > windowSize) {
+    s.toolLoopWindow.shift();
+  }
+
+  const noopMax = limit('PIPELINE_TOOL_NOOP_REPEAT_LIMIT', 3, env);
+  if (noopMax > 0) {
+    const sameOutputCount = s.toolLoopWindow.filter((e) => e.toolName === toolName && e.outputHash === outputHash).length;
+    if (sameOutputCount >= noopMax) {
+      return (
+        `Loop warning: tool '${toolName}' returned identical output (${outputHash}) ${sameOutputCount} times in the last ${s.toolLoopWindow.length} calls. ` +
+        `Stop repeating no-op queries and pivot to a different approach or summarize your findings.`
+      );
+    }
+  }
+  return null;
 }
 
 /** Records a policy-denied write attempt and returns an escalated stop/redirect hint on repeats. */

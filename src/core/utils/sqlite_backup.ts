@@ -3,7 +3,7 @@
  * AES-256-GCM encryption, and optional S3-compatible remote sync.
  */
 import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
 import Database from 'better-sqlite3';
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
@@ -22,6 +22,8 @@ export interface BackupFileEntry {
   bytes: number;
   sha256: string;
   encrypted: boolean;
+  schemaVersion?: number;
+  tableCounts?: Record<string, number>;
 }
 
 export interface BackupManifest {
@@ -32,11 +34,21 @@ export interface BackupManifest {
   files: BackupFileEntry[];
 }
 
+export interface DatabaseVerification {
+  database: string;
+  integrityOk: boolean;
+  foreignKeysOk: boolean;
+  schemaVersion: number;
+  rowCountsMatch: boolean;
+  tableCounts: Record<string, number>;
+}
+
 export interface RestoreResult {
   snapshotId: string;
   dryRun: boolean;
   verifiedFiles: number;
   restoredDatabases: string[];
+  verification?: DatabaseVerification[];
 }
 
 export interface S3BackupConfig {
@@ -119,6 +131,34 @@ function makeSnapshotId(nowMs: number, label?: string): string {
   return `snap-${stamp}${cleanLabel}`;
 }
 
+function inspectSqliteFile(filePath: string): {
+  integrityOk: boolean;
+  foreignKeysOk: boolean;
+  schemaVersion: number;
+  tableCounts: Record<string, number>;
+} {
+  const db = new Database(filePath, { readonly: true });
+  try {
+    const integrityRows = db.pragma('integrity_check') as Array<{ integrity_check?: string }>;
+    const integrityOk = integrityRows.length === 1 && integrityRows[0]?.integrity_check === 'ok';
+    const fkRows = db.pragma('foreign_key_check') as unknown[];
+    const foreignKeysOk = fkRows.length === 0;
+    const schemaVersion = Number(db.pragma('user_version', { simple: true }) ?? 0);
+    const tables = db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+      .all() as Array<{ name: string }>;
+    const tableCounts: Record<string, number> = {};
+    for (const { name } of tables) {
+      const escaped = name.replace(/"/g, '""');
+      const row = db.prepare(`SELECT COUNT(*) AS n FROM "${escaped}"`).get() as { n: number };
+      tableCounts[name] = row.n;
+    }
+    return { integrityOk, foreignKeysOk, schemaVersion, tableCounts };
+  } finally {
+    db.close();
+  }
+}
+
 /** Creates an atomic WAL-safe online backup snapshot of all SQLite databases in `dbDir`. */
 export async function createBackupSnapshot(opts: {
   dbDir?: string;
@@ -149,14 +189,39 @@ export async function createBackupSnapshot(opts: {
     }
     const plainBytes = readFileSync(plainPath);
     const sha256 = sha256Hex(plainBytes);
+    let schemaVersion: number | undefined;
+    let tableCounts: Record<string, number> | undefined;
+    try {
+      const meta = inspectSqliteFile(plainPath);
+      schemaVersion = meta.schemaVersion;
+      tableCounts = meta.tableCounts;
+    } catch {
+      // Non-SQLite or unreadable metadata; SHA-256 still protects integrity
+    }
     if (encryptKey) {
       const encName = `${dbName}.enc`;
       const encBytes = encryptBuffer(plainBytes, encryptKey);
       writeFileSync(path.join(snapDir, encName), encBytes);
       unlinkSync(plainPath);
-      files.push({ database: dbName, file: encName, bytes: encBytes.length, sha256, encrypted: true });
+      files.push({
+        database: dbName,
+        file: encName,
+        bytes: encBytes.length,
+        sha256,
+        encrypted: true,
+        ...(schemaVersion !== undefined && { schemaVersion }),
+        ...(tableCounts !== undefined && { tableCounts }),
+      });
     } else {
-      files.push({ database: dbName, file: dbName, bytes: plainBytes.length, sha256, encrypted: false });
+      files.push({
+        database: dbName,
+        file: dbName,
+        bytes: plainBytes.length,
+        sha256,
+        encrypted: false,
+        ...(schemaVersion !== undefined && { schemaVersion }),
+        ...(tableCounts !== undefined && { tableCounts }),
+      });
     }
   }
 
@@ -229,7 +294,7 @@ export async function restoreBackupSnapshot(
   const filter = opts.onlyDatabases?.length ? new Set(opts.onlyDatabases) : null;
   const selected = manifest.files.filter((f) => !filter || filter.has(f.database));
 
-  const verified: Array<{ database: string; bytes: Buffer }> = [];
+  const verified: Array<{ entry: BackupFileEntry; bytes: Buffer }> = [];
   for (const entry of selected) {
     const filePath = path.join(snapDir, entry.file);
     if (!existsSync(filePath)) throw new Error(`Missing backup file '${entry.file}' in snapshot '${snapshotId}'`);
@@ -239,13 +304,70 @@ export async function restoreBackupSnapshot(
     if (actualHash !== entry.sha256) {
       throw new Error(`Checksum mismatch for '${entry.database}' in snapshot '${snapshotId}'`);
     }
-    verified.push({ database: entry.database, bytes: plain });
+    verified.push({ entry, bytes: plain });
   }
 
+  const verification: DatabaseVerification[] = [];
   if (!opts.dryRun) {
     mkdirSync(dbDir, { recursive: true });
-    for (const item of verified) {
-      writeFileSync(path.join(dbDir, item.database), item.bytes);
+    for (const { entry, bytes } of verified) {
+      const targetPath = path.join(dbDir, entry.database);
+      const tmpPath = `${targetPath}.restore.tmp`;
+      writeFileSync(tmpPath, bytes);
+      try {
+        const check = inspectSqliteFile(tmpPath);
+        if (!check.integrityOk) {
+          throw new Error(`Post-restore PRAGMA integrity_check failed for '${entry.database}'`);
+        }
+        if (!check.foreignKeysOk) {
+          throw new Error(`Post-restore PRAGMA foreign_key_check failed for '${entry.database}'`);
+        }
+        if (entry.schemaVersion !== undefined && check.schemaVersion !== entry.schemaVersion) {
+          throw new Error(
+            `Post-restore schema version mismatch for '${entry.database}': expected ${entry.schemaVersion}, got ${check.schemaVersion}`
+          );
+        }
+        let rowCountsMatch = true;
+        if (entry.tableCounts) {
+          for (const [table, expectedCount] of Object.entries(entry.tableCounts)) {
+            if (check.tableCounts[table] !== expectedCount) {
+              rowCountsMatch = false;
+              throw new Error(
+                `Post-restore row count mismatch for '${entry.database}.${table}': expected ${expectedCount}, got ${check.tableCounts[table]}`
+              );
+            }
+          }
+        }
+        // Remove stale WAL/SHM sidecars before atomically swapping the verified database into place
+        for (const suffix of ['-wal', '-shm']) {
+          const sidecar = `${targetPath}${suffix}`;
+          if (existsSync(sidecar)) {
+            try {
+              unlinkSync(sidecar);
+            } catch {
+              // Best-effort cleanup
+            }
+          }
+        }
+        renameSync(tmpPath, targetPath);
+        verification.push({
+          database: entry.database,
+          integrityOk: check.integrityOk,
+          foreignKeysOk: check.foreignKeysOk,
+          schemaVersion: check.schemaVersion,
+          rowCountsMatch,
+          tableCounts: check.tableCounts,
+        });
+      } catch (err) {
+        if (existsSync(tmpPath)) {
+          try {
+            unlinkSync(tmpPath);
+          } catch {
+            // Best-effort cleanup
+          }
+        }
+        throw err;
+      }
     }
   }
 
@@ -253,7 +375,8 @@ export async function restoreBackupSnapshot(
     snapshotId,
     dryRun: opts.dryRun === true,
     verifiedFiles: verified.length,
-    restoredDatabases: verified.map((v) => v.database),
+    restoredDatabases: verified.map((v) => v.entry.database),
+    ...(verification.length > 0 && { verification }),
   };
 }
 

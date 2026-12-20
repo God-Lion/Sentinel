@@ -34,6 +34,7 @@ import type { CapabilityRegistry, RegistryEntry } from './registry.js';
 import { BreakerSet, DEFAULT_RETRY, backoffDelay, isTransientError, type BreakerOptions, type RetryPolicy } from './resilience.js';
 import { calculateEntropyScore } from '../config/bascule.js';
 import { verifySeal, sealContext } from './seal.js';
+import { getRunScope } from '../runtime/run_scope.js';
 import { TOON_NOTE, toonIfSmaller, type ToonValue } from '../utils/toon.js';
 import {
   type A2AContext,
@@ -195,6 +196,8 @@ type Refuse = (t: A2ATaskMessage, code: A2AErrorCode, message: string, detail?: 
 export interface SendOptions {
   /** Skip the semantic cache: the owner wants this run for real. */
   fresh?: boolean;
+  /** Parent cancellation signal; defaults to the active `RunScope` signal when present. */
+  signal?: AbortSignal;
 }
 
 /** What `deliver` knows about the task beyond the task itself. */
@@ -324,21 +327,34 @@ export class A2ADispatcher {
     }
 
     // ---- delivery, with the profile's fallback when it is unavailable ----
-    const handling: Handling = { fresh: sendOptions.fresh === true, clean: screen.verdict === 'clean' };
-    const first = await this.deliver(screened, entry, started, handling, note, refuse);
-    if (first.reply.kind !== 'error' || !first.fallbackable || !entry.fallback_to) return first.reply;
-
-    const fallback = this.options.registry().get(entry.fallback_to);
-    if (!fallback) return first.reply;
-
-    // Hop budget check before the fallback hop: the fallback is another profile handoff.
-    if (screened.context.hop_index >= maxA2AHops()) {
-      return refuse(screened, 'denied', `A2A hop budget exceeded: ${screened.context.hop_index} hops used, max ${maxA2AHops()} allowed.`, { rule: 'hop_budget' });
+    const parentSignal = sendOptions.signal ?? getRunScope()?.signal;
+    if (parentSignal?.aborted) {
+      this.cancelled.add(task.task_id);
+      return replyFailure(task, 'cancelled', 'The parent run was cancelled before delegation started.', false);
     }
-    note('negotiation_failure', currentTask, `${entry.id} is unavailable; handing the task to ${fallback.id}`, { fallback: fallback.id, after: first.reply.payload.message });
-    // The fallback's agents are not the primary's, so the task goes through its workflow
-    const redirected: A2ATaskMessage = this.nextHop({ ...screened, recipient: fallback.id, payload: { ...screened.payload, target: { mode: 'workflow' } } });
-    return (await this.deliver(redirected, fallback, started, handling, note, refuse)).reply;
+    const onParentAbort = () => {
+      this.cancel(task.task_id);
+    };
+    parentSignal?.addEventListener('abort', onParentAbort, { once: true });
+    try {
+      const handling: Handling = { fresh: sendOptions.fresh === true, clean: screen.verdict === 'clean' };
+      const first = await this.deliver(screened, entry, started, handling, note, refuse);
+      if (first.reply.kind !== 'error' || !first.fallbackable || !entry.fallback_to) return first.reply;
+
+      const fallback = this.options.registry().get(entry.fallback_to);
+      if (!fallback) return first.reply;
+
+      // Hop budget check before the fallback hop: the fallback is another profile handoff.
+      if (screened.context.hop_index >= maxA2AHops()) {
+        return refuse(screened, 'denied', `A2A hop budget exceeded: ${screened.context.hop_index} hops used, max ${maxA2AHops()} allowed.`, { rule: 'hop_budget' });
+      }
+      note('negotiation_failure', currentTask, `${entry.id} is unavailable; handing the task to ${fallback.id}`, { fallback: fallback.id, after: first.reply.payload.message });
+      // The fallback's agents are not the primary's, so the task goes through its workflow
+      const redirected: A2ATaskMessage = this.nextHop({ ...screened, recipient: fallback.id, payload: { ...screened.payload, target: { mode: 'workflow' } } });
+      return (await this.deliver(redirected, fallback, started, handling, note, refuse)).reply;
+    } finally {
+      parentSignal?.removeEventListener('abort', onParentAbort);
+    }
   }
 
   private async deliver(task: A2ATaskMessage, entry: RegistryEntry, started: number, handling: Handling, note: Note, refuse: Refuse): Promise<Delivery> {

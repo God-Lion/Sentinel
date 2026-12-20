@@ -20,10 +20,46 @@ SIGNAL_PATTERN = re.compile(
 )
 ANSI_PATTERN = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]")
 DEFAULT_REMOTE_DIRS = ("/content", "/content/agent_pipline/logs")
+DEFAULT_RETENTION_DAYS = 14
+
+SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"), "[REDACTED_PRIVATE_KEY]"),
+    (re.compile(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{12,}"), r"\1 [REDACTED_TOKEN]"),
+    (re.compile(r"\b(sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{12,})\b"), "[REDACTED_API_KEY]"),
+    (re.compile(r"(?i)\b([A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY)[A-Z0-9_]*\s*[=:]\s*)([^\s'\"`&,;]{6,})"), r"\1[REDACTED]"),
+    (re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "[REDACTED_EMAIL]"),
+]
 
 
-def clean_line(line: str) -> str:
-    return ANSI_PATTERN.sub("", line).rstrip("\r\n")
+def redact_secrets(text: str) -> str:
+    """Scrubs common API keys, tokens, private keys, env secrets, and emails before sharing logs."""
+    out = text
+    for pattern, repl in SECRET_PATTERNS:
+        out = pattern.sub(repl, out)
+    return out
+
+
+def prune_old_logs(raw_dir: Path, max_days: int) -> int:
+    """Deletes files under `raw_dir` older than `max_days` days. Returns number of removed files."""
+    if max_days <= 0 or not raw_dir.exists():
+        return 0
+    cutoff_ts = datetime.now(timezone.utc).timestamp() - (max_days * 86400)
+    removed = 0
+    for path in raw_dir.rglob("*"):
+        if not path.is_file():
+            continue
+        try:
+            if path.stat().st_mtime < cutoff_ts:
+                path.unlink()
+                removed += 1
+        except OSError:
+            continue
+    return removed
+
+
+def clean_line(line: str, redact: bool = False) -> str:
+    cleaned = ANSI_PATTERN.sub("", line).rstrip("\r\n")
+    return redact_secrets(cleaned) if redact else cleaned
 
 
 def find_colab_bin() -> str:
@@ -133,9 +169,9 @@ def pull_from_colab(
     return downloaded
 
 
-def parse_log_file(src_file: Path, tail_lines: int = 0) -> dict:
+def parse_log_file(src_file: Path, tail_lines: int = 0, redact: bool = True) -> dict:
     raw_text = src_file.read_text(encoding="utf-8", errors="replace")
-    all_lines = [clean_line(l) for l in raw_text.splitlines() if l.strip()]
+    all_lines = [clean_line(l, redact=redact) for l in raw_text.splitlines() if l.strip()]
     total_lines = len(all_lines)
     start_idx = max(0, total_lines - tail_lines) if tail_lines > 0 else 0
     lines = all_lines[start_idx:]
@@ -306,11 +342,30 @@ def main() -> int:
         default=0,
         help="Poll interval in seconds (0 = run once and exit)",
     )
+    parser.add_argument(
+        "--max-days",
+        type=int,
+        default=DEFAULT_RETENTION_DAYS,
+        help=f"Prune pulled raw logs older than N days (default: {DEFAULT_RETENTION_DAYS}; 0 disables pruning)",
+    )
+    parser.add_argument(
+        "--no-redact",
+        action="store_true",
+        help="Disable secret/PII redaction in parsed summaries",
+    )
+    parser.add_argument(
+        "--redact-raw",
+        action="store_true",
+        help="Also redact secrets/PII in-place inside downloaded raw log files",
+    )
     args = parser.parse_args()
 
     def sync_once() -> None:
         raw_out = args.out_dir / "raw"
         raw_out.mkdir(parents=True, exist_ok=True)
+        pruned = prune_old_logs(raw_out, args.max_days)
+        if pruned > 0:
+            print(f"[prune] Removed {pruned} raw log file(s) older than {args.max_days} day(s)")
 
         pulled_files: list[tuple[Path, Path]] = []
         source_label: str
@@ -335,6 +390,14 @@ def main() -> int:
             source_label = f"colab:{args.session or 'active'} ({', '.join(remote_dirs)})"
             pulled_files = pull_from_colab(raw_out, remote_dirs, args.session, skip_ollama=args.skip_ollama)
 
+        if args.redact_raw:
+            for _, dest in pulled_files:
+                try:
+                    raw_text = dest.read_text(encoding="utf-8", errors="replace")
+                    dest.write_text(redact_secrets(raw_text), encoding="utf-8")
+                except OSError:
+                    pass
+
         if args.no_parse:
             print(f"[ok] Downloaded {len(pulled_files)} file(s) -> {raw_out}")
             return
@@ -353,7 +416,7 @@ def main() -> int:
         ]
 
         for rel, dest in pulled_files:
-            parsed = parse_log_file(dest, tail_lines=args.tail_lines)
+            parsed = parse_log_file(dest, tail_lines=args.tail_lines, redact=not args.no_redact)
             summary["files"].append(parsed)
 
             metrics = parsed.get("metrics", {})

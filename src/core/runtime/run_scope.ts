@@ -12,6 +12,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { WorkspaceJournal } from './workspace_journal.js';
 import type { UsageMeter } from '../telemetry/usage_meter.js';
+import type { TrustTier } from '../security/trust_tiers.js';
 
 export interface RunScope {
   /** The tenant this run executes within, for strict data isolation. */
@@ -46,6 +47,12 @@ export interface RunScope {
   untrusted?: string;
   /** Dynamic model provider override for this run scope (e.g. from evaluateModelTier pre-flight gate). */
   providerOverride?: string;
+  /** Monotonic fencing epoch for this run, preventing stale workers from overwriting newer board/sync state. */
+  runEpoch?: number;
+  /** Lease identifier (`<name>:<epoch>:<owner>`) associated with this run, if launched under a fenced lease. */
+  leaseId?: string;
+  /** Explicit ingress trust tier determining the fail-closed capability ceiling for this run. */
+  trustTier?: TrustTier;
 }
 
 const storage = new AsyncLocalStorage<RunScope>();

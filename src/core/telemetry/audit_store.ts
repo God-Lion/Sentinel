@@ -41,9 +41,18 @@ interface Row {
 }
 
 export const DEFAULT_MAX_AUDIT_ROWS = 200_000;
+export const DEFAULT_AUDIT_TTL_DAYS = 30;
 /** How many inserts between checks of the row limit. */
 const PRUNE_EVERY = 500;
+const DAY_MS = 24 * 60 * 60 * 1000;
 const GENESIS = '0'.repeat(64);
+
+export interface AuditStoreOptions {
+  /** Maximum age of audit rows in days before head-pruning (0 disables TTL pruning). Defaults to 0 unless set. */
+  maxAgeDays?: number;
+  /** Clock override for deterministic TTL tests. */
+  now?: () => number;
+}
 
 const hashOf = (prev: string, job: AuditLogArchivalJob): string =>
   createHash('sha256')
@@ -88,12 +97,18 @@ export class AuditStore {
   private conn: Database.Database | null = null;
   private lastHash: string | null = null;
   private sincePrune = 0;
+  private readonly maxAgeDays: number;
+  private readonly now: () => number;
 
   /** The file is opened on first use. `:memory:` keeps the trail in the process. */
   constructor(
     private readonly dbPath: string = ':memory:',
-    private readonly maxRows: number = DEFAULT_MAX_AUDIT_ROWS
-  ) {}
+    private readonly maxRows: number = DEFAULT_MAX_AUDIT_ROWS,
+    options: AuditStoreOptions = {}
+  ) {
+    this.maxAgeDays = Math.max(0, Number.isFinite(options.maxAgeDays) ? Number(options.maxAgeDays) : 0);
+    this.now = options.now ?? Date.now;
+  }
 
   private get db(): Database.Database {
     if (!this.conn) {
@@ -199,13 +214,30 @@ export class AuditStore {
     return (this.db.prepare('SELECT COUNT(*) AS n FROM audit_log').get() as { n: number }).n;
   }
 
-  /** Drops the oldest rows past the limit, anchoring the chain at the last dropped row; returns how many went. */
-  prune(): number {
+  /** Drops the oldest rows past `maxRows` or `maxAgeDays`, anchoring the chain at the last dropped row; returns how many went. */
+  prune(nowMs: number = this.now()): number {
     const tx = this.db.transaction(() => {
-      // The oldest row that stays: the one right after it is the last to be dropped.
-      const cutoff = this.db
+      // 1. Row-count cutoff: the last row to be dropped past `maxRows`.
+      const rowCutoff = this.db
         .prepare('SELECT id, hash FROM audit_log ORDER BY id DESC LIMIT 1 OFFSET ?')
         .get(this.maxRows) as { id: number; hash: string } | undefined;
+
+      // 2. TTL cutoff: newest contiguous head row older than `maxAgeDays` (ISO-8601 UTC sorts lexically).
+      let ttlCutoff: { id: number; hash: string } | undefined;
+      if (this.maxAgeDays > 0) {
+        const cutoffIso = new Date(nowMs - this.maxAgeDays * DAY_MS).toISOString();
+        ttlCutoff = this.db
+          .prepare('SELECT id, hash FROM audit_log WHERE timestamp < ? ORDER BY id DESC LIMIT 1')
+          .get(cutoffIso) as { id: number; hash: string } | undefined;
+      }
+
+      const cutoff =
+        rowCutoff && ttlCutoff
+          ? rowCutoff.id >= ttlCutoff.id
+            ? rowCutoff
+            : ttlCutoff
+          : rowCutoff ?? ttlCutoff;
+
       if (!cutoff) return 0;
       this.db
         .prepare(
@@ -214,10 +246,18 @@ export class AuditStore {
            ON CONFLICT(id) DO UPDATE SET pruned_through_id = excluded.pruned_through_id,
              pruned_through_hash = excluded.pruned_through_hash, updated_at = excluded.updated_at`
         )
-        .run(cutoff.id, cutoff.hash, new Date().toISOString());
+        .run(cutoff.id, cutoff.hash, new Date(nowMs).toISOString());
       return this.db.prepare('DELETE FROM audit_log WHERE id <= ?').run(cutoff.id).changes;
     });
-    return tx();
+    const deleted = tx();
+    if (deleted >= 1000 && this.dbPath !== ':memory:') {
+      try {
+        this.db.pragma('wal_checkpoint(TRUNCATE)');
+      } catch {
+        // Best-effort WAL compaction
+      }
+    }
+    return deleted;
   }
 
   /**
@@ -248,5 +288,19 @@ export function auditStoreFromEnv(env: NodeJS.ProcessEnv = process.env): AuditSt
   const setting = env.PIPELINE_AUDIT_DB?.trim();
   if (setting && /^(off|0|false|no)$/i.test(setting)) return undefined;
   const max = Number(env.PIPELINE_AUDIT_MAX_ROWS);
-  return new AuditStore(setting || `${DB_DIR}/audit.db`, Number.isFinite(max) && max > 0 ? max : DEFAULT_MAX_AUDIT_ROWS);
+  const rawTtl = env.PIPELINE_AUDIT_TTL_DAYS?.trim();
+  let maxAgeDays = DEFAULT_AUDIT_TTL_DAYS;
+  if (rawTtl !== undefined && rawTtl !== '') {
+    if (/^(off|0|false|no)$/i.test(rawTtl)) {
+      maxAgeDays = 0;
+    } else {
+      const parsed = Number(rawTtl);
+      if (Number.isFinite(parsed) && parsed > 0) maxAgeDays = parsed;
+    }
+  }
+  return new AuditStore(
+    setting || `${DB_DIR}/audit.db`,
+    Number.isFinite(max) && max > 0 ? max : DEFAULT_MAX_AUDIT_ROWS,
+    { maxAgeDays }
+  );
 }

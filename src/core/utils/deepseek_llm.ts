@@ -6,6 +6,7 @@
 import { BaseLlm, type BaseLlmConnection, type LlmRequest, type LlmResponse } from '@google/adk';
 import { computePrefixHash, splitHandoffSystemPrompt } from '../app/handoffs.js';
 import { parseLooseJson } from './loose_json.js';
+import { repairToolCallArgs, type ToolJsonSchema } from './tool_call_repair.js';
 import { ProviderHttpError, parseRetryAfterHeader } from '../config/model_ring.js';
 import { SlmRefusedError, currentLane, engineForBaseUrl, getSlmScheduler, markQueuedForModel } from '../models/slm_lanes.js';
 import { getRunScope } from '../runtime/run_scope.js';
@@ -196,7 +197,7 @@ export function pruneMessagesForContext(messages: any[], targetMaxChars: number)
 }
 
 /** One finished chat message (and its token usage) as the single response ADK expects. */
-function completion(msg: any, usage?: any): LlmResponse {
+function completion(msg: any, usage?: any, toolSchemas?: Map<string, ToolJsonSchema>): LlmResponse {
   let text = msg.content ?? '';
   const reasoningText = msg.reasoning_content || msg.reasoning;
   if (!text && reasoningText) {
@@ -204,16 +205,28 @@ function completion(msg: any, usage?: any): LlmResponse {
   }
   const parts: any[] = [];
   if (text) parts.push({ text });
+  const repairFailures: Array<{ tool: string; errors: string[] }> = [];
   for (const tc of msg.tool_calls ?? []) {
-    let args = {};
-    const parsed = parseLooseJson(tc.function.arguments || '{}');
-    if (parsed.ok && parsed.value && typeof parsed.value === 'object') args = parsed.value;
-    parts.push({ functionCall: { id: tc.id, name: tc.function.name, args } });
+    const name = tc.function?.name ?? '';
+    const schema = toolSchemas?.get(name);
+    const result = repairToolCallArgs(tc.function?.arguments || '{}', schema);
+    if (result.repaired && result.ok) {
+      console.log(`[ToolRepair] deterministically repaired arguments for ${name}`);
+    }
+    if (!result.ok) {
+      repairFailures.push({ tool: name, errors: result.errors });
+    }
+    parts.push({ functionCall: { id: tc.id, name, args: result.args } });
   }
   const cacheReadTokens = Number(usage?.prompt_tokens_details?.cached_tokens ?? usage?.prompt_cache_hit_tokens ?? 0);
   return {
     content: { role: 'model', parts },
-    ...(cacheReadTokens > 0 && { customMetadata: { cacheReadInputTokens: cacheReadTokens } }),
+    ...((cacheReadTokens > 0 || repairFailures.length > 0) && {
+      customMetadata: {
+        ...(cacheReadTokens > 0 && { cacheReadInputTokens: cacheReadTokens }),
+        ...(repairFailures.length > 0 && { toolRepairFailures: repairFailures }),
+      },
+    }),
     usageMetadata: usage && {
       promptTokenCount: usage.prompt_tokens,
       candidatesTokenCount: usage.completion_tokens,
@@ -223,10 +236,18 @@ function completion(msg: any, usage?: any): LlmResponse {
 }
 
 /** The JSON payloads of a server-sent-events body (`data: {...}` lines), until `[DONE]` or the end of the body. */
-export async function* sseJson(body: ReadableStream<Uint8Array>): AsyncGenerator<any, void> {
+export async function* sseJson(body: ReadableStream<Uint8Array>, abortSignal?: AbortSignal): AsyncGenerator<any, void> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
+  const onAbort = () => {
+    void reader.cancel().catch(() => {});
+  };
+  if (abortSignal?.aborted) {
+    onAbort();
+    throw abortSignal.reason ?? new Error('aborted');
+  }
+  abortSignal?.addEventListener('abort', onAbort, { once: true });
   const payload = (line: string): any | typeof DONE | undefined => {
     if (!line.startsWith('data:')) return undefined;
     const data = line.slice(5).trim();
@@ -239,6 +260,7 @@ export async function* sseJson(body: ReadableStream<Uint8Array>): AsyncGenerator
   };
   try {
     for (;;) {
+      if (abortSignal?.aborted) throw abortSignal.reason ?? new Error('aborted');
       const { done, value } = await reader.read();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
@@ -253,6 +275,7 @@ export async function* sseJson(body: ReadableStream<Uint8Array>): AsyncGenerator
     const last = payload(buffer.trim());
     if (last !== undefined && last !== DONE) yield last;
   } finally {
+    abortSignal?.removeEventListener('abort', onAbort);
     // Closing early (an abort, [DONE]) frees the server's slot instead of leaving it generating into nothing
     await reader.cancel().catch(() => {});
   }
@@ -266,14 +289,19 @@ const PARTIAL_EVERY_MS = 200;
  * Reads a streamed chat completion. Yields partial responses as tokens arrive (the runner counts each as a sign of life), then
  * one final response with the whole message, as when the server does not stream.
  */
-export async function* readChatStream(body: ReadableStream<Uint8Array>, now: () => number = Date.now): AsyncGenerator<LlmResponse, void> {
+export async function* readChatStream(
+  body: ReadableStream<Uint8Array>,
+  now: () => number = Date.now,
+  abortSignal?: AbortSignal,
+  toolSchemas?: Map<string, ToolJsonSchema>
+): AsyncGenerator<LlmResponse, void> {
   let content = '';
   let reasoning = '';
   let usage: any;
   const calls = new Map<number, { id?: string; name: string; arguments: string }>();
   let pending = '';
   let lastPartialAt = 0;
-  for await (const chunk of sseJson(body)) {
+  for await (const chunk of sseJson(body, abortSignal)) {
     if (chunk.usage) usage = chunk.usage;
     const delta = chunk.choices?.[0]?.delta;
     if (!delta) continue;
@@ -306,6 +334,7 @@ export async function* readChatStream(body: ReadableStream<Uint8Array>, now: () 
       tool_calls: [...calls.entries()].sort(([a], [b]) => a - b).map(([, c]) => ({ id: c.id, function: { name: c.name, arguments: c.arguments } })),
     },
     usage,
+    toolSchemas,
   );
 }
 
@@ -478,7 +507,19 @@ async function recoverLocalServerError(opts: LocalRecoveryOptions): Promise<Resp
     );
   }
   console.warn(`[LocalLLM] Transient HTTP ${opts.status} from local server (${opts.errText}). Retrying once with trimmed prompt...`);
-  await new Promise((r) => setTimeout(r, process.env.VITEST ? 10 : 1500));
+  const backoffMs = process.env.VITEST ? 10 : 1500;
+  if (opts.abortSignal?.aborted) throw opts.abortSignal.reason ?? new Error('aborted');
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(opts.abortSignal?.reason ?? new Error('aborted'));
+    };
+    const timer = setTimeout(() => {
+      opts.abortSignal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, backoffMs);
+    opts.abortSignal?.addEventListener('abort', onAbort, { once: true });
+  });
   return postChat(opts.baseUrl, opts.key, opts.makeBody(trimmed, true), opts.abortSignal);
 }
 
@@ -628,12 +669,61 @@ export class DeepSeekLlm extends BaseLlm {
       }
       return { ...r, customMetadata: { ...existing, provider: this.provider, prefixHash } } as LlmResponse;
     };
+    const toolSchemas = new Map<string, ToolJsonSchema>();
+    for (const t of tools ?? []) {
+      if (t?.function?.name && t.function.parameters) {
+        toolSchemas.set(t.function.name, t.function.parameters as ToolJsonSchema);
+      }
+    }
     if (streaming && res.body) {
-      for await (const r of readChatStream(res.body)) yield tag(r);
+      for await (const r of readChatStream(res.body, Date.now, abortSignal, toolSchemas)) yield tag(r);
       return;
     }
     const data: any = await res.json();
-    yield tag(completion(data.choices?.[0]?.message ?? {}, data.usage));
+    let finalResp = completion(data.choices?.[0]?.message ?? {}, data.usage, toolSchemas);
+    const repairFailures = (finalResp as any)?.customMetadata?.toolRepairFailures as
+      | Array<{ tool: string; errors: string[] }>
+      | undefined;
+    if (local && repairFailures && repairFailures.length > 0) {
+      const summary = repairFailures.map((f) => `${f.tool}: ${f.errors.join('; ')}`).join(' | ');
+      console.warn(`[ToolRepair] Schema validation failed (${summary}); running 1 focused schema-correction pass...`);
+      const correctionMsgs = [
+        ...messages,
+        {
+          role: 'user',
+          content: `Your previous tool call had invalid JSON/schema arguments (${summary}). Re-emit the tool call with strict valid JSON matching all required parameters.`,
+        },
+      ];
+      try {
+        const retryRes = await postChat(this.baseUrl, key, makeBody(correctionMsgs, true), abortSignal);
+        if (retryRes.ok) {
+          const retryData: any = await retryRes.json();
+          const retryResp = completion(retryData.choices?.[0]?.message ?? {}, retryData.usage, toolSchemas);
+          const stillFailing = (retryResp as any)?.customMetadata?.toolRepairFailures as unknown[] | undefined;
+          if (!stillFailing || stillFailing.length === 0) {
+            finalResp = retryResp;
+          } else {
+            const fallback = localToolCallFallback(this.baseUrl);
+            if (fallback && (fallback.model !== this.model || fallback.baseUrl !== this.baseUrl)) {
+              console.warn(`[ToolRepair] Repair failed twice on ${this.model}; escalating tool call to ${fallback.model}`);
+              const fbRes = await postChat(
+                fallback.baseUrl,
+                key,
+                makeBody(correctionMsgs, false, false, false, fallback.model),
+                abortSignal
+              );
+              if (fbRes.ok) {
+                const fbData: any = await fbRes.json();
+                finalResp = completion(fbData.choices?.[0]?.message ?? {}, fbData.usage, toolSchemas);
+              }
+            }
+          }
+        }
+      } catch (err) {
+        if (abortSignal?.aborted) throw err;
+      }
+    }
+    yield tag(finalResp);
   }
 
   async connect(_req: LlmRequest): Promise<BaseLlmConnection> {
