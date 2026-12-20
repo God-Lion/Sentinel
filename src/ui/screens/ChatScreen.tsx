@@ -32,6 +32,7 @@ import { useAgentPipelineStore } from '../hooks/useAgentPipelineStore.js';
 import { useVoiceSession, type VoiceTurnMeta } from '../hooks/useVoiceSession.js';
 import { AgentPipelinePath } from '../routes/path.js';
 import { ApiError, errorMessage } from '../services/apiClient.js';
+import type { ChatJobUpdateFrame } from '../services/chatWsClient.js';
 import {
   chatWsClient,
   deleteConversation,
@@ -74,6 +75,8 @@ interface UiMessage {
   provider?: 'primary' | 'secondary' | 'reflex';
   lane?: string;
   latencyMs?: number;
+  /** Out-of-band async handoff update metadata (from `AsyncHandoffBus`). */
+  jobUpdate?: { jobId: string; event: ChatJobUpdateFrame['event']; voiceDeferred?: boolean };
 }
 
 const fromServer = (m: ChatMessage): UiMessage => ({
@@ -169,6 +172,33 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
   useEffect(() => {
     chatWsClient.setConversation(urlId);
   }, [urlId]);
+  useEffect(
+    () =>
+      chatWsClient.subscribeJobUpdates((frame) => {
+        if (viewRef.current !== frame.conversationId) return;
+        const msgId = frame.assistantMessageId ?? `job-${frame.jobId}-${frame.event}`;
+        const text =
+          frame.event === 'job.needs_input' && frame.question
+            ? `**Needs input (${frame.title}):** ${frame.question}`
+            : frame.message;
+        setMessages((prev) => {
+          if (prev.some((m) => m.id === msgId)) return prev;
+          return [
+            ...prev,
+            {
+              id: msgId,
+              sender: 'assistant',
+              text,
+              timestamp: frame.at,
+              status: frame.event === 'job.failed' ? 'error' : 'complete',
+              local: !frame.assistantMessageId,
+              jobUpdate: { jobId: frame.jobId, event: frame.event, voiceDeferred: frame.voiceDeferred },
+            },
+          ];
+        });
+      }),
+    []
+  );
 
   // Artifacts attached as context for the next message
   const [attachedIds, setAttachedIds] = useState<string[]>([]);
@@ -731,6 +761,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                           provider={msg.provider}
                           lane={msg.lane}
                           latencyMs={msg.latencyMs}
+                          jobUpdate={msg.jobUpdate}
                           branch={msg.branch}
                           onVersion={msg.branch && !msg.local ? (id) => void switchVersion(id) : undefined}
                           versionsLocked={busy}
@@ -866,6 +897,7 @@ interface BubbleProps {
   provider?: 'primary' | 'secondary' | 'reflex';
   lane?: string;
   latencyMs?: number;
+  jobUpdate?: UiMessage['jobUpdate'];
   branch?: ChatMessage['branch'];
   onVersion?: (messageId: string) => void;
   versionsLocked?: boolean;
@@ -884,6 +916,7 @@ const Bubble: React.FC<BubbleProps> = ({
   provider,
   lane,
   latencyMs,
+  jobUpdate,
   branch,
   onVersion,
   versionsLocked,
@@ -927,6 +960,34 @@ const Bubble: React.FC<BubbleProps> = ({
           <Typography variant='caption' sx={{ display: 'block', fontWeight: 700, opacity: 0.85, mb: 0.5 }}>
             {author}
           </Typography>
+        )}
+        {jobUpdate && !isUser && (
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mb: 0.75, flexWrap: 'wrap' }}>
+            <Chip
+              size='small'
+              variant='outlined'
+              color={
+                jobUpdate.event === 'job.failed'
+                  ? 'error'
+                  : jobUpdate.event === 'job.needs_input'
+                    ? 'warning'
+                    : 'success'
+              }
+              label={
+                jobUpdate.event === 'job.needs_input'
+                  ? 'Background · Needs input'
+                  : jobUpdate.event === 'job.failed'
+                    ? 'Background · Failed'
+                    : 'Background · Completed'
+              }
+              sx={{ height: 20, fontSize: '0.68rem' }}
+            />
+            {jobUpdate.voiceDeferred && (
+              <Typography variant='caption' sx={{ fontSize: '0.68rem', opacity: 0.7 }}>
+                Voice paused · text only
+              </Typography>
+            )}
+          </Box>
         )}
         {!isUser && status !== 'error' ? (
           <Markdown>{text}</Markdown>
