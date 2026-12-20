@@ -21,6 +21,7 @@ import { ProfileBridge } from '../services/profileApi.js';
 import { useProfileStore } from '../hooks/useProfileStore.js';
 import { errorMessage } from '../services/apiClient.js';
 import { BackupSnapshotCard } from './BackupSnapshotCard.js';
+import { ColabDbSyncCard } from './ColabDbSyncCard.js';
 
 export const ServerSubsystemsCard: React.FC = () => {
   const activeProfile = useProfileStore((s) => s.active);
@@ -283,6 +284,7 @@ export const ServerSubsystemsCard: React.FC = () => {
         </Grid>
       </Grid>
       <BackupSnapshotCard />
+      <ColabDbSyncCard />
     </Paper>
   );
 };
