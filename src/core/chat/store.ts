@@ -517,21 +517,31 @@ export class ChatStore {
     return this.currentLifecycleRevision(conversationId);
   }
 
-  /** The text of a `pending` answer so far, kept so a reload or a restart still has what was written. Does nothing once it has settled or if fenced by a newer epoch or lifecycleRevision. */
-  setPartial(id: string, content: string, expectedEpoch?: number, expectedLifecycleRevision?: number): void {
-    if (expectedEpoch !== undefined || expectedLifecycleRevision !== undefined) {
+  /**
+   * The text of a `pending` answer so far, kept so a reload or a restart still has what was written.
+   * Atomically validates `expectedLifecycleRevision` inside `BEGIN IMMEDIATE` SQL so concurrent workers
+   * or processes cannot race past a pre-check. Returns true if the write landed.
+   */
+  setPartial(id: string, content: string, expectedEpoch?: number, expectedLifecycleRevision?: number): boolean {
+    if (expectedEpoch !== undefined) {
       const existing = this.getMessage(id);
-      if (existing) {
-        if (expectedEpoch !== undefined && expectedEpoch < this.currentEpoch(existing.conversationId)) return;
-        if (
-          expectedLifecycleRevision !== undefined &&
-          expectedLifecycleRevision !== this.currentLifecycleRevision(existing.conversationId)
-        ) {
-          return;
-        }
-      }
+      if (existing && expectedEpoch < this.currentEpoch(existing.conversationId)) return false;
     }
-    this.db.prepare("UPDATE chat_messages SET content = ?, updated_at = ? WHERE id = ? AND status = 'pending'").run(clip(content), this.clock(), id);
+    const rev = expectedLifecycleRevision ?? null;
+    const tx = this.db.transaction(() => {
+      return this.db
+        .prepare(
+          `UPDATE chat_messages
+           SET content = ?, updated_at = ?
+           WHERE id = ? AND status = 'pending'
+             AND (? IS NULL OR EXISTS (
+               SELECT 1 FROM chat_conversations c
+               WHERE c.id = chat_messages.conversation_id AND c.lifecycle_revision = ?
+             ))`
+        )
+        .run(clip(content), this.clock(), id, rev, rev).changes;
+    });
+    return tx.immediate() === 1;
   }
 
   getMessage(id: string): ChatMessage | undefined {
@@ -547,17 +557,9 @@ export class ChatStore {
     id: string,
     result: { content: string; status?: Exclude<ChatMessageStatus, 'pending'>; markdown?: string; card?: unknown; model?: string; expectedEpoch?: number; expectedLifecycleRevision?: number; provenance?: WriteProvenance }
   ): ChatMessage | undefined {
-    if (result.expectedEpoch !== undefined || result.expectedLifecycleRevision !== undefined) {
+    if (result.expectedEpoch !== undefined) {
       const existing = this.getMessage(id);
-      if (existing) {
-        if (result.expectedEpoch !== undefined && result.expectedEpoch < this.currentEpoch(existing.conversationId)) return undefined;
-        if (
-          result.expectedLifecycleRevision !== undefined &&
-          result.expectedLifecycleRevision !== this.currentLifecycleRevision(existing.conversationId)
-        ) {
-          return undefined;
-        }
-      }
+      if (existing && result.expectedEpoch < this.currentEpoch(existing.conversationId)) return undefined;
     }
     let cardJson: string | null = null;
     let provenanceJson: string | null = null;
@@ -572,14 +574,37 @@ export class ChatStore {
       if (err instanceof PayloadBoundsError) throw new ChatError(err.message, err.status);
       throw err;
     }
+    const rev = result.expectedLifecycleRevision ?? null;
     const now = this.clock();
-    const changed = this.db
-      .prepare("UPDATE chat_messages SET content = ?, markdown = ?, card = ?, model = ?, status = ?, provenance = COALESCE(?, provenance), updated_at = ? WHERE id = ? AND status = 'pending'")
-      .run(clip(result.content), result.markdown ? clip(result.markdown) : null, cardJson, result.model ?? null, result.status ?? 'complete', provenanceJson, now, id).changes;
-    if (changed === 0) return undefined;
-    const message = this.getMessage(id);
-    if (message) this.db.prepare('UPDATE chat_conversations SET updated_at = ? WHERE id = ?').run(now, message.conversationId);
-    return message;
+    const tx = this.db.transaction(() => {
+      const changed = this.db
+        .prepare(
+          `UPDATE chat_messages
+           SET content = ?, markdown = ?, card = ?, model = ?, status = ?, provenance = COALESCE(?, provenance), updated_at = ?
+           WHERE id = ? AND status = 'pending'
+             AND (? IS NULL OR EXISTS (
+               SELECT 1 FROM chat_conversations c
+               WHERE c.id = chat_messages.conversation_id AND c.lifecycle_revision = ?
+             ))`
+        )
+        .run(
+          clip(result.content),
+          result.markdown ? clip(result.markdown) : null,
+          cardJson,
+          result.model ?? null,
+          result.status ?? 'complete',
+          provenanceJson,
+          now,
+          id,
+          rev,
+          rev
+        ).changes;
+      if (changed === 0) return undefined;
+      const message = this.getMessage(id);
+      if (message) this.db.prepare('UPDATE chat_conversations SET updated_at = ? WHERE id = ?').run(now, message.conversationId);
+      return message;
+    });
+    return tx.immediate();
   }
 
   /**

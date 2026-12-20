@@ -55,8 +55,41 @@ export interface StartServerOptions {
   channels?: ChannelGateway;
   /** Requests must pass this check (see `api_auth.ts`). Without it only the loopback and header checks apply. */
   apiAuth?: ApiAuthenticator;
-  /** Optional hook invoked during graceful SIGTERM/SIGINT drain to flush checkpoints before sockets close. */
-  onDrain?: () => Promise<void> | void;
+  /** Optional hook invoked during graceful SIGTERM/SIGINT drain to flush checkpoints before sockets close. Strictly bounded inside `PIPELINE_DRAIN_GRACE_MS`. */
+  onDrain?: (signal: AbortSignal) => Promise<void> | void;
+}
+
+/**
+ * Runs an `onDrain` checkpoint hook within a strict fraction of `drainGraceMs`
+ * (at most 40% of grace or 2000ms) so a slow WAL checkpoint can never stall
+ * socket shutdown and provoke a forced `SIGKILL`.
+ */
+export async function runBoundedDrain(
+  onDrain: ((signal: AbortSignal) => Promise<void> | void) | undefined,
+  drainGraceMs: number
+): Promise<{ timedOut: boolean; elapsedMs: number; budgetMs: number }> {
+  const budgetMs = Math.min(2_000, Math.max(200, Math.floor(drainGraceMs * 0.4)));
+  if (!onDrain) return { timedOut: false, elapsedMs: 0, budgetMs };
+  const startedAt = Date.now();
+  const ac = new AbortController();
+  let timedOut = false;
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      Promise.resolve().then(() => onDrain(ac.signal)),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          ac.abort(new Error(`onDrain exceeded ${budgetMs}ms budget`));
+          resolve();
+        }, budgetMs);
+        timer.unref();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  return { timedOut, elapsedMs: Date.now() - startedAt, budgetMs };
 }
 
 /** Listens on loopback with the daily log writer attached, and prints what it is serving. */
@@ -204,14 +237,12 @@ export function startServer(options: StartServerOptions): http.Server {
     };
 
     if (options.onDrain) {
-      const drainBudgetMs = Math.max(200, Math.floor(drainGraceMs * 0.6));
-      Promise.race([
-        Promise.resolve().then(() => options.onDrain!()),
-        new Promise<void>((resolve) => {
-          const t = setTimeout(resolve, drainBudgetMs);
-          t.unref();
-        }),
-      ])
+      void runBoundedDrain(options.onDrain, drainGraceMs)
+        .then(({ timedOut, elapsedMs, budgetMs }) => {
+          if (timedOut) {
+            console.warn(`[ServerDrain] onDrain checkpoint flush timed out after ${elapsedMs}ms (budget=${budgetMs}ms); proceeding to close sockets.`);
+          }
+        })
         .catch((err) => {
           console.warn(`[ServerDrain] Checkpoint flush hook error: ${err instanceof Error ? err.message : String(err)}`);
         })

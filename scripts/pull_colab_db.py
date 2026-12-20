@@ -76,13 +76,23 @@ def backup_and_dump_db(src_db: Path, out_dir: Path, stem: str | None = None) -> 
         return summary
 
     # WAL-safe snapshot using passive WAL checkpoint + SQLite online backup API
+    # Matches Node `SQLITE_BUSY_TIMEOUT_MS = 5000` and gracefully falls back to read-only URI if locked.
     try:
-        with closing(sqlite3.connect(src_db, timeout=5.0)) as src_conn, closing(sqlite3.connect(snap_path)) as dst_conn:
+        try:
+            src_conn = sqlite3.connect(src_db, timeout=5.0)
             try:
                 src_conn.execute("PRAGMA busy_timeout = 5000;")
                 src_conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
             except Exception:
                 pass
+        except sqlite3.OperationalError:
+            src_conn = sqlite3.connect(f"file:{src_db}?mode=ro", uri=True, timeout=5.0)
+            try:
+                src_conn.execute("PRAGMA busy_timeout = 5000;")
+            except Exception:
+                pass
+        with closing(src_conn), closing(sqlite3.connect(snap_path, timeout=5.0)) as dst_conn:
+            dst_conn.execute("PRAGMA busy_timeout = 5000;")
             src_conn.backup(dst_conn)
         summary["snapshot_size_bytes"] = snap_path.stat().st_size
         summary["snapshot_sha256"] = sha256_of(snap_path)

@@ -4,7 +4,7 @@
  * Audits SQLite state sprawl across the codebase, defines cohesive ownership domains,
  * and ensures every runtime DB and security env reader is documented in `.env.example`.
  */
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import * as path from 'node:path';
 
 export type DbDomain = 'session_core' | 'board' | 'a2a' | 'memory' | 'ops';
@@ -73,5 +73,52 @@ export function checkEnvExampleDrift(envExamplePath: string = path.resolve('.env
     missingDbVars,
     missingSecurityVars,
     hasDrift: missingDbVars.length > 0 || missingSecurityVars.length > 0,
+  };
+}
+
+export interface RuntimeDbDriftReport {
+  scannedFiles: number;
+  discoveredDbVars: string[];
+  unregisteredDbVars: string[];
+  hasDrift: boolean;
+}
+
+const RUNTIME_DB_ENV_RE = /\b(?:env|process\.env)\.(PIPELINE_[A-Z0-9_]+_DB)\b/g;
+
+function walkTsFiles(dir: string, out: string[]): void {
+  for (const entry of readdirSync(dir)) {
+    if (entry === 'node_modules' || entry === 'dist' || entry.startsWith('.')) continue;
+    const full = path.join(dir, entry);
+    const st = statSync(full);
+    if (st.isDirectory()) walkTsFiles(full, out);
+    else if (entry.endsWith('.ts') && !entry.endsWith('.d.ts')) out.push(full);
+  }
+}
+
+/**
+ * Scans `srcRoot` for all runtime `env.PIPELINE_*_DB` readers and reports any DB env var
+ * that is not registered in `PIPELINE_DB_REGISTRY`, preventing silent DB sprawl from
+ * bypassing session exports, WAL checkpoints, or `.env.example` documentation.
+ */
+export function checkRuntimeDbRegistryDrift(srcRoot: string = path.resolve('src')): RuntimeDbDriftReport {
+  const files: string[] = [];
+  walkTsFiles(srcRoot, files);
+  const discovered = new Set<string>();
+  for (const file of files) {
+    const content = readFileSync(file, 'utf8');
+    let match: RegExpExecArray | null;
+    RUNTIME_DB_ENV_RE.lastIndex = 0;
+    while ((match = RUNTIME_DB_ENV_RE.exec(content)) !== null) {
+      discovered.add(match[1]);
+    }
+  }
+  const registered = new Set(PIPELINE_DB_REGISTRY.map((d) => d.envVar));
+  const discoveredDbVars = [...discovered].sort();
+  const unregisteredDbVars = discoveredDbVars.filter((v) => !registered.has(v));
+  return {
+    scannedFiles: files.length,
+    discoveredDbVars,
+    unregisteredDbVars,
+    hasDrift: unregisteredDbVars.length > 0,
   };
 }

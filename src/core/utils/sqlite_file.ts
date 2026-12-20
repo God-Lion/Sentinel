@@ -87,6 +87,8 @@ export function openDatabase(file: string): Database.Database {
   return db;
 }
 
+export const SQLITE_BUSY_TIMEOUT_MS = 5000;
+
 export type WalCheckpointMode = 'PASSIVE' | 'FULL' | 'RESTART' | 'TRUNCATE';
 
 export interface WalCheckpointResult {

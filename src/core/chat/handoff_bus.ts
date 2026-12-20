@@ -18,7 +18,12 @@ import type { ChannelId } from '../channels/types.js';
 import { SILENT_NO_REPLY_TOKEN } from '../channels/outbound_hygiene.js';
 import { defaultTrustTierForChannel, resolveProfileSensitivity, type ProfileSensitivity } from '../channels/ingress_admission.js';
 import type { TrustTier } from '../security/trust_tiers.js';
-import { normalizeProvenance, type WriteProvenance } from '../security/provenance.js';
+import {
+  PAYLOAD_BOUNDS,
+  assertPayloadWithinBounds,
+  normalizeProvenance,
+  type WriteProvenance,
+} from '../security/provenance.js';
 import { getPresenceBus } from '../presence/bus.js';
 import type { ChatStore } from './store.js';
 
@@ -316,6 +321,7 @@ export class AsyncHandoffBus {
         this.now
       ),
     };
+    assertPayloadWithinBounds('handoff_provenance', binding.provenance, PAYLOAD_BOUNDS.maxProvenanceBytes);
     const abort = new AbortController();
     let resolveDone!: () => void;
     const done = new Promise<void>((resolve) => {
@@ -478,6 +484,8 @@ export class AsyncHandoffBus {
     if (!job || job.state === 'cancelled') return false;
     const convId = job.binding.conversationId;
     if (job.binding.runEpoch < this.currentEpoch(convId)) return false;
+
+    assertPayloadWithinBounds('handoff_message', message, PAYLOAD_BOUNDS.maxContentChars);
 
     const receiptKey = `${jobId}:${attempt}:${event}`;
     if (event !== 'job.progress' && !this.recordReceipt(receiptKey)) {

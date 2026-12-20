@@ -23,6 +23,12 @@ import { getChatStore } from './store.js';
 import { ChatError, openTurn, type SessionSync } from './turn.js';
 import { getSharedHandoffBus, type AsyncHandoffBus, type HandoffJobUpdateFrame } from './handoff_bus.js';
 import { getLastModelAttribution } from '../channels/model_attribution.js';
+import {
+  PAYLOAD_BOUNDS,
+  PayloadBoundsError,
+  assertPayloadWithinBounds,
+  assertReferenceArtifactBounds,
+} from '../security/provenance.js';
 
 export const CHAT_WS_PATH = '/api/chat/ws';
 export const CHAT_WS_PROTOCOL = 1;
@@ -228,6 +234,8 @@ export function attachChatSocket(server: http.Server, options: ChatSocketOptions
     activeTurns.set(messageId, active);
 
     try {
+      assertPayloadWithinBounds('ws_chat_message', text, PAYLOAD_BOUNDS.maxContentChars);
+      assertReferenceArtifactBounds(msg.referenceArtifactIds);
       const saved = openTurn(webAdapter ? getChatStore() : undefined, sessions, {
         userId: senderId,
         conversationId: requestedSession,
@@ -336,7 +344,7 @@ export function attachChatSocket(server: http.Server, options: ChatSocketOptions
         fallback: true,
       });
     } catch (err: any) {
-      const status = err instanceof ChatError ? err.status : 500;
+      const status = err instanceof ChatError || err instanceof PayloadBoundsError ? err.status : 500;
       const errorMsg = err?.name === 'AbortError' ? 'Turn cancelled' : err?.message || 'Server error';
       fanOut({
         type: 'turn.error',

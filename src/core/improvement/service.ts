@@ -16,6 +16,12 @@ import { diffText } from '../runtime/diff.js';
 import { evaluatePath } from '../runtime/change_policy.js';
 import { ServiceError } from '../server/initiative_service.js';
 import type { ProfileAdmin } from '../server/app_directory.js';
+import {
+  ProvenanceAdmissionError,
+  assertStateWriteAdmitted,
+  isProductionMode,
+  type WriteProvenance,
+} from '../security/provenance.js';
 import { getImprovementStore, type ImprovementStore, type Proposal, type ProposalQuery, type RunStat } from './store.js';
 import { contentHash, validatePromptProposal, PROMPT_TARGET } from './validate.js';
 import { buildToolPatch, isToolPatch, registerInHost, toolPaths, validateToolProposal } from './tools.js';
@@ -227,6 +233,7 @@ export interface ApplyProposalOptions {
   note?: string;
   autoRestart?: boolean;
   skipQualityGate?: boolean;
+  provenance?: WriteProvenance;
 }
 
 /** Extracts source and test file content from a level 3 proposal, either from evidence or the patch text. */
@@ -279,15 +286,22 @@ export class ImprovementService {
     private readonly tools?: ToolsContext
   ) {
     if (/^(1|true|yes|on)$/i.test(process.env.PIPELINE_SELF_IMPROVEMENT_AUTO_APPLY?.trim() ?? '')) {
-      this.onProposal(async (p) => {
-        if (p.status === 'pending') {
-          try {
-            await this.applyProposal(p.id, { decidedBy: 'autonomous-auto-apply' });
-          } catch (err) {
-            console.warn(`[ImprovementService] Auto-apply failed for proposal ${p.id}:`, err);
+      if (isProductionMode()) {
+        console.warn('[ImprovementService] Ignoring PIPELINE_SELF_IMPROVEMENT_AUTO_APPLY in production mode (fail-closed).');
+      } else {
+        this.onProposal(async (p) => {
+          if (p.status === 'pending') {
+            try {
+              await this.applyProposal(p.id, {
+                decidedBy: 'autonomous-auto-apply',
+                provenance: { origin: 'internal_system', verified: true, actor: 'autonomous-auto-apply' },
+              });
+            } catch (err) {
+              console.warn(`[ImprovementService] Auto-apply failed for proposal ${p.id}:`, err);
+            }
           }
-        }
-      });
+        });
+      }
     }
   }
 
@@ -714,6 +728,16 @@ export class ImprovementService {
   private readonly applyQueue = new ApplyQueue();
 
   private async applyOne(id: number, options: ApplyProposalOptions): Promise<Proposal> {
+    if (options.provenance) {
+      try {
+        assertStateWriteAdmitted('self_improvement', options.provenance);
+      } catch (err) {
+        if (err instanceof ProvenanceAdmissionError) throw new ServiceError(err.status, err.message);
+        throw err;
+      }
+    } else if (options.decidedBy === 'autonomous-auto-apply' && isProductionMode()) {
+      throw new ServiceError(403, 'Autonomous self-improvement auto-apply is refused in production mode.');
+    }
     const proposal = this.get(id);
     if (proposal.status === 'applied') return proposal;
     this.assertStatus(proposal, 'pending', 'applied');
