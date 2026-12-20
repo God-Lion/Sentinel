@@ -54,6 +54,12 @@ ENFORCED_COLAB_ENV = {
     "SLM_PRIMARY_SLOTS": "1",
 }
 
+DEFAULT_COLAB_OLLAMA_ENV = {
+    "OLLAMA_KV_CACHE_TYPE": "q8_0",
+    "OLLAMA_CONTEXT_LENGTH": "16384",
+    "OLLAMA_NUM_PARALLEL": "2",
+}
+
 
 def read_env_var(root: Path, key: str) -> str:
     env_file = root / ".env"
@@ -89,6 +95,12 @@ def enforce_colab_env(root: Path) -> None:
         if not found:
             lines.append(f"{key}={target}")
             print(f"✔ Added {key}={target} to .env")
+            changed = True
+    for key, default_val in DEFAULT_COLAB_OLLAMA_ENV.items():
+        pat = re.compile(rf"^\s*{re.escape(key)}=(.*)$")
+        if not any(pat.match(line) for line in lines):
+            lines.append(f"{key}={default_val}")
+            print(f"✔ Added default {key}={default_val} to .env")
             changed = True
     if changed:
         env_file.write_text("\n".join(lines) + "\n", encoding="utf-8")

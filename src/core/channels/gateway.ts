@@ -355,9 +355,13 @@ export class ChannelGateway {
 
     const threadKey = intakeKeyOf(msg);
     const lastAssistant = [...this.historyOf(msg)].reverse().find((t) => t.role === 'assistant')?.content;
+    const hasBoardActivity = Boolean(
+      this.board?.snapshot().tasks.some((t) => t.status === 'running' || t.status === 'todo' || t.status === 'backlog')
+    );
     const execReq = parseExecutionRequest(trimmedText, {
       hasRecentTask: Boolean(getRecentThreadTask(threadKey, this.clock())),
       lastAssistant,
+      hasBoardActivity,
     });
     if (execReq) {
       status.set('route:board');

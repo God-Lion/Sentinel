@@ -401,17 +401,25 @@ async function remediateLocalContextOverflow(opts: {
   throw new Error(`Local LLM API 400 (after context remediation): ${errText.slice(0, 500)}`);
 }
 
-/** Ollama answers 500 when its parser rejects the tool call a local model wrote (e.g. `expected '{' in tool call`). */
+/** Ollama answers 500 when its parser rejects the tool call a local model wrote (e.g. `expected '{' in tool call`, `gemma4.go`). */
 export function isToolCallParseFailure(errText: string): boolean {
-  return /tool call parsing failed|expected '\{' in tool call|invalid tool call/i.test(errText);
+  return /tool call parsing failed|expected '\{' in tool call|invalid tool call|gemma4\.go.*tool|error parsing tool call|failed to parse tool call|unterminated.*tool call/i.test(
+    errText,
+  );
 }
 
-function localToolCallFallback(): { model: string; baseUrl: string } | undefined {
+function localToolCallFallback(primaryBaseUrl: string): { model: string; baseUrl: string } | undefined {
   const model = (process.env.SECONDARY_SLM_MODEL || '').trim();
   if (!model || /^(off|false|0|none)$/i.test(model)) return undefined;
-  const baseUrl = (process.env.SECONDARY_SLM_BASE_URL || '').trim().replace(/\/+$/, '');
+  const baseUrl = (process.env.SECONDARY_SLM_BASE_URL || primaryBaseUrl || '').trim().replace(/\/+$/, '');
   if (!baseUrl) return undefined;
   return { model, baseUrl };
+}
+
+function appendNonToolRecoveryNudge(messages: any[]): any[] {
+  const nudge =
+    'Tool-call parsing failed on the local runtime. Respond directly without tool calls using plain text or strict valid JSON.';
+  return [...messages, { role: 'user', content: nudge }];
 }
 
 function postChat(baseUrl: string, key: string, body: unknown, signal?: AbortSignal): Promise<Response> {
@@ -437,25 +445,37 @@ interface LocalRecoveryOptions {
 
 /**
  * One recovery turn after a local server 5xx. For Ollama's tool-call parse failures, try the configured secondary
- * model (often a stronger tool caller) once, then retry this model without tools so the stage can still finish
- * with a reply instead of a 500 loop. Other 5xx responses keep the trimmed-prompt retry.
+ * model (often a stronger tool caller) once, then retry this model without tools + a strict plain-text/JSON nudge
+ * so the stage can still finish with a reply instead of a 500 loop. Other 5xx responses keep the trimmed-prompt retry.
  */
 async function recoverLocalServerError(opts: LocalRecoveryOptions): Promise<Response> {
   const trimmed = pruneMessagesForContext(opts.messages, Math.max(1200, Math.floor(opts.initialCharBudget * 0.7)));
   if (isToolCallParseFailure(opts.errText)) {
-    const fallback = localToolCallFallback();
+    const fallback = localToolCallFallback(opts.baseUrl);
     if (fallback && (fallback.model !== opts.model || fallback.baseUrl !== opts.baseUrl)) {
       console.warn(`[LocalLLM] Tool-call parse failure on ${opts.model}; retrying once on ${fallback.model}: ${opts.errText}`);
-      const onFallback = await postChat(
-        fallback.baseUrl,
-        opts.key,
-        opts.makeBody(opts.messages, false, false, false, fallback.model),
-        opts.abortSignal
-      );
-      if (onFallback.ok) return onFallback;
-      console.warn(`[LocalLLM] Fallback ${fallback.model} failed with HTTP ${onFallback.status}; retrying without tools...`);
+      try {
+        const onFallback = await postChat(
+          fallback.baseUrl,
+          opts.key,
+          opts.makeBody(opts.messages, false, false, false, fallback.model),
+          opts.abortSignal
+        );
+        if (onFallback.ok) return onFallback;
+        console.warn(`[LocalLLM] Fallback ${fallback.model} failed with HTTP ${onFallback.status}; retrying without tools...`);
+      } catch (err) {
+        if (opts.abortSignal?.aborted) throw err;
+        console.warn(
+          `[LocalLLM] Fallback ${fallback.model} threw (${(err as Error)?.message ?? err}); retrying without tools...`
+        );
+      }
     }
-    return postChat(opts.baseUrl, opts.key, opts.makeBody(trimmed, true, false, true), opts.abortSignal);
+    return postChat(
+      opts.baseUrl,
+      opts.key,
+      opts.makeBody(appendNonToolRecoveryNudge(trimmed), true, false, true),
+      opts.abortSignal
+    );
   }
   console.warn(`[LocalLLM] Transient HTTP ${opts.status} from local server (${opts.errText}). Retrying once with trimmed prompt...`);
   await new Promise((r) => setTimeout(r, process.env.VITEST ? 10 : 1500));

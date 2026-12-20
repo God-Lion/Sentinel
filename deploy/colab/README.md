@@ -25,6 +25,8 @@ bash deploy/colab/setup.sh
 
 Wait for `🎉 LIVE BROWSER LINK: https://....trycloudflare.com` and open it in Chrome while keeping the cell running.
 
+> **Note:** `PIPELINE_SELF_IMPROVEMENT` is enforced off (`0`) on Colab by default. Pass `--enable-self-improvement` to `start.py` to opt in and allow `PIPELINE_SELF_IMPROVEMENT=1` from `.env`.
+
 ### Option B: Inline Colab Iframe
 
 ```python
@@ -78,10 +80,16 @@ Or from `/content/agent_pipline`:
 pnpm colab:update
 ```
 
-To also restart Ollama with updated GPU context/KV-cache settings (`OLLAMA_CONTEXT_LENGTH=16384`, `OLLAMA_KV_CACHE_TYPE=q8_0`, `VOICE_SLM_PROVIDER=primary`, `CLASSIFY_SLM_PROVIDER=secondary`, `PIPELINE_CHAT_THINKING=auto`, `PIPELINE_WORKSPACE=/content/agent_pipline`, `*_ALLOWED_ROOTS=/content/agent_pipline`, `PIPELINE_GRAPH_LIVE_REFRESH=1`, `PIPELINE_SELF_IMPROVEMENT=1`, and raised GPU chat snapshot budgets) and refresh the Graphify code graph while keeping Vite and the Cloudflare tunnel alive:
+To also restart Ollama with updated GPU context/KV-cache settings (`OLLAMA_CONTEXT_LENGTH=16384`, `OLLAMA_KV_CACHE_TYPE=q8_0`, `VOICE_SLM_PROVIDER=primary`, `CLASSIFY_SLM_PROVIDER=secondary`, `PIPELINE_CHAT_THINKING=auto`, `PIPELINE_WORKSPACE=/content/agent_pipline`, `*_ALLOWED_ROOTS=/content/agent_pipline`, `PIPELINE_GRAPH_LIVE_REFRESH=1`, `PIPELINE_SELF_IMPROVEMENT=0` by default, and raised GPU chat snapshot budgets) and refresh the Graphify code graph while keeping Vite and the Cloudflare tunnel alive:
 
 ```bash
 pnpm --dir /content/agent_pipline colab:update -- --restart-ollama --refresh-graph
+```
+
+To opt in to self-improvement (leaving `PIPELINE_SELF_IMPROVEMENT` as configured in `.env`), pass `--enable-self-improvement`:
+
+```bash
+pnpm --dir /content/agent_pipline colab:update -- --restart-ollama --refresh-graph --enable-self-improvement
 ```
 
 ## SSH Access via Named Cloudflare Tunnel

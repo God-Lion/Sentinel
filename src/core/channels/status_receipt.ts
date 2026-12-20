@@ -79,10 +79,13 @@ export function renderStatusReceipt(receipt: StatusReceipt): string {
 
 const TASK_ID_CLAIM_REGEX = /\bTASK-[A-Z0-9]{6,}\b/gi;
 const ACTIVE_RUNS_COUNT_REGEX = /\bActive Runs:\s*(\d+)/i;
-const NO_ACTIVITY_CLAIM =
-  /\b(?:nothing(?:'s| is)? (?:running|queued|in progress)|no (?:active )?(?:runs?|tasks?)(?: are)? (?:running|active|in progress|queued)|the queue is empty)\b/i;
+const NO_RUNNING_CLAIM =
+  /\b(?:nothing(?:'s|\s+is|\s+was)?\s+(?:running|in\s+progress)|no\s+(?:active\s+)?(?:runs?|tasks?)(?:\s+(?:are|were))?\s+(?:running|active|in\s+progress))\b/i;
+const NO_QUEUED_CLAIM =
+  /\b(?:nothing(?:'s|\s+is|\s+was)?\s+queued|no\s+(?:tasks?|items?|runs?)(?:\s+(?:are|were))?\s+queued|the\s+queue\s+is\s+empty)\b/i;
 const RUNNING_CLAIM = /\b(?:running|executing|in progress)\b/i;
 const STOP_CLAIM = /\b(?:failed|finished|completed|done|rolled back|rolled_back|cancelled|canceled|stopped)\b/i;
+const COMPLETED_CLAIM = /\b(?:completed|succeeded|finished\s+successfully|already\s+done|is\s+done|are\s+done|passed)\b/i;
 
 /** The reply text around a task ID, used to judge what the reply claims about that task. */
 function claimWindow(content: string, id: string): string {
@@ -93,8 +96,9 @@ function claimWindow(content: string, id: string): string {
 
 /**
  * Deterministic corrections for run/queue claims that the board receipt contradicts: a "nothing is running"
- * reply while runs are active, an "Active Runs: N" that disagrees with the board, or a task ID described as
- * running/finished the other way round. Every note comes from the board snapshot, never from the model.
+ * or "nothing was queued" reply while runs/tasks are active or queued, an "Active Runs: N" that disagrees
+ * with the board, or a task ID described as running/finished/completed the other way round. Every note
+ * comes from the board snapshot, never from the model.
  */
 export function statusContradictions(
   content: string,
@@ -104,10 +108,19 @@ export function statusContradictions(
   const byId = new Map((board?.snapshot().tasks ?? []).map((t) => [t.id.toUpperCase(), t]));
   const notes: string[] = [];
 
-  if (NO_ACTIVITY_CLAIM.test(content) && receipt.activeRuns > 0) {
+  if (NO_RUNNING_CLAIM.test(content) && receipt.activeRuns > 0) {
     notes.push(
       `Correction: ${receipt.activeRuns} run(s) are active right now: ${receipt.running.map((r) => `\`${r.id}\` "${r.title}"`).join('; ')}.`
     );
+  } else if (NO_QUEUED_CLAIM.test(content) && (receipt.activeRuns > 0 || receipt.todoCount > 0)) {
+    const parts: string[] = [];
+    if (receipt.activeRuns > 0) {
+      parts.push(`${receipt.activeRuns} run(s) are active (${receipt.running.map((r) => `\`${r.id}\``).join(', ')})`);
+    }
+    if (receipt.todoCount > 0) {
+      parts.push(`${receipt.todoCount} task(s) are queued in to-do`);
+    }
+    notes.push(`Correction: ${parts.join(' and ')}.`);
   }
 
   const count = content.match(ACTIVE_RUNS_COUNT_REGEX);
@@ -130,6 +143,8 @@ export function statusContradictions(
       notes.push(`Correction: \`${id}\` is ${task.status}, not running.`);
     } else if (STOP_CLAIM.test(window) && task.status === 'running') {
       notes.push(`Correction: \`${id}\` is still running; the board has no finished result for it.`);
+    } else if (COMPLETED_CLAIM.test(window) && task.status !== 'done') {
+      notes.push(`Correction: \`${id}\` is ${task.status}, not completed.`);
     }
   }
   return notes;

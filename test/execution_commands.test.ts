@@ -190,4 +190,44 @@ describe('Smart Execution, Backlog Runner & Task Deduplication', () => {
 
     await gateway.stop();
   });
+
+  it('disambiguates bare "Do it." instead of emitting "Nothing was queued" alongside active runs', async () => {
+    expect(parseExecutionRequest('Do it.')).toBeUndefined();
+    expect(parseExecutionRequest('Do it.', { hasBoardActivity: true })).toEqual({ kind: 'disambiguate_do_it' });
+
+    const runningTask = board.create('godlion', {
+      title: 'Implement ServiceError standardization',
+      description: 'Standardize ServiceError across core modules',
+      status: 'todo',
+    });
+    board.run(runningTask.id);
+
+    const web = new WebAdapter({ timeoutMs: 15_000 });
+    const gateway = new ChannelGateway({
+      adapters: [web],
+      board,
+      launcher,
+      defaultApp: 'godlion',
+      log: () => {},
+    });
+    await gateway.start();
+
+    // 1. While a run is active and nothing else is queued: names the active run, never says "Nothing was queued"
+    const r1 = await web.dispatch('Do it.', 'owner', { threadId: 't-disambig-1' });
+    expect(r1.text).toContain(runningTask.id);
+    expect(r1.text).toMatch(/already running/i);
+    expect(r1.text).not.toMatch(/Nothing was queued/i);
+
+    // 2. When one claimable task exists: asks a 1-line disambiguation naming its exact ID
+    const pendingTask = board.create('godlion', {
+      title: 'Harden memory persistence',
+      description: 'Add atomic checkpoint writes',
+      status: 'todo',
+    });
+    const r2 = await web.dispatch('Do it.', 'owner', { threadId: 't-disambig-2' });
+    expect(r2.text).toContain(`run ${pendingTask.id}`);
+    expect(r2.text).toContain(runningTask.id);
+
+    await gateway.stop();
+  });
 });

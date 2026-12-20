@@ -7,12 +7,15 @@ import {
   gateDirList,
   gateFileRead,
   gateVerification,
+  getLastRefusal,
   invalidateFileRead,
   isFullSuiteCommand,
   isTypecheckOrBuild,
+  recordFileReadCursor,
   resetRunGuards,
   validateConfigWrite,
 } from '../src/core/runtime/run_guards.js';
+import { buildEngineerPrompt, describeAttempts, recordAttempt } from '../src/core/app/engineering.js';
 import { isBenignSearchNoMatch } from '../src/core/runtime/bash.js';
 import { resolveAllowedRoots } from '../src/core/server/allowed_roots.js';
 import { runInScope } from '../src/core/runtime/run_scope.js';
@@ -188,5 +191,33 @@ describe('refusal circuit breaker', () => {
     expect(isBenignSearchNoMatch('rg "MissingSymbol" src/', 1, '', '')).toBe(true);
     expect(isBenignSearchNoMatch('grep -rn "x" missing.ts', 2, '', 'No such file')).toBe(false);
     expect(isBenignSearchNoMatch('pnpm run typecheck', 1, '', '')).toBe(false);
+  });
+
+  it('surfaces exact nextOffset/line cursor on duplicate read refusals and feeds lastRefusal into next attempt scratchpad', () => {
+    recordFileReadCursor('src/big.ts', 60000, 120000, 850, 1700);
+    expect(gateFileRead('src/big.ts', 0)).toBeNull();
+    expect(gateFileRead('src/big.ts', 0)).toBeNull();
+
+    const refusal = gateFileRead('src/big.ts', 0);
+    expect(refusal).toContain('Pass offset=60000');
+    expect(refusal).toContain('after line 850 of 1700');
+    expect(getLastRefusal()).toBe(refusal);
+
+    // Repeated identical refusal gets deduplicated tag
+    const repeat = gateFileRead('src/big.ts', 0);
+    expect(repeat).toContain('[Repeated refusal]');
+
+    // Attempt record and next-attempt prompt preserve exact last refusal reason
+    const attempts = recordAttempt({ iteration: 1, files: [], findings: ['Empty diff'], summary: 'read file' });
+    expect(attempts[0].lastRefusal).toContain('Pass offset=60000');
+    expect(describeAttempts(attempts)).toContain('Last tool refusal (do not repeat):');
+
+    const prompt = buildEngineerPrompt({
+      initiative: { initiativeId: 'init-1', title: 'Fix big.ts', description: 'Patch logic' } as any,
+      attempts,
+      iteration: 2,
+      feedback: 'No files changed',
+    });
+    expect(prompt).toContain('Pass offset=60000');
   });
 });

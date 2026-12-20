@@ -15,6 +15,7 @@ export type ExecutionRequest =
   | { kind: 'run_backlog'; pickFirst: boolean }
   | { kind: 'auto_pick' }
   | { kind: 'execute_latest' }
+  | { kind: 'disambiguate_do_it' }
   | { kind: 'run_graphify' }
   | { kind: 'create_and_run'; title: string; description: string };
 
@@ -69,6 +70,8 @@ function clipTaskTitle(body: string): string {
 export interface ParseExecutionContext {
   hasRecentTask?: boolean;
   lastAssistant?: string;
+  /** True when the board has active runs or claimable (todo/backlog) tasks so bare "Do it." disambiguates instead of drifting. */
+  hasBoardActivity?: boolean;
 }
 
 /** Parses explicit natural-language & voice-transcribed execution commands deterministically. */
@@ -118,9 +121,8 @@ export function parseExecutionRequest(text: string, ctx?: ParseExecutionContext)
 
   if (AFFIRMATIVE_DO_IT_REGEX.test(normalized)) {
     const hasHint = Boolean(ctx?.hasRecentTask || (ctx?.lastAssistant && ASSISTANT_EXECUTION_HINT_REGEX.test(ctx.lastAssistant)));
-    if (hasHint) {
-      return { kind: 'execute_latest' };
-    }
+    if (hasHint) return { kind: 'execute_latest' };
+    if (ctx?.hasBoardActivity) return { kind: 'disambiguate_do_it' };
   }
 
   return undefined;
@@ -249,6 +251,32 @@ export interface ExecuteRequestOptions {
   lastAssistant?: string;
 }
 
+async function handleDisambiguateDoIt(
+  running: BoardTask[],
+  claimable: BoardTask[],
+  reply: (text: string, markdown?: string) => Promise<void>
+): Promise<{ launched: false }> {
+  const runningNote = running.length > 0
+    ? ` Active run${running.length === 1 ? '' : 's'}: ${running.map((r) => `\`${r.id}\` ("${r.title}")`).join('; ')}.`
+    : '';
+  if (claimable.length === 1) {
+    const target = claimable[0];
+    await reply(`Do you want me to run \`${target.id}\` ("${target.title}")? Reply \`run ${target.id}\` to start it.${runningNote}`);
+    return { launched: false };
+  }
+  if (claimable.length > 1) {
+    const view = formatBacklogList(claimable);
+    await reply(`${view.text}${runningNote}`, `${view.markdown}${runningNote ? `\n\n${runningNote.trim()}` : ''}`);
+    return { launched: false };
+  }
+  if (running.length > 0) {
+    await reply(`\`${running[0].id}\` ("${running[0].title}") is already running and no other tasks are queued. Reply \`/task <title>\` to queue a new task or \`/status\` for details.`);
+    return { launched: false };
+  }
+  await reply('No pending task is attached to this turn. Reply `/task <title>` to queue a new task, or `/tasks` to inspect the board.');
+  return { launched: false };
+}
+
 /**
  * Executes an explicit user execution/backlog command truthfully: never claims work started
  * unless `board.run()` actually returns an `initiativeId`.
@@ -318,13 +346,22 @@ export async function handleExecutionRequest(options: ExecuteRequestOptions): Pr
   }
 
   const allTasks = board.snapshot().tasks;
+  const running = allTasks.filter((t) => t.status === 'running');
   const backlog = allTasks.filter((t) => t.status === 'backlog');
   const todo = allTasks.filter((t) => t.status === 'todo');
+
+  if (req.kind === 'disambiguate_do_it') {
+    return await handleDisambiguateDoIt(running, [...todo, ...backlog], reply);
+  }
 
   if (req.kind === 'auto_pick') {
     const candidates = [...todo, ...backlog];
     if (candidates.length === 0) {
-      await reply('Nothing was queued — there are no To Do or backlog tasks ready to pick right now.');
+      if (running.length > 0) {
+        await reply(`Active run${running.length === 1 ? '' : 's'}: ${running.map((r) => `\`${r.id}\` ("${r.title}")`).join('; ')}. There are no additional To Do or backlog tasks ready to pick right now.`);
+      } else {
+        await reply('Nothing was queued — there are no To Do or backlog tasks ready to pick right now.');
+      }
       return { launched: false };
     }
     // Prefer queued To Do tasks first, then concrete blockers/fixes over generic ideation proposals
@@ -401,7 +438,11 @@ export async function handleExecutionRequest(options: ExecuteRequestOptions): Pr
     return { launched: false };
   }
 
-  await reply('There are no queued or backlog tasks ready to execute right now.');
+  if (running.length > 0) {
+    await reply(`Active run${running.length === 1 ? '' : 's'}: ${running.map((r) => `\`${r.id}\` ("${r.title}")`).join('; ')}. There are no additional queued or backlog tasks ready to execute right now.`);
+  } else {
+    await reply('There are no queued or backlog tasks ready to execute right now.');
+  }
   return { launched: false };
 }
 

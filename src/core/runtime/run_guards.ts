@@ -15,6 +15,13 @@
 import * as path from 'path';
 import { getRunScope, type RunScope } from './run_scope.js';
 
+interface ReadCursor {
+  nextOffset: number;
+  totalBytes: number;
+  endLine?: number;
+  totalLines?: number;
+}
+
 interface GuardState {
   configWrites: Map<string, number>;
   /** Consecutive failed type-check/build runs. */
@@ -24,6 +31,8 @@ interface GuardState {
   commandCounts: Map<string, number>;
   /** `${normalizedPath}::${offset}` -> read count since last write. */
   readCounts: Map<string, number>;
+  /** Normalized file path -> last truncated read cursor so duplicate-read refusals point to the exact next offset. */
+  readCursors: Map<string, ReadCursor>;
   /** Normalized directory path -> list count since last write in that directory. */
   dirListCounts: Map<string, number>;
   /** Broad recursive/discovery shell calls (`ls -R`, `find .`, `grep -r`) in this run. */
@@ -32,6 +41,10 @@ interface GuardState {
   deniedWrites: Map<string, number>;
   /** Consecutive tool refusals (exploration limit, duplicate read, repeated command) in this run. */
   consecutiveRefusals: number;
+  /** Deduplication set for refusal keys already explained in full during this run. */
+  seenRefusalKeys: Set<string>;
+  /** Exact last refusal reason recorded in this run (fed into next attempt scratchpad). */
+  lastRefusal?: string;
 }
 
 const newState = (): GuardState => ({
@@ -40,10 +53,13 @@ const newState = (): GuardState => ({
   fullSuiteRuns: 0,
   commandCounts: new Map(),
   readCounts: new Map(),
+  readCursors: new Map(),
   dirListCounts: new Map(),
   explorationCalls: 0,
   deniedWrites: new Map(),
   consecutiveRefusals: 0,
+  seenRefusalKeys: new Set(),
+  lastRefusal: undefined,
 });
 const scoped = new WeakMap<RunScope, GuardState>();
 let unscoped = newState();
@@ -265,17 +281,37 @@ export function gateVerification(command: string): VerificationGate {
 const BROAD_EXPLORE_REGEX =
   /(?:^|[;&|]\s*)(?:ls\s+[^\n]*-[a-zA-Z]*R|find\s+(?:\.|\S+)\b|(?:grep|rg)\s+[^\n]*-[a-zA-Z]*[rR]|tree\b)/;
 
-function recordRefusal(baseReason: string, env: NodeJS.ProcessEnv = process.env): string {
+function recordRefusal(baseReason: string, env: NodeJS.ProcessEnv = process.env, dedupeKey?: string): string {
   const s = state();
   s.consecutiveRefusals += 1;
+  const alreadySeen = dedupeKey ? s.seenRefusalKeys.has(dedupeKey) : false;
+  if (dedupeKey) s.seenRefusalKeys.add(dedupeKey);
+  const compactReason = alreadySeen ? `[Repeated refusal] ${baseReason}` : baseReason;
   const breakerLimit = limit('PIPELINE_REFUSAL_CIRCUIT_LIMIT', 2, env);
-  if (breakerLimit > 0 && s.consecutiveRefusals >= breakerLimit) {
-    return (
-      `REFUSAL CIRCUIT BREAKER (${s.consecutiveRefusals} consecutive tool refusals): ${baseReason} ` +
-      `STOP retrying tool variations immediately. Summarize your current findings from context, apply your concrete edit, or call escalate_to_frontier / report the blocker.`
-    );
-  }
-  return baseReason;
+  const finalMsg =
+    breakerLimit > 0 && s.consecutiveRefusals >= breakerLimit
+      ? `REFUSAL CIRCUIT BREAKER (${s.consecutiveRefusals} consecutive tool refusals): ${compactReason} ` +
+        `STOP retrying tool variations immediately. Summarize your current findings from context, apply your concrete edit, or call escalate_to_frontier / report the blocker.`
+      : compactReason;
+  s.lastRefusal = finalMsg;
+  return finalMsg;
+}
+
+/** Returns the exact last tool refusal reason recorded in the current run scope, if any. */
+export function getLastRefusal(): string | undefined {
+  return state().lastRefusal;
+}
+
+/** Records the next byte/line cursor after a truncated `read_workspace_file` call. */
+export function recordFileReadCursor(
+  filePath: string,
+  nextOffset: number,
+  totalBytes: number,
+  endLine?: number,
+  totalLines?: number
+): void {
+  const normalized = normalizeGuardPath(filePath);
+  state().readCursors.set(normalized, { nextOffset, totalBytes, endLine, totalLines });
 }
 
 /**
@@ -325,13 +361,19 @@ export function gateFileRead(filePath: string, offset = 0, env: NodeJS.ProcessEn
   const max = limit('PIPELINE_FILE_READ_REPEAT_LIMIT', 2, env);
   if (max === 0) return null;
   const s = state();
-  const key = `${normalizeGuardPath(filePath)}::${Math.max(0, Math.floor(offset))}`;
+  const normalized = normalizeGuardPath(filePath);
+  const key = `${normalized}::${Math.max(0, Math.floor(offset))}`;
   const count = s.readCounts.get(key) ?? 0;
   if (count >= max) {
+    const cursor = s.readCursors.get(normalized);
+    const nextHint =
+      cursor && cursor.nextOffset > offset
+        ? `Pass offset=${cursor.nextOffset} (bytes ${cursor.nextOffset}/${cursor.totalBytes}${cursor.endLine && cursor.totalLines ? `, after line ${cursor.endLine} of ${cursor.totalLines}` : ''}) instead of re-reading offset ${offset}.`
+        : `Use the content already in context, advance the offset, or proceed to editing.`;
     return recordRefusal(
-      `Read refused: '${filePath}' at offset ${offset} was already read ${count} times in this run with no intervening edits. ` +
-        `Use the content already in context, advance the offset, or proceed to editing.`,
-      env
+      `Read refused: '${filePath}' at offset ${offset} was already read ${count} times in this run with no intervening edits. ${nextHint}`,
+      env,
+      `read:${key}`
     );
   }
   s.readCounts.set(key, count + 1);
@@ -367,9 +409,13 @@ export function invalidateFileRead(filePath: string): void {
   const prefix = `${normalized}::`;
   const s = state();
   s.consecutiveRefusals = 0;
+  s.readCursors.delete(normalized);
   const reads = s.readCounts;
   for (const key of reads.keys()) {
     if (key.startsWith(prefix)) reads.delete(key);
+  }
+  for (const key of s.seenRefusalKeys) {
+    if (key.startsWith(`read:${prefix}`)) s.seenRefusalKeys.delete(key);
   }
   const parentDir = path.posix.dirname(normalized);
   s.dirListCounts.delete(parentDir);

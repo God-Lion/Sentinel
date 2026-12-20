@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { pruneMessagesForContext, DeepSeekLlm, isContextLengthError } from '../src/core/utils/deepseek_llm.js';
+import { pruneMessagesForContext, DeepSeekLlm, isContextLengthError, isToolCallParseFailure } from '../src/core/utils/deepseek_llm.js';
 import { findLoadedLmsModel } from '../src/core/config/lms.js';
 
 describe('Local LLM Context Auto-Remediation', () => {
@@ -234,6 +234,91 @@ describe('Local LLM Context Auto-Remediation', () => {
       expect(responses[0].content.parts[0].text).toBe('Recovered after 500');
     } finally {
       globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('recovers from Ollama gemma4 tool-call parse 500s via secondary fallback (same baseUrl) or non-tool retry', async () => {
+    expect(isToolCallParseFailure("gemma4.go: expected '{' in tool call")).toBe(true);
+    expect(isToolCallParseFailure('tool call parsing failed: unexpected EOF')).toBe(true);
+
+    const prevSecondaryModel = process.env.SECONDARY_SLM_MODEL;
+    const prevSecondaryUrl = process.env.SECONDARY_SLM_BASE_URL;
+    const originalFetch = globalThis.fetch;
+
+    try {
+      // Case 1: SECONDARY_SLM_MODEL is set on same Ollama server (SECONDARY_SLM_BASE_URL unset)
+      process.env.SECONDARY_SLM_MODEL = 'qwen3:8b';
+      delete process.env.SECONDARY_SLM_BASE_URL;
+      const seenModels: string[] = [];
+      globalThis.fetch = vi.fn().mockImplementation(async (_url: any, init: any) => {
+        const body = JSON.parse(init.body);
+        seenModels.push(body.model);
+        if (seenModels.length === 1) {
+          return new Response("{\"error\":\"expected '{' in tool call\"}", { status: 500 });
+        }
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { role: 'assistant', content: 'Recovered on secondary model' } }],
+            usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }) as any;
+
+      const llm = new DeepSeekLlm({
+        model: 'gemma4:12b',
+        provider: 'local',
+        baseUrl: 'http://127.0.0.1:11434/v1',
+        apiKey: 'local',
+      });
+      const out1: any[] = [];
+      for await (const res of llm.generateContentAsync({
+        contents: [{ role: 'user', parts: [{ text: 'Edit file' }] }],
+      } as any)) {
+        out1.push(res);
+      }
+      expect(seenModels).toEqual(['gemma4:12b', 'qwen3:8b']);
+      expect(out1[0].content.parts[0].text).toBe('Recovered on secondary model');
+
+      // Case 2: Secondary throws -> cleanly falls back to non-tool retry with plain-text/JSON nudge
+      const seenBodies: any[] = [];
+      globalThis.fetch = vi.fn().mockImplementation(async (_url: any, init: any) => {
+        const body = JSON.parse(init.body);
+        seenBodies.push(body);
+        if (seenBodies.length === 1) {
+          return new Response('{"error":"tool call parsing failed"}', { status: 500 });
+        }
+        if (seenBodies.length === 2) {
+          throw new Error('secondary connection reset');
+        }
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { role: 'assistant', content: '{"status":"recovered_no_tools"}' } }],
+            usage: { prompt_tokens: 90, completion_tokens: 10, total_tokens: 100 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }) as any;
+
+      const out2: any[] = [];
+      for await (const res of llm.generateContentAsync({
+        config: {
+          tools: [{ functionDeclarations: [{ name: 'read_workspace_file', description: 'read', parameters: { type: 'OBJECT', properties: {} } }] }],
+        },
+        contents: [{ role: 'user', parts: [{ text: 'Inspect file' }] }],
+      } as any)) {
+        out2.push(res);
+      }
+      expect(seenBodies).toHaveLength(3);
+      expect(seenBodies[2].tools).toBeUndefined();
+      expect(seenBodies[2].messages[seenBodies[2].messages.length - 1].content).toContain('without tool calls');
+      expect(out2[0].content.parts[0].text).toBe('{"status":"recovered_no_tools"}');
+    } finally {
+      globalThis.fetch = originalFetch;
+      if (prevSecondaryModel === undefined) delete process.env.SECONDARY_SLM_MODEL;
+      else process.env.SECONDARY_SLM_MODEL = prevSecondaryModel;
+      if (prevSecondaryUrl === undefined) delete process.env.SECONDARY_SLM_BASE_URL;
+      else process.env.SECONDARY_SLM_BASE_URL = prevSecondaryUrl;
     }
   });
 });

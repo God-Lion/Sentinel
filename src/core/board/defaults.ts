@@ -8,6 +8,10 @@ import type { Assignee } from './types.js';
 /** Agents whose job is to write code or configuration in the workspace. */
 const WRITING_AGENTS = new Set(['software-engineer', 'dev-ops']);
 
+/** Explicit opt-out phrasing that always marks a task read-only regardless of action verbs. */
+const EXPLICIT_READ_ONLY =
+  /\b(?:read[- ]only|no\s+(?:file\s+|code\s+)?changes?|without\s+(?:changing|modifying|editing)|do\s+not\s+(?:change|modify|edit))\b/i;
+
 /** Work that is explicitly read-only: a review, an audit, an analysis, a question. */
 const READ_ONLY_WORK = /\b(review|audit|analy[sz](?:e|is)|inspect|investigat(?:e|ion)|assess(?:ment)?|evaluat(?:e|ion)|research|explain|look(?:ing)?\s+(?:into|at)|summar(?:y|ize|ise)|report(?:ing)?|read[- ]only|no changes?|without changing)\b/i;
 
@@ -21,7 +25,12 @@ export function isWritingAssignee(assignee: Assignee | null | undefined): boolea
 
 /** Does the wording ask for a read-only look rather than a change? */
 export function looksLikeReadOnlyWork(title: string, description: string): boolean {
-  return READ_ONLY_WORK.test(`${title}\n${description}`);
+  const combined = `${title}\n${description}`;
+  if (EXPLICIT_READ_ONLY.test(combined)) return true;
+  // An implementation title (e.g. "Implement Pipeline Engine Core Evolution") is not read-only
+  // just because its description references an earlier analysis, audit, review, or report.
+  if (CHANGE_WORK.test(title) && !READ_ONLY_WORK.test(title)) return false;
+  return READ_ONLY_WORK.test(combined);
 }
 
 /** Does the wording ask for a change rather than a read-only look? */
@@ -38,7 +47,10 @@ export interface TaskIntent {
 
 /** Does completing this task require the workspace to change? Used when the task itself does not say. */
 export function defaultRequireChanges(task: TaskIntent): boolean {
-  // A review, an audit or an investigation changes nothing even when a code-writing agent is assigned.
+  // An explicit read-only opt-out always wins.
+  if (EXPLICIT_READ_ONLY.test(`${task.title}\n${task.description}`)) return false;
+  // A review, an audit or an investigation changes nothing even when a code-writing agent is assigned,
+  // unless the title itself explicitly asks for implementation/code changes.
   if (looksLikeReadOnlyWork(task.title, task.description)) return false;
   // An agent that is not a code-writing agent is assigned to review/analyse, not to edit the workspace.
   if (task.assignee?.kind === 'agent') return isWritingAssignee(task.assignee);

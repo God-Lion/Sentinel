@@ -22,7 +22,7 @@ import {
 } from '../config/env_defaults.js';
 import { assertWritable, withProtectedTrees } from './protected_paths.js';
 import { assertNotDenied, PolicyViolation } from './change_policy.js';
-import { checkConfigRewrite, gateDirList, gateFileRead, gateVerification, invalidateFileRead, recordDeniedWrite, validateConfigWrite, type VerificationGate } from './run_guards.js';
+import { checkConfigRewrite, gateDirList, gateFileRead, gateVerification, invalidateFileRead, recordDeniedWrite, recordFileReadCursor, validateConfigWrite, type VerificationGate } from './run_guards.js';
 import { assertNoSymlinkEscape, resolveWorkspacePath } from '../tools/pathSecurity.js';
 
 const execFileAsync = promisify(execFile);
@@ -175,11 +175,27 @@ export async function readWorkspaceFile(filePath: string, rootDir?: string): Pro
  * Streams a chunk of a file using byte-range offsets, preventing Node.js process OOM crashes
  * when agents read large files (e.g. 5 MB) under concurrent loads.
  */
+function countNewlinesInBuffer(buf: Buffer, end: number): number {
+  let count = 0;
+  for (let i = 0; i < end; i++) {
+    if (buf[i] === 0x0a) count++;
+  }
+  return count;
+}
+
 export async function readWorkspaceFileStream(
   filePath: string,
   options: { offset?: number; length?: number } = {},
   rootDir?: string
-): Promise<{ content: string; totalBytes: number; readBytes: number; isTruncated: boolean }> {
+): Promise<{
+  content: string;
+  totalBytes: number;
+  readBytes: number;
+  isTruncated: boolean;
+  startLine: number;
+  endLine: number;
+  totalLines?: number;
+}> {
   const root = rootDir || getWorkspaceRoot();
   const target = resolveWorkspacePath(root, filePath);
   await assertNoSymlinkEscape(root, target);
@@ -194,24 +210,55 @@ export async function readWorkspaceFileStream(
   const end = Math.min(start + length, stats.size);
 
   if (start >= stats.size || length <= 0) {
-    return { content: '', totalBytes: stats.size, readBytes: 0, isTruncated: false };
+    return { content: '', totalBytes: stats.size, readBytes: 0, isTruncated: false, startLine: 1, endLine: 1, totalLines: stats.size === 0 ? 0 : undefined };
   }
 
   const buf = Buffer.allocUnsafe(end - start);
   const handle = await fs.open(target, 'r');
   let bytesRead = 0;
+  let startLine = 1;
+  let totalLines: number | undefined;
   try {
     ({ bytesRead } = await handle.read(buf, 0, end - start, start));
+    // Count lines before `start` and total lines for reasonably sized text files (<= 2 MB)
+    if (stats.size <= 2 * 1024 * 1024 && (start > 0 || end < stats.size)) {
+      const scanChunk = Buffer.allocUnsafe(65536);
+      let pos = 0;
+      let newlinesBeforeStart = 0;
+      let totalNewlines = 0;
+      while (pos < stats.size) {
+        const toRead = Math.min(scanChunk.length, stats.size - pos);
+        const { bytesRead: n } = await handle.read(scanChunk, 0, toRead, pos);
+        if (n <= 0) break;
+        if (pos + n <= start) {
+          newlinesBeforeStart += countNewlinesInBuffer(scanChunk, n);
+        } else if (pos < start) {
+          newlinesBeforeStart += countNewlinesInBuffer(scanChunk, start - pos);
+        }
+        totalNewlines += countNewlinesInBuffer(scanChunk, n);
+        pos += n;
+      }
+      startLine = newlinesBeforeStart + 1;
+      totalLines = totalNewlines + 1;
+    }
   } finally {
     await handle.close();
   }
 
   const content = buf.subarray(0, bytesRead).toString('utf-8');
+  const chunkNewlines = countNewlinesInBuffer(buf, bytesRead);
+  const endLine = startLine + chunkNewlines;
+  if (totalLines === undefined && start === 0 && end >= stats.size) {
+    totalLines = endLine;
+  }
   return {
     content,
     totalBytes: stats.size,
     readBytes: Buffer.byteLength(content, 'utf-8'),
     isTruncated: end < stats.size,
+    startLine,
+    endLine,
+    ...(totalLines !== undefined ? { totalLines } : {}),
   };
 }
 
@@ -327,16 +374,27 @@ export const readWorkspaceFileTool = makeCallableTool(
       if (params.format !== 'toon') {
         const streamed = await readWorkspaceFileStream(targetPath, { offset: params.offset, length: MAX_READ_CHARS });
         const start = Math.min(Math.max(0, Math.floor(params.offset ?? 0)), streamed.totalBytes);
+        const nextOffset = start + streamed.readBytes;
+        if (streamed.isTruncated) {
+          recordFileReadCursor(targetPath, nextOffset, streamed.totalBytes, streamed.endLine, streamed.totalLines);
+        }
+        const lineSummary =
+          streamed.totalLines !== undefined
+            ? ` (lines ${streamed.startLine}-${streamed.endLine} of ${streamed.totalLines})`
+            : ` (lines ${streamed.startLine}-${streamed.endLine})`;
         return {
           status: streamed.isTruncated ? 'TRUNCATED' : 'SUCCESS',
           filePath: targetPath,
           content: streamed.content,
           offset: start,
           totalChars: streamed.totalBytes,
+          startLine: streamed.startLine,
+          endLine: streamed.endLine,
+          ...(streamed.totalLines !== undefined ? { totalLines: streamed.totalLines } : {}),
           ...(streamed.isTruncated
             ? {
-                nextOffset: start + streamed.readBytes,
-                message: `Showing characters ${start}-${start + streamed.readBytes} of ${streamed.totalBytes}. Call read_workspace_file again with offset ${start + streamed.readBytes} for the next part, but only if you really need the rest; a large file is usually better searched than read whole.`,
+                nextOffset,
+                message: `Showing bytes ${start}-${nextOffset} of ${streamed.totalBytes}${lineSummary}. Call read_workspace_file with offset=${nextOffset} to continue (do NOT re-read offset ${start}); for large files prefer targeted search or virtualize_workspace_context.`,
               }
             : {}),
         };

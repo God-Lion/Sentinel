@@ -137,4 +137,30 @@ describe('a reply cannot contradict the board receipt', () => {
     const honest = `${task.id} is running; nothing else was queued.`;
     expect(guardUnbackedExecutionClaim(honest, board)).toBe(honest);
   });
+
+  it('catches past-tense "Nothing was queued." when a run is active or a task is in to-do', () => {
+    const { board, task } = setup();
+    // Queued in todo
+    const whileTodo = guardUnbackedExecutionClaim('Nothing was queued.', board);
+    expect(whileTodo).toContain('1 task(s) are queued in to-do');
+
+    // Actively running
+    board.run(task.id);
+    const whileRunning = guardUnbackedExecutionClaim('Nothing was queued.', board);
+    expect(whileRunning).toContain('1 run(s) are active');
+    expect(whileRunning).toContain(task.id);
+  });
+
+  it('catches a failed task falsely reported as completed or already done', async () => {
+    const { board, launcher, task } = setup();
+    board.run(task.id);
+    launcher.finish(task.id, {
+      report: { status: 'FAILED_EXECUTION', summary: 'rolled back', mutatedFiles: [], qualityGateResult: { passed: false } } as any,
+    });
+    await board.settled();
+    expect(board.get(task.id).status).toBe('failed');
+
+    const guarded = guardUnbackedExecutionClaim(`${task.id} is already done and passed.`, board);
+    expect(guarded).toContain(`\`${task.id}\` is failed, not completed`);
+  });
 });

@@ -9,6 +9,7 @@ import { invokeTool } from '../utils/tool_helper.js';
 import { sanitizeLogValue } from '../telemetry/log_sanitizer.js';
 import { envInt } from '../config/env.js';
 import { getActiveJournal } from '../runtime/workspace_journal.js';
+import { getLastRefusal } from '../runtime/run_guards.js';
 import { evaluatePath, evaluateChangeSet } from '../runtime/change_policy.js';
 import { reviewFindings, reviewNotes, type ReviewResult } from './review.js';
 import {
@@ -103,6 +104,8 @@ export interface AttemptRecord {
   summary: string;
   /** How many connection or missing-command errors the failed checks printed (counted before the output was cut). */
   environmentErrors?: number;
+  /** Exact last tool refusal reason recorded during this pass (e.g. duplicate read at offset 0). */
+  lastRefusal?: string;
 }
 
 /**
@@ -144,6 +147,7 @@ export function recordAttempt(args: {
   findings?: unknown;
   verification?: unknown;
   summary?: unknown;
+  lastRefusal?: unknown;
 }): AttemptRecord[] {
   const entry: AttemptRecord = {
     iteration: Number(args.iteration) || asList(args.previous).length + 1,
@@ -156,6 +160,8 @@ export function recordAttempt(args: {
     }),
     summary: cut(args.summary, ATTEMPT_SUMMARY_CHARS),
   };
+  const refusal = cut(args.lastRefusal ?? getLastRefusal(), ATTEMPT_FINDING_CHARS);
+  if (refusal) entry.lastRefusal = refusal;
   const environmentErrors = countEnvironmentErrors(asList(args.verification) as Array<{ status?: unknown; output?: unknown }>);
   if (environmentErrors > 0) entry.environmentErrors = environmentErrors;
   return [...(asList(args.previous) as AttemptRecord[]), entry];
@@ -214,6 +220,7 @@ export function describeAttempts(attempts: readonly AttemptRecord[]): string {
         `Attempt ${a.iteration}: ${a.summary || 'no summary'}`,
         a.files.length ? `  Files changed so far: ${a.files.join(', ')}` : '',
         a.findings.length ? `  Gate findings: ${a.findings.join('; ')}` : '  The gate passed this attempt.',
+        a.lastRefusal ? `  Last tool refusal (do not repeat): ${a.lastRefusal}` : '',
         failed.length ? `  Failed checks: ${failed.join('; ')}` : '',
       ]
         .filter(Boolean)
@@ -314,6 +321,10 @@ export function buildEngineerPrompt(
     sections.push(
       `What the earlier attempts of this run did (do not repeat an approach that already failed the gate):\n${describeAttempts(attempts)}`
     );
+  }
+  const activeRefusal = (iteration > 1 || Boolean(feedback)) ? getLastRefusal() : undefined;
+  if (activeRefusal && !attempts?.some((a) => a.lastRefusal === activeRefusal)) {
+    sections.push(`Last tool refusal from this run (do not repeat — advance offset or edit directly):\n${activeRefusal}`);
   }
   if (initiative.verificationCommands?.length) {
     sections.push(

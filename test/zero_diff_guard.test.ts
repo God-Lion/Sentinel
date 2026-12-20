@@ -34,6 +34,31 @@ describe('the change requirement of a task', () => {
     ).toBe(true);
   });
 
+  it('keeps implementation tasks requiring changes even when the description mentions analysis, audit, or report', () => {
+    expect(
+      requireChangesFor({
+        title: 'Implement Pipeline Engine Core Evolution',
+        description: 'Based on the architecture analysis and audit, implement branching and hop-cap limits, then provide a summary report.',
+        assignee: { kind: 'team' },
+      })
+    ).toBe(true);
+    expect(
+      requireChangesFor({
+        title: 'Fix memory checkpoint crash',
+        description: 'Review the crash logs, patch atomic writes, and explain the fix.',
+        assignee: { kind: 'agent', agentId: 'software-engineer' },
+      })
+    ).toBe(true);
+    // Explicit read-only opt-out still waives even when the title has a change verb
+    expect(
+      requireChangesFor({
+        title: 'Fix checklist draft',
+        description: 'Read-only analysis — do not modify any files.',
+        assignee: { kind: 'team' },
+      })
+    ).toBe(false);
+  });
+
   it('recognises a zero-diff failure and nothing else', () => {
     expect(isZeroDiffFailure({ status: 'FAILED_EXECUTION', mutatedFiles: [] })).toBe(true);
     expect(isZeroDiffFailure({ status: 'FAILED_EXECUTION', mutatedFiles: ['src/a.ts'] })).toBe(false);
