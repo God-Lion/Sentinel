@@ -29,7 +29,19 @@ def log_path(root: Path) -> Path:
 
 
 def stop_existing() -> None:
-    for pattern in ("vite", "src/server/index.ts", "scripts/start.mjs", "cloudflared"):
+    root = repo_root()
+    try:
+        subprocess.run(
+            ["pnpm", "exec", "tsx", "src/cli/index.ts", "down", "--drain-ms", "5000"],
+            cwd=str(root),
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+        )
+    except Exception:
+        pass
+    for pattern in ("vite", "scripts/start.mjs", "cloudflared"):
         subprocess.run(["pkill", "-f", pattern], check=False)
     time.sleep(1.5)
 

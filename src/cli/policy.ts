@@ -150,6 +150,14 @@ export const COMMAND_POLICIES: Readonly<Record<string, CommandPolicy>> = {
     stdoutMode: 'human',
     allowBanner: false,
   },
+  completions: {
+    path: 'completions',
+    authRequired: false,
+    configMode: 'skip',
+    dbAccess: 'none',
+    stdoutMode: 'protocol',
+    allowBanner: false,
+  },
 };
 
 export function resolveCommandPolicy(commandPath: string): CommandPolicy {

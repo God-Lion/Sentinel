@@ -82,3 +82,29 @@ history, proposals, routine cooldowns), `lessons.db`, `memory.db` (what the agen
 
 `pnpm typecheck && pnpm test` must pass. A new `PIPELINE_*` setting must be added to `.env.example` (a test checks). The UI must not import
 runtime code from `src/core`. After changing code, `graphify update .` keeps the knowledge graph in `graphify-out/` current.
+
+## Operator CLI (`agentp`)
+
+`agent_pipline` ships a unified control-plane CLI (`pnpm agentp` or `agentp` via `package.json` `bin`) with strict stdout/stderr separation, deterministic exit codes (`0` ok, `2` usage/validation, `3` auth/policy, `4` upstream/timeout, `5` gate/integrity), and `--json` envelopes for scripting.
+
+```bash
+# Lifecycle & diagnostics (lease-safe, no pkill -f)
+pnpm agentp up --port 8787
+pnpm agentp status --json
+pnpm agentp reload --drain-ms 5000
+pnpm agentp down --drain-ms 5000
+pnpm agentp doctor --deep --json
+
+# Loop-aware run triage & redacted logs
+pnpm agentp runs diagnose --latest --json
+pnpm agentp logs tail --lines 100
+pnpm agentp logs sanitize /content/pipeline.log > sanitized.log
+
+# Auth checks (never prints raw tokens) & WAL-safe bundle verification
+pnpm agentp auth status --json
+pnpm agentp bundle export --label pre-reset --json
+pnpm agentp bundle verify db/exports/<bundle>.tar.gz --json
+
+# Shell completions (bash, zsh, fish, powershell)
+pnpm agentp completions bash > ~/.local/share/bash-completion/completions/agentp
+```

@@ -5,7 +5,8 @@
  * lease files verified by PID liveness and instanceId ownership.
  */
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, openSync, closeSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { dirname, join } from 'node:path';
 import { getDbDir } from '../utils/sqlite_file.js';
 
@@ -14,6 +15,8 @@ export interface ServerLease {
   port: number;
   instanceId: string;
   startedAt: string;
+  processStartMs?: number;
+  hostname?: string;
   dbDir: string;
   command?: string;
 }
@@ -82,15 +85,33 @@ export function acquireServerLease(
     port: opts.port,
     instanceId: opts.instanceId ?? randomUUID(),
     startedAt: new Date().toISOString(),
+    processStartMs: Date.now() - Math.floor(process.uptime() * 1000),
+    hostname: hostname(),
     dbDir: getDbDir(env),
     ...(opts.command ? { command: opts.command } : {}),
   };
 
   mkdirSync(dirname(inspection.leasePath), { recursive: true });
-  const tmpPath = `${inspection.leasePath}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmpPath, `${JSON.stringify(lease, null, 2)}\n`, 'utf8');
-  renameSync(tmpPath, inspection.leasePath);
-  return lease;
+  const lockPath = `${inspection.leasePath}.lock`;
+  let lockFd: number | undefined;
+  try {
+    lockFd = openSync(lockPath, 'wx');
+  } catch (err: any) {
+    if (err?.code === 'EEXIST' && !opts.force) {
+      throw new Error(`Concurrent lease acquisition in progress (${lockPath})`);
+    }
+  }
+  try {
+    const tmpPath = `${inspection.leasePath}.${process.pid}.${Date.now()}.tmp`;
+    writeFileSync(tmpPath, `${JSON.stringify(lease, null, 2)}\n`, 'utf8');
+    renameSync(tmpPath, inspection.leasePath);
+    return lease;
+  } finally {
+    if (lockFd !== undefined) {
+      try { closeSync(lockFd); } catch { /* ignore */ }
+      try { rmSync(lockPath, { force: true }); } catch { /* ignore */ }
+    }
+  }
 }
 
 export function releaseServerLease(instanceId?: string, env: NodeJS.ProcessEnv = process.env): boolean {

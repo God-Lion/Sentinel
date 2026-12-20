@@ -150,6 +150,12 @@ export const COMMAND_CATALOG: readonly CommandEntry[] = [
     'agentp auth gh [--status] [--json]',
     async () => (await import('./commands/auth.js')).cmdAuthGh
   ),
+  entry(
+    'completions',
+    'Generate shell completions (bash, zsh, fish, powershell) from the command catalog',
+    'agentp completions <bash|zsh|fish|powershell>',
+    async () => (await import('./commands/completions.js')).cmdCompletions
+  ),
 ];
 
 const CATALOG_MAP = new Map(COMMAND_CATALOG.map((c) => [c.path, c]));

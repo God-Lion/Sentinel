@@ -453,7 +453,15 @@ export function resolveSessionBundleFile(idOrFile: string, outputDir = resolveSe
 }
 
 export interface BundleVerificationIssue {
-  code: 'MISSING_MANIFEST' | 'INVALID_MANIFEST' | 'FORBIDDEN_SECRET_FILE' | 'MISSING_ENTRY' | 'CHECKSUM_MISMATCH' | 'SQLITE_INTEGRITY_FAILED';
+  code:
+    | 'MISSING_MANIFEST'
+    | 'INVALID_MANIFEST'
+    | 'FORBIDDEN_SECRET_FILE'
+    | 'FORBIDDEN_ENTRY_TYPE'
+    | 'PATH_TRAVERSAL'
+    | 'MISSING_ENTRY'
+    | 'CHECKSUM_MISMATCH'
+    | 'SQLITE_INTEGRITY_FAILED';
   target: string;
   detail: string;
 }
@@ -469,8 +477,14 @@ export interface BundleVerificationResult {
   issues: BundleVerificationIssue[];
 }
 
-function parseTarBuffer(tar: Buffer): Map<string, Buffer> {
-  const entries = new Map<string, Buffer>();
+interface ParsedTarEntry {
+  name: string;
+  typeflag: string;
+  data: Buffer;
+}
+
+function parseTarBuffer(tar: Buffer): Map<string, ParsedTarEntry> {
+  const entries = new Map<string, ParsedTarEntry>();
   let offset = 0;
   while (offset + 512 <= tar.length) {
     const header = tar.subarray(offset, offset + 512);
@@ -479,6 +493,7 @@ function parseTarBuffer(tar: Buffer): Map<string, Buffer> {
     const rawName = header.subarray(0, 100).toString('utf8').replace(/\0.*$/, '');
     const rawPrefix = header.subarray(345, 500).toString('utf8').replace(/\0.*$/, '');
     const fullName = rawPrefix ? `${rawPrefix}/${rawName}` : rawName;
+    const typeflag = header.subarray(156, 157).toString('utf8').replace(/\0/g, '');
     const sizeOctal = header.subarray(124, 136).toString('utf8').replace(/\0.*$/, '').trim();
     const size = parseInt(sizeOctal || '0', 8);
     if (!Number.isFinite(size) || size < 0) break;
@@ -487,12 +502,27 @@ function parseTarBuffer(tar: Buffer): Map<string, Buffer> {
     const dataEnd = dataStart + size;
     if (dataEnd > tar.length) break;
     if (fullName) {
-      entries.set(fullName, Buffer.from(tar.subarray(dataStart, dataEnd)));
+      entries.set(fullName, {
+        name: fullName,
+        typeflag,
+        data: Buffer.from(tar.subarray(dataStart, dataEnd)),
+      });
     }
     const padded = Math.ceil(size / 512) * 512;
     offset = dataStart + padded;
   }
   return entries;
+}
+
+function hasPathTraversal(entryPath: string): boolean {
+  if (entryPath.includes('\\') || entryPath.startsWith('/')) return true;
+  const segments = entryPath.split('/');
+  return segments.some((s) => s === '..');
+}
+
+function isAllowedTarTypeflag(typeflag: string): boolean {
+  // '' or '0' = regular file, '5' = directory. Reject symlinks ('2'), hardlinks ('1'), devices ('3','4'), FIFOs ('6').
+  return typeflag === '' || typeflag === '0' || typeflag === '5';
 }
 
 function isForbiddenBundlePath(entryPath: string): boolean {
@@ -519,7 +549,21 @@ export function verifySessionBundle(bundlePath: string): BundleVerificationResul
   const entries = parseTarBuffer(tarBuf);
   const issues: BundleVerificationIssue[] = [];
 
-  for (const name of entries.keys()) {
+  for (const [name, entry] of entries.entries()) {
+    if (hasPathTraversal(name)) {
+      issues.push({
+        code: 'PATH_TRAVERSAL',
+        target: name,
+        detail: `Archive entry uses disallowed path traversal or absolute path: ${name}`,
+      });
+    }
+    if (!isAllowedTarTypeflag(entry.typeflag)) {
+      issues.push({
+        code: 'FORBIDDEN_ENTRY_TYPE',
+        target: name,
+        detail: `Archive entry has disallowed tar typeflag "${entry.typeflag}" (symlinks/hardlinks/devices are rejected)`,
+      });
+    }
     if (isForbiddenBundlePath(name)) {
       issues.push({
         code: 'FORBIDDEN_SECRET_FILE',
@@ -529,7 +573,8 @@ export function verifySessionBundle(bundlePath: string): BundleVerificationResul
     }
   }
 
-  const manifestBuf = entries.get('manifest.json');
+  const manifestEntry = entries.get('manifest.json');
+  const manifestBuf = manifestEntry?.data;
   if (!manifestBuf) {
     issues.push({
       code: 'MISSING_MANIFEST',
@@ -575,7 +620,7 @@ export function verifySessionBundle(bundlePath: string): BundleVerificationResul
   const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'agent-pipline-bundle-verify-'));
   try {
     for (const dbEntry of manifest.databases) {
-      const data = entries.get(dbEntry.archivePath);
+      const data = entries.get(dbEntry.archivePath)?.data;
       if (!data) {
         issues.push({
           code: 'MISSING_ENTRY',
@@ -621,7 +666,7 @@ export function verifySessionBundle(bundlePath: string): BundleVerificationResul
     }
 
     for (const logEntry of manifest.logs) {
-      const data = entries.get(logEntry.archivePath);
+      const data = entries.get(logEntry.archivePath)?.data;
       if (!data) {
         issues.push({
           code: 'MISSING_ENTRY',

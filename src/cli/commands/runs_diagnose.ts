@@ -167,7 +167,7 @@ export function diagnoseRun(input: DiagnoseInput): RunDiagnosis {
       code: 'LOCAL_LLM_500',
       summary: `Detected ${localLlm500Count} LocalLLM / Ollama HTTP 500 error(s).`,
       evidence: matchingLines(combined, /LocalLLM.*500|HTTP\s+500.*ollama|status=500/i),
-      remediation: 'Check Ollama VRAM pressure, OLLAMA_CONTEXT_LENGTH, and KV cache settings via `agentp doctor --deep`.',
+      remediation: 'Check Ollama VRAM pressure, enforce SLM_PRIMARY_SLOTS=1, OLLAMA_KV_CACHE_TYPE=q8_0, and verify OLLAMA_CONTEXT_LENGTH via `agentp doctor --deep`.',
     });
   }
 
@@ -177,7 +177,7 @@ export function diagnoseRun(input: DiagnoseInput): RunDiagnosis {
       code: 'JSON_REPAIR_FAILURE',
       summary: `Detected ${jsonRepairFailureCount} tool JSON repair/parse failure(s) (e.g. write_workspace_file).`,
       evidence: matchingLines(combined, /write_workspace_file.*(?:JSON|repair|parse|500)|JSON repair.*fail/i),
-      remediation: 'Reduce chunk size for file writes or prefer targeted patch edits over full-file JSON payloads.',
+      remediation: 'Lower PIPELINE_MAX_READ_CHARS (e.g. 24000) or switch `write_workspace_file` to smaller targeted patch edits instead of full-file JSON payloads.',
     });
   }
 
