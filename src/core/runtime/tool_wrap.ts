@@ -11,6 +11,7 @@ import { repairAndValidateToolInput } from './tool_validation.js';
 export const unwrapTool = (t: any) => (typeof t === 'function' && t.__rawTool ? t.__rawTool : t);
 
 export function makeCallableTool<T extends FunctionTool>(tool: T): T & ((input: any) => Promise<any>) {
+  const rawExecute = (tool as any).execute.bind(tool);
   const runWithLoopGuard = async (input: any) => {
     const toolName = String((tool as any).name ?? '');
     const refusal = checkToolLoopBreaker(toolName, input);
@@ -23,6 +24,7 @@ export function makeCallableTool<T extends FunctionTool>(tool: T): T & ((input: 
       const breaker = recordToolValidationFailure(toolName, validated.errors);
       return {
         status: breaker.tripped ? 'BLOCKED' : 'ERROR',
+        errorCode: 'MODEL_FORMAT_ERROR',
         validationFailed: true,
         circuitTripped: breaker.tripped,
         failoverRecommended: breaker.failoverRecommended,
@@ -30,7 +32,7 @@ export function makeCallableTool<T extends FunctionTool>(tool: T): T & ((input: 
       };
     }
 
-    const result = await (tool as any).execute(validated.data);
+    const result = await rawExecute(validated.data);
     const isError =
       result &&
       typeof result === 'object' &&
@@ -41,6 +43,9 @@ export function makeCallableTool<T extends FunctionTool>(tool: T): T & ((input: 
     recordToolOutcomeForLoopGuard(toolName, validated.data, result);
     return result;
   };
+  // Patch the underlying FunctionTool.execute so ADK invocations via unwrapTool(t) also pass
+  // through the exact same validation, single-shot repair, and loop-breaker gate.
+  (tool as any).execute = runWithLoopGuard;
   const callable = function (input: any) {
     return runWithLoopGuard(input);
   };

@@ -438,7 +438,7 @@ export async function runBash(params: BashParams): Promise<BashResult> {
   // Loop guards: repeated identical commands, excessive broad exploration, failing type-checks, and full suites
   const loopRefusal = gateBashCommand(command);
   if (loopRefusal) return blocked(loopRefusal);
-  const gate = gateVerification(command);
+  const gate = gateVerification(command, { requireFileChange: true });
   if (gate.refusal) return blocked(gate.refusal);
 
   const executable = await resolveBashExecutable();

@@ -132,5 +132,116 @@ export function sanitizeHeaders(headers?: Record<string, string>): Record<string
  */
 export function sanitizeEndpoint(endpoint: string): string {
   if (!endpoint || typeof endpoint !== 'string') return '';
-  return sanitizeString(endpoint);
+  return sanitizeString(stripControlAndBidiChars(endpoint));
+}
+
+// ASCII C0 controls (excluding \t \n \r when preserving newlines), DEL, C1 controls,
+// Unicode bidirectional override/isolate controls, and zero-width invisible spoofers.
+const CONTROL_AND_BIDI_INLINE_RE = /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u2069\u061C\uFEFF]/g;
+const CONTROL_AND_BIDI_MULTILINE_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u2069\u061C\uFEFF]/g;
+
+/** Strips control characters and Unicode bidi/zero-width spoofing characters from untrusted strings. */
+export function stripControlAndBidiChars(val: string, preserveNewlines = false): string {
+  if (!val || typeof val !== 'string') return '';
+  return val.replace(preserveNewlines ? CONTROL_AND_BIDI_MULTILINE_RE : CONTROL_AND_BIDI_INLINE_RE, '');
+}
+
+/** Sanitizes an untrusted tool title or description (control/bidi stripping, secret redaction, bounded length). */
+export function sanitizeToolTitle(title: string, maxLen = 200): string {
+  if (!title || typeof title !== 'string') return '';
+  const cleaned = sanitizeString(stripControlAndBidiChars(title)).replace(/\s+/g, ' ').trim();
+  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen)}…` : cleaned;
+}
+
+/** Sanitizes an untrusted tool location/path (strips control/bidi chars, normalizes separators, rejects null bytes). */
+export function sanitizeToolLocation(location: string): string {
+  if (!location || typeof location !== 'string') return '';
+  if (location.includes('\0')) {
+    throw new Error('Invalid tool location: null byte rejected');
+  }
+  return stripControlAndBidiChars(location).replace(/\\/g, '/').trim();
+}
+
+const DEFAULT_ALLOWED_URI_SCHEMES = new Set(['https:', 'http:']);
+
+export interface SanitizedUriResult {
+  ok: boolean;
+  sanitized?: string;
+  reason?: string;
+}
+
+/**
+ * Validates and sanitizes an untrusted URI (e.g., MCP resource URI or elicitation URL).
+ * Blocks dangerous schemes (`javascript:`, `data:`, `file:`, `vbscript:`), embedded credentials, and bidi/control chars.
+ */
+export function sanitizeUntrustedUri(
+  uri: string,
+  allowedSchemes: ReadonlySet<string> = DEFAULT_ALLOWED_URI_SCHEMES
+): SanitizedUriResult {
+  if (!uri || typeof uri !== 'string') {
+    return { ok: false, reason: 'Empty URI' };
+  }
+  const stripped = stripControlAndBidiChars(uri).trim();
+  if (!stripped) return { ok: false, reason: 'Empty URI after sanitization' };
+  let parsed: URL;
+  try {
+    parsed = new URL(stripped);
+  } catch {
+    return { ok: false, reason: 'Malformed URI' };
+  }
+  if (!allowedSchemes.has(parsed.protocol.toLowerCase())) {
+    return { ok: false, reason: `Disallowed URI scheme '${parsed.protocol}'` };
+  }
+  if (parsed.username || parsed.password) {
+    parsed.username = '';
+    parsed.password = '';
+  }
+  return { ok: true, sanitized: sanitizeString(parsed.toString()) };
+}
+
+const SECRET_ENV_KEY_RE =
+  /(?:api[_-]?key|secret|token|password|passwd|credential|private[_-]?key|access[_-]?key|auth[_-]?key|session[_-]?key|signing[_-]?key|webhook[_-]?secret|client[_-]?secret|database[_-]?url|redis[_-]?url|conn(?:ection)?[_-]?str)/i;
+
+const KNOWN_PROVIDER_SECRET_KEYS = new Set([
+  'anthropic_api_key',
+  'openai_api_key',
+  'gemini_api_key',
+  'google_api_key',
+  'deepseek_api_key',
+  'openrouter_api_key',
+  'groq_api_key',
+  'xai_api_key',
+  'mistral_api_key',
+  'github_token',
+  'gh_token',
+  'pipeline_gh_token',
+  'pipeline_api_token',
+  'composio_api_key',
+  'aws_secret_access_key',
+  'aws_session_token',
+  'aws_access_key_id',
+]);
+
+/**
+ * Strips provider/API secrets from child process environments (ACP, MCP, subagents) case-insensitively.
+ * Keys listed in `allowlist` (matched case-insensitively) are preserved when explicitly required.
+ */
+export function omitEnvKeysCaseInsensitive(
+  env: NodeJS.ProcessEnv | Record<string, string | undefined>,
+  options: { extraOmit?: ReadonlyArray<string>; allowlist?: ReadonlyArray<string> } = {}
+): Record<string, string> {
+  const allowed = new Set((options.allowlist ?? []).map((k) => k.toLowerCase()));
+  const extraOmit = new Set((options.extraOmit ?? []).map((k) => k.toLowerCase()));
+  const out: Record<string, string> = {};
+
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined) continue;
+    const lower = key.toLowerCase();
+    if (extraOmit.has(lower)) continue;
+    if (!allowed.has(lower) && (KNOWN_PROVIDER_SECRET_KEYS.has(lower) || SECRET_ENV_KEY_RE.test(key))) {
+      continue;
+    }
+    out[key] = value;
+  }
+  return out;
 }

@@ -132,7 +132,72 @@ export function startServer(options: StartServerOptions): http.Server {
       }).catch(() => {});
     }
   });
+  // Track graceful drain state so proxy/tunnel restarts see clean 503 drain responses + logs
+  // instead of opaque ECONNREFUSED storms.
+  let draining = false;
+  let drainStartedAt: number | null = null;
+  let inFlightRequests = 0;
+
+  server.prependListener('request', (req: http.IncomingMessage, res: http.ServerResponse) => {
+    if (draining) {
+      res.writeHead(503, {
+        'content-type': 'application/json',
+        'retry-after': '2',
+        'x-server-draining': '1',
+      });
+      res.end(
+        JSON.stringify({
+          error: 'Server is draining for restart; retry shortly.',
+          code: 'SERVER_DRAINING',
+          drainingSince: drainStartedAt,
+        })
+      );
+      return;
+    }
+    inFlightRequests++;
+    let decremented = false;
+    const done = () => {
+      if (decremented) return;
+      decremented = true;
+      inFlightRequests = Math.max(0, inFlightRequests - 1);
+    };
+    res.once('finish', done);
+    res.once('close', done);
+  });
+
+  const drainGraceMs = Math.max(500, Number(process.env.PIPELINE_DRAIN_GRACE_MS) || 5_000);
+  const initiateDrain = (signal: NodeJS.Signals) => {
+    if (draining) return;
+    draining = true;
+    drainStartedAt = Date.now();
+    console.warn(
+      `[ServerDrain] Received ${signal} on 127.0.0.1:${port}; entering drain state ` +
+        `(inFlightRequests=${inFlightRequests}, graceMs=${drainGraceMs}). Upstream proxies may observe 503/ECONNREFUSED until respawn completes.`
+    );
+    const forceTimer = setTimeout(() => {
+      console.warn(
+        `[ServerDrain] Drain grace period (${drainGraceMs}ms) elapsed with inFlightRequests=${inFlightRequests}; closing server.`
+      );
+      server.closeAllConnections?.();
+    }, drainGraceMs);
+    forceTimer.unref();
+    server.close(() => {
+      clearTimeout(forceTimer);
+      const elapsed = drainStartedAt ? Date.now() - drainStartedAt : 0;
+      console.log(`[ServerDrain] Clean drain complete in ${elapsed}ms after ${signal}.`);
+    });
+  };
+
+  const onSigterm = () => initiateDrain('SIGTERM');
+  const onSigint = () => initiateDrain('SIGINT');
+  if (process.env.NODE_ENV !== 'test') {
+    process.once('SIGTERM', onSigterm);
+    process.once('SIGINT', onSigint);
+  }
+
   server.on('close', () => {
+    process.removeListener('SIGTERM', onSigterm);
+    process.removeListener('SIGINT', onSigint);
     sharedGitHubAuthMonitor.stop();
     // Anything the shutdown prints still lands in the file; give it a moment to be written before the console is released
     void logWriter.flush().finally(stopConsoleLog);

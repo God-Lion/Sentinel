@@ -45,6 +45,8 @@ export interface CacheStats {
   entries: number;
   hits: number;
   misses: number;
+  evictions: number;
+  lastEvictedAt: number | null;
 }
 
 /** What makes two tasks the same kind of task: everything but the wording of the instruction. */
@@ -81,6 +83,8 @@ export class SemanticCache {
   private conn: Database.Database | null = null;
   private hits = 0;
   private misses = 0;
+  private evictions = 0;
+  private lastEvictedAt: number | null = null;
   private readonly thresholds: CacheThresholds;
   private readonly clock: () => number;
   private readonly maxEntriesPerProfile: number;
@@ -157,9 +161,13 @@ export class SemanticCache {
       this.db
         .prepare('INSERT INTO a2a_cache (profile, fingerprint, request, output, summary, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
         .run(task.recipient, contextFingerprint(task), task.payload.instruction, json, summary ?? null, now, now + ttlSeconds * 1000);
-      this.db
+      const evicted = this.db
         .prepare('DELETE FROM a2a_cache WHERE profile = ? AND id NOT IN (SELECT id FROM a2a_cache WHERE profile = ? ORDER BY hits DESC, id DESC LIMIT ?)')
-        .run(task.recipient, task.recipient, this.maxEntriesPerProfile);
+        .run(task.recipient, task.recipient, this.maxEntriesPerProfile).changes;
+      if (evicted > 0) {
+        this.evictions += evicted;
+        this.lastEvictedAt = now;
+      }
       return true;
     } catch {
       return false;
@@ -168,13 +176,25 @@ export class SemanticCache {
 
   /** Drops expired entries, and with `profile` every entry of that profile (its behaviour changed, so old results are suspect). */
   invalidate(profile?: string): number {
-    return profile
+    const now = this.clock();
+    const removed = profile
       ? this.db.prepare('DELETE FROM a2a_cache WHERE profile = ?').run(profile).changes
-      : this.db.prepare('DELETE FROM a2a_cache WHERE expires_at <= ?').run(this.clock()).changes;
+      : this.db.prepare('DELETE FROM a2a_cache WHERE expires_at <= ?').run(now).changes;
+    if (removed > 0) {
+      this.evictions += removed;
+      this.lastEvictedAt = now;
+    }
+    return removed;
   }
 
   stats(): CacheStats {
-    return { entries: (this.db.prepare('SELECT COUNT(*) AS n FROM a2a_cache').get() as { n: number }).n, hits: this.hits, misses: this.misses };
+    return {
+      entries: (this.db.prepare('SELECT COUNT(*) AS n FROM a2a_cache').get() as { n: number }).n,
+      hits: this.hits,
+      misses: this.misses,
+      evictions: this.evictions,
+      lastEvictedAt: this.lastEvictedAt,
+    };
   }
 
   private miss(): undefined {

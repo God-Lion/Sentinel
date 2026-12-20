@@ -15,18 +15,27 @@ export interface ToolValidationSuccess {
 
 export interface ToolValidationFailure {
   ok: false;
+  errorCode: 'MODEL_FORMAT_ERROR';
   errors: string[];
   repairedAttempted: boolean;
 }
 
 export type ToolValidationResult = ToolValidationSuccess | ToolValidationFailure;
 
+// Strip ASCII control characters (except nothing in file paths) and Unicode bidi/zero-width spoofers
+const PATH_CONTROL_AND_BIDI_RE = /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u2069\u061C\uFEFF]/g;
+
 export const WriteWorkspaceFileStrictSchema = z.object({
   filePath: z
-    .string()
-    .transform((s) => s.trim())
-    .refine((s) => s.length > 0 && !s.includes('\0'), {
-      message: 'Missing or invalid required "filePath" parameter (emit "filePath" FIRST before "content")',
+    .string({
+      error: 'Missing required "filePath" parameter (emit "filePath" FIRST before "content")',
+    })
+    .refine((s) => !s.includes('\0'), {
+      message: 'Missing or invalid required "filePath" parameter (null byte rejected)',
+    })
+    .transform((s) => s.replace(PATH_CONTROL_AND_BIDI_RE, '').trim())
+    .refine((s) => s.length > 0, {
+      message: 'Missing required "filePath" parameter (emit "filePath" FIRST before "content")',
     }),
   content: z.string({
     error: 'Missing required "content" string parameter',
@@ -139,7 +148,7 @@ export function repairAndValidateToolInput(
   if (typeof rawInput === 'string') {
     const repair = repairToolCallArgs(rawInput, inferSchemaFromZod(effectiveSchema));
     if (!repair.ok && Object.keys(repair.args).length === 0) {
-      return { ok: false, errors: repair.errors, repairedAttempted: true };
+      return { ok: false, errorCode: 'MODEL_FORMAT_ERROR', errors: repair.errors, repairedAttempted: true };
     }
     candidate = repair.args;
     repaired = true;
@@ -150,6 +159,7 @@ export function repairAndValidateToolInput(
   } else {
     return {
       ok: false,
+      errorCode: 'MODEL_FORMAT_ERROR',
       errors: ['Tool input must be a JSON object'],
       repairedAttempted: true,
     };
@@ -181,6 +191,7 @@ export function repairAndValidateToolInput(
 
   return {
     ok: false,
+    errorCode: 'MODEL_FORMAT_ERROR',
     errors: secondPass.errors.length > 0 ? secondPass.errors : firstPass.errors,
     repairedAttempted: true,
   };

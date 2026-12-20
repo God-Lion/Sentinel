@@ -58,6 +58,10 @@ interface GuardState {
   lastRefusal?: string;
   /** Sliding window of `(toolName, argsHash, outputHash)` for semantic loop detection across all tools. */
   toolLoopWindow: ToolLoopEntry[];
+  /** Per-file SHA-256 content hashes written during this run, used for semantic typecheck hash-gating. */
+  fileWriteHashes: Map<string, string>;
+  /** Hash of `fileWriteHashes` at the time of the most recent failed typecheck/build. */
+  lastFailedTypecheckHash?: string;
 }
 
 const newState = (): GuardState => ({
@@ -76,6 +80,8 @@ const newState = (): GuardState => ({
   seenRefusalKeys: new Set(),
   lastRefusal: undefined,
   toolLoopWindow: [],
+  fileWriteHashes: new Map(),
+  lastFailedTypecheckHash: undefined,
 });
 const scoped = new WeakMap<RunScope, GuardState>();
 let unscoped = newState();
@@ -245,16 +251,63 @@ export interface VerificationGate {
   record(status: 'SUCCESS' | 'FAILED'): string | null;
 }
 
+export interface VerificationGateOptions {
+  /** Explicit workspace content hash (overrides tracked `fileWriteHashes` digest). */
+  workspaceHash?: string;
+  /**
+   * When true (default for live tool execution unless `PIPELINE_VERIFY_HASH_GATE=off`),
+   * refuses a repeated typecheck/build if no guarded file hash changed since the last failure.
+   */
+  requireFileChange?: boolean;
+  env?: NodeJS.ProcessEnv;
+}
+
+/** Records a workspace file write's content hash so hash-gated typecheck retries detect real progress. */
+export function recordWorkspaceFileWrite(filePath: string, content: string): string {
+  const s = state();
+  const key = normalizeGuardPath(filePath);
+  const contentHash = createHash('sha256').update(content, 'utf8').digest('hex').slice(0, 16);
+  s.fileWriteHashes.set(key, contentHash);
+  return getWorkspaceMutationHash();
+}
+
+/** Deterministic 16-hex digest of all guarded workspace file writes recorded in this run. */
+export function getWorkspaceMutationHash(): string {
+  const entries = [...state().fileWriteHashes.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  if (entries.length === 0) return 'initial';
+  const h = createHash('sha256');
+  for (const [file, digest] of entries) {
+    h.update(`${file}=${digest}\n`);
+  }
+  return h.digest('hex').slice(0, 16);
+}
+
 /**
  * Called before a build/test command runs. `refusal` is set when the command must not run; `record` is called with
  * the outcome and may return a hint to append to the result.
  */
-export function gateVerification(command: string): VerificationGate {
+export function gateVerification(command: string, options: VerificationGateOptions = {}): VerificationGate {
   const s = state();
-  const failLimit = limit('PIPELINE_VERIFY_FAIL_LIMIT', 3);
-  const suiteLimit = limit('PIPELINE_FULL_SUITE_LIMIT', 2);
+  const env = options.env ?? process.env;
+  const failLimit = limit('PIPELINE_VERIFY_FAIL_LIMIT', 3, env);
+  const suiteLimit = limit('PIPELINE_FULL_SUITE_LIMIT', 2, env);
+  const hashGateEnabled = !/^(off|0|false|no)$/i.test(env.PIPELINE_VERIFY_HASH_GATE?.trim() ?? '');
   const typecheck = isTypecheckOrBuild(command);
   const fullSuite = bashRunsFullSuite(command);
+  const currentHash = options.workspaceHash ?? getWorkspaceMutationHash();
+  const enforceHashGate = hashGateEnabled && (options.requireFileChange === true || options.workspaceHash !== undefined);
+
+  if (typecheck && enforceHashGate && s.lastFailedTypecheckHash !== undefined && s.lastFailedTypecheckHash === currentHash) {
+    return {
+      refusal: recordRefusal(
+        `Run refused (hash-gated): no guarded workspace file changed since the last failing type-check/build (state hash ${currentHash}). ` +
+          `Edit the source file referenced by the compiler error before re-running '${command.slice(0, 80)}'.`,
+        env,
+        `verify-hash:${currentHash}`
+      ),
+      record: () => null,
+    };
+  }
 
   if (typecheck && failLimit > 0 && s.verifyFailures >= failLimit) {
     return {
@@ -280,9 +333,11 @@ export function gateVerification(command: string): VerificationGate {
       if (!typecheck) return null;
       if (status === 'SUCCESS') {
         s.verifyFailures = 0;
+        s.lastFailedTypecheckHash = undefined;
         return null;
       }
       s.verifyFailures += 1;
+      s.lastFailedTypecheckHash = currentHash;
       return s.verifyFailures >= 2
         ? `The type-check/build has now failed ${s.verifyFailures} times in a row. Do not rewrite configuration files; read the first error and change exactly one thing. ${ESCALATE}`
         : null;

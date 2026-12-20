@@ -23,8 +23,9 @@ import {
 } from '../config/env_defaults.js';
 import { assertWritable, withProtectedTrees } from './protected_paths.js';
 import { assertNotDenied, PolicyViolation } from './change_policy.js';
-import { checkConfigRewrite, gateDirList, gateFileRead, gateVerification, invalidateFileRead, recordDeniedWrite, recordFileReadCursor, validateConfigWrite, type VerificationGate } from './run_guards.js';
+import { checkConfigRewrite, gateDirList, gateFileRead, gateVerification, invalidateFileRead, recordDeniedWrite, recordFileReadCursor, recordWorkspaceFileWrite, validateConfigWrite, type VerificationGate } from './run_guards.js';
 import { assertNoSymlinkEscape, resolveWorkspacePath } from '../tools/pathSecurity.js';
+import { omitEnvKeysCaseInsensitive } from '../tools/mcp/sanitizer.js';
 
 const execFileAsync = promisify(execFile);
 const execAsync = promisify(exec);
@@ -511,6 +512,7 @@ export const writeWorkspaceFileTool = makeCallableTool(
       try {
         const result = await writeWorkspaceFile(targetPath, params.content);
         invalidateFileRead(targetPath);
+        recordWorkspaceFileWrite(targetPath, params.content);
         return { status: 'SUCCESS', filePath: result.filePath, bytesWritten: result.bytesWritten };
       } catch (err) {
         if (err instanceof PolicyViolation) {
@@ -606,10 +608,9 @@ export function sanitizeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     'ANTHROPIC_CUSTOM_HEADERS',
   ];
 
-  return Object.fromEntries(
-    allowed
-      .filter((k) => env[k] !== undefined)
-      .map((k) => [k, env[k]])
+  return omitEnvKeysCaseInsensitive(
+    Object.fromEntries(allowed.filter((k) => env[k] !== undefined).map((k) => [k, env[k]])),
+    { allowlist: ['ANTHROPIC_BASE_URL', 'ANTHROPIC_MODEL', 'ANTHROPIC_CUSTOM_HEADERS'] }
   );
 }
 
@@ -941,7 +942,7 @@ export const runTestOrBuildTool = makeCallableTool(
       let gate: VerificationGate | null = null;
       try {
         parseVerificationCommand(command);
-        gate = gateVerification(command);
+        gate = gateVerification(command, { requireFileChange: true });
       } catch {
         // not permitted: runVerificationCommand explains why
       }
