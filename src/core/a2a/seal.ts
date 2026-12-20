@@ -65,5 +65,17 @@ export function verifySeal(context: A2AContext, secret: string): boolean {
   return given.length === expected.length && timingSafeEqual(given, expected);
 }
 
-export const contextSecretFromEnv = (env: NodeJS.ProcessEnv = process.env): string =>
-  env.PIPELINE_A2A_CONTEXT_SECRET?.trim() || randomBytes(32).toString('hex');
+/**
+ * The context secret: the configured one, a random per-process one in development, or a hard failure in
+ * production, where an ephemeral secret would silently break seal verification across workers and restarts.
+ */
+export const contextSecretFromEnv = (env: NodeJS.ProcessEnv = process.env): string => {
+  const configured = env.PIPELINE_A2A_CONTEXT_SECRET?.trim();
+  if (configured) return configured;
+  if (env.NODE_ENV === 'production') {
+    throw new Error(
+      'PIPELINE_A2A_CONTEXT_SECRET is required in production: a per-process secret breaks A2A seal verification across workers and restarts.'
+    );
+  }
+  return randomBytes(32).toString('hex');
+};

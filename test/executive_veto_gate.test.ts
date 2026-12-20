@@ -217,6 +217,12 @@ describe('Human Reviewer Veto Gate - State Machine & Fail-Closed Invariants', ()
     expect(ctx.reviewerDecision?.reason).toMatch(/Invalid cryptographic signature/i);
   });
 
+  it('fails closed in production when no approval signing secret is configured', () => {
+    const env = { NODE_ENV: 'production' } as NodeJS.ProcessEnv;
+    expect(() => approvalSigningSecretFromEnv(env)).toThrow(/PIPELINE_APPROVAL_SIGNING_SECRET/);
+    expect(approvalSigningSecretFromEnv({ ...env, PIPELINE_APPROVAL_SIGNING_SECRET: 'fixed' })).toBe('fixed');
+  });
+
   it('fails closed to ABORTED on non-hex signature (wrong length)', () => {
     let ctx = ExecutiveStateEngine.transition(baseContext, {
       type: 'SUBMIT_REVIEW',

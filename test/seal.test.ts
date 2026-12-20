@@ -140,4 +140,11 @@ describe('A2A Context Seal - Tenant + Constraints Binding', () => {
     // Restore
     process.env.PIPELINE_A2A_CONTEXT_SECRET = SECRET;
   });
+
+  it('contextSecretFromEnv fails closed in production when the secret is missing', () => {
+    const env = { NODE_ENV: 'production' } as NodeJS.ProcessEnv;
+    expect(() => contextSecretFromEnv(env)).toThrow(/PIPELINE_A2A_CONTEXT_SECRET/);
+    expect(() => contextSecretFromEnv({ ...env, PIPELINE_A2A_CONTEXT_SECRET: '  ' })).toThrow(/PIPELINE_A2A_CONTEXT_SECRET/);
+    expect(contextSecretFromEnv({ ...env, PIPELINE_A2A_CONTEXT_SECRET: 'fixed' })).toBe('fixed');
+  });
 });

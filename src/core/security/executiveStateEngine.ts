@@ -74,9 +74,19 @@ export interface IExecutiveStateEngine {
 
 export type IHumanApprovalGate = IExecutiveStateEngine;
 
-/** Secret used to sign and verify approval decisions. Random per process unless `PIPELINE_APPROVAL_SIGNING_SECRET` is set. */
+/**
+ * Secret used to sign and verify approval decisions. Random per process in development; in production a
+ * missing secret is a hard failure, because another worker could never verify what this one signed.
+ */
 export function approvalSigningSecretFromEnv(env: NodeJS.ProcessEnv = process.env): string {
-  return env.PIPELINE_APPROVAL_SIGNING_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
+  const configured = env.PIPELINE_APPROVAL_SIGNING_SECRET?.trim();
+  if (configured) return configured;
+  if (env.NODE_ENV === 'production') {
+    throw new Error(
+      'PIPELINE_APPROVAL_SIGNING_SECRET is required in production: a per-process secret cannot verify approval decisions across workers or restarts.'
+    );
+  }
+  return crypto.randomBytes(32).toString('hex');
 }
 
 /** What a caller signs to authorize an approval or review decision. Callers (UI, CLI, tests) use this to produce a valid signature. */
