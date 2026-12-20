@@ -106,6 +106,14 @@ export default defineConfig({
                   retryAfterSeconds: 2,
                 })
               );
+            } else if (res && typeof (res as any).write === 'function' && !(res as any).destroyed) {
+              // WebSocket upgrade proxy error during API respawn: return clean 503 Retry-After instead of abrupt reset
+              try {
+                (res as any).write(
+                  'HTTP/1.1 503 Service Unavailable\r\nRetry-After: 2\r\nX-Server-Draining: 1\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'
+                );
+                (res as any).end();
+              } catch {}
             }
           });
         },

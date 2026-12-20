@@ -20,7 +20,8 @@ export type DiagnosisFindingCode =
   | 'LOCAL_LLM_500'
   | 'JSON_REPAIR_FAILURE'
   | 'EMPTY_DIFF'
-  | 'TOOL_REFUSAL';
+  | 'TOOL_REFUSAL'
+  | 'PREGATE_ROLLBACK';
 
 export interface DiagnosisFinding {
   severity: 'critical' | 'warn' | 'info';
@@ -44,6 +45,7 @@ export interface RunDiagnosis {
     loopBreakerHits: number;
     refusalBreakerHits: number;
     toolRefusalCount: number;
+    preGateRollbackCount: number;
     emptyDiffDetected: boolean;
   };
   findings: DiagnosisFinding[];
@@ -119,6 +121,9 @@ export function diagnoseRun(input: DiagnoseInput): RunDiagnosis {
     pipelineText,
     /(?:run_bash|write_workspace_file).*(?:refused|denied|blocked|outside allowed|escape)/i
   );
+  const preGateRollbackCount = pipelineText
+    .split(/\r?\n/)
+    .filter((line) => /PREGATE_ROLLBACK|Pre-gate rollback on|repro_bundles?[\\/]/i.test(line)).length;
   const emptyDiffDetected = /empty diff|0 files changed|no diff produced|ASSIGNED.*empty/i.test(pipelineText);
 
   let gatePassed: boolean | null = input.gatePassed ?? null;
@@ -191,6 +196,16 @@ export function diagnoseRun(input: DiagnoseInput): RunDiagnosis {
     });
   }
 
+  if (preGateRollbackCount > 0) {
+    findings.push({
+      severity: 'warn',
+      code: 'PREGATE_ROLLBACK',
+      summary: `Detected ${preGateRollbackCount} pre-gate snapshot rollback(s) with repro bundle reference(s).`,
+      evidence: matchingLines(pipelineText, /PREGATE_ROLLBACK|Pre-gate rollback on|repro_bundles?[\\/]/i),
+      remediation: 'Inspect the referenced redacted repro_bundle JSON to see the syntax/validator diagnostics that triggered rollback.',
+    });
+  }
+
   if (emptyDiffDetected) {
     findings.push({
       severity: 'warn',
@@ -215,6 +230,7 @@ export function diagnoseRun(input: DiagnoseInput): RunDiagnosis {
       loopBreakerHits,
       refusalBreakerHits,
       toolRefusalCount,
+      preGateRollbackCount,
       emptyDiffDetected,
     },
     findings,

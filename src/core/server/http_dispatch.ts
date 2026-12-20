@@ -18,10 +18,13 @@ export interface DrainController {
   readonly draining: boolean;
   readonly drainingSince: number | null;
   readonly activeRequests: number;
+  readonly activeStreams: number;
   readonly startedAt: number;
   trackRequestStart(): void;
   trackRequestEnd(): void;
-  beginDrain(drainMs?: number): { draining: boolean; activeRequests: number; drainMs: number; drainingSince: number };
+  /** Registers a long-lived stream (SSE/WS) to be closed immediately when drain begins without stalling `activeRequests`. */
+  registerStream(closeFn: () => void): () => void;
+  beginDrain(drainMs?: number): { draining: boolean; activeRequests: number; activeStreams: number; drainMs: number; drainingSince: number };
 }
 
 const SERVER_DRAIN_CONTROLLERS = new WeakMap<http.Server, DrainController>();
@@ -42,6 +45,7 @@ export function createDrainController(
   let draining = false;
   let drainingSince: number | null = null;
   let activeRequests = 0;
+  const activeStreamClosers = new Set<() => void>();
   let drainTimer: ReturnType<typeof setTimeout> | undefined;
   let drainNotified = false;
   let requestedDrainMs = 5_000;
@@ -58,6 +62,7 @@ export function createDrainController(
     get draining() { return draining; },
     get drainingSince() { return drainingSince; },
     get activeRequests() { return activeRequests; },
+    get activeStreams() { return activeStreamClosers.size; },
     get startedAt() { return startedAt; },
     trackRequestStart() {
       activeRequests++;
@@ -68,20 +73,41 @@ export function createDrainController(
         notifyOnce();
       }
     },
+    registerStream(closeFn: () => void) {
+      if (draining) {
+        try {
+          closeFn();
+        } catch {}
+        return () => {};
+      }
+      activeStreamClosers.add(closeFn);
+      return () => {
+        activeStreamClosers.delete(closeFn);
+      };
+    },
     beginDrain(drainMs = 5_000) {
       const wasDraining = draining;
       draining = true;
       if (drainingSince === null) drainingSince = Date.now();
       const clampedMs = Math.max(100, Math.min(60_000, Number.isFinite(drainMs) ? drainMs : 5_000));
       requestedDrainMs = clampedMs;
-      if (!wasDraining) onDrainStart?.(clampedMs);
+      const streamCount = activeStreamClosers.size;
+      if (!wasDraining) {
+        for (const closeStream of [...activeStreamClosers]) {
+          activeStreamClosers.delete(closeStream);
+          try {
+            closeStream();
+          } catch {}
+        }
+        onDrainStart?.(clampedMs);
+      }
       if (activeRequests === 0) {
         setImmediate(notifyOnce);
       } else if (!drainTimer) {
         drainTimer = setTimeout(notifyOnce, clampedMs);
         drainTimer.unref?.();
       }
-      return { draining: true, activeRequests, drainMs: clampedMs, drainingSince };
+      return { draining: true, activeRequests, activeStreams: streamCount, drainMs: clampedMs, drainingSince };
     },
   };
 }
@@ -178,11 +204,71 @@ export function createHttpRequestHandler(opts: HttpDispatchOptions): http.Reques
     if (drainController && !isAdminDrain) {
       drainController.trackRequestStart();
       let requestEnded = false;
+      let unregisterStream: (() => void) | undefined;
       const onEnd = () => {
-        if (requestEnded) return;
-        requestEnded = true;
-        drainController.trackRequestEnd();
+        if (!requestEnded) {
+          requestEnded = true;
+          drainController.trackRequestEnd();
+        }
+        unregisterStream?.();
+        unregisterStream = undefined;
       };
+      const promoteToStream = () => {
+        if (!requestEnded) {
+          requestEnded = true;
+          drainController.trackRequestEnd();
+        }
+        if (!unregisterStream) {
+          unregisterStream = drainController.registerStream(() => {
+            if (!res.writableEnded) {
+              try {
+                res.end();
+              } catch {}
+            }
+          });
+        }
+      };
+
+      const isEventStreamHeader = (headers: unknown): boolean => {
+        if (!headers || typeof headers !== 'object') return false;
+        if (Array.isArray(headers)) {
+          for (let i = 0; i < headers.length - 1; i += 2) {
+            if (String(headers[i]).toLowerCase() === 'content-type' && String(headers[i + 1]).toLowerCase().includes('text/event-stream')) {
+              return true;
+            }
+          }
+          return false;
+        }
+        for (const [k, v] of Object.entries(headers as Record<string, unknown>)) {
+          if (k.toLowerCase() === 'content-type' && String(v ?? '').toLowerCase().includes('text/event-stream')) {
+            return true;
+          }
+        }
+        return false;
+      };
+
+      // Exclude long-lived SSE responses from `activeRequests` as soon as they emit `text/event-stream`,
+      // and register a close-on-drain hook so reload drains don't stall for the full grace period.
+      const origWriteHead = res.writeHead.bind(res);
+      res.writeHead = ((statusCode: number, ...args: any[]) => {
+        const headersArg = typeof args[0] === 'string' ? args[1] : args[0];
+        if (
+          isEventStreamHeader(headersArg) ||
+          String(res.getHeader('content-type') ?? '').toLowerCase().includes('text/event-stream')
+        ) {
+          promoteToStream();
+        }
+        return (origWriteHead as any)(statusCode, ...args);
+      }) as typeof res.writeHead;
+
+      const origSetHeader = res.setHeader.bind(res);
+      res.setHeader = ((name: string, value: number | string | readonly string[]) => {
+        if (name.toLowerCase() === 'content-type' && String(value).toLowerCase().includes('text/event-stream')) {
+          promoteToStream();
+        }
+        return origSetHeader(name, value);
+      }) as typeof res.setHeader;
+
       res.once('finish', onEnd);
       res.once('close', onEnd);
     }

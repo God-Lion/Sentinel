@@ -13,6 +13,9 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { WorkspaceJournal } from './workspace_journal.js';
 import type { UsageMeter } from '../telemetry/usage_meter.js';
 import type { TrustTier } from '../security/trust_tiers.js';
+import type { EditScopeManifest } from './edit_scope.js';
+import type { PreGateRollbackOptions } from './pregate_guard.js';
+import type { ProfilePolicyOverlay } from './profile_policy.js';
 
 export interface RunScope {
   /** The tenant this run executes within, for strict data isolation. */
@@ -53,6 +56,15 @@ export interface RunScope {
   leaseId?: string;
   /** Explicit ingress trust tier determining the fail-closed capability ceiling for this run. */
   trustTier?: TrustTier;
+  /** Optional per-run scoped edit manifest restricting which files/symbols write tools may mutate. */
+  editScope?: EditScopeManifest;
+  /**
+   * Pre-gate per-write syntax/validator rollback + redacted `repro_bundle` emission.
+   * Enabled when `true`, an options object, or automatically for runs with `initiativeId` unless `false`.
+   */
+  preGateRollback?: boolean | PreGateRollbackOptions;
+  /** Resolved domain policy overlay for the active profile (`engineering`, `accounting`, `hr`, `governance`, `general`). */
+  profilePolicy?: ProfilePolicyOverlay;
 }
 
 const storage = new AsyncLocalStorage<RunScope>();

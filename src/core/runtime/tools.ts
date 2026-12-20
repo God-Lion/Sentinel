@@ -23,6 +23,13 @@ import {
 } from '../config/env_defaults.js';
 import { assertWritable, withProtectedTrees } from './protected_paths.js';
 import { assertNotDenied, PolicyViolation } from './change_policy.js';
+import { EditScopeViolation, evaluateEditScope } from './edit_scope.js';
+import {
+  captureFileSnapshot,
+  PreGateRollbackError,
+  validateWriteOrRollback,
+  type PreGateRollbackOptions,
+} from './pregate_guard.js';
 import {
   buildFileReadPivot,
   checkConfigRewrite,
@@ -289,7 +296,7 @@ export async function writeWorkspaceFile(
   filePath: string,
   content: string,
   rootDir?: string
-): Promise<{ filePath: string; bytesWritten: number }> {
+): Promise<{ filePath: string; bytesWritten: number; scopeWarning?: string }> {
   const scope = getRunScope();
   const writeCap = checkCapability('canWriteRepo', scope);
   if (!writeCap.allowed) {
@@ -305,13 +312,40 @@ export async function writeWorkspaceFile(
   const target = resolveWorkspacePath(root, filePath);
   await assertNoSymlinkEscape(root, target);
   assertWritable(target);
+  const relPath = path.relative(root, target).split(path.sep).join('/');
   // Some paths are never an agent's to write, whatever its tools or instructions say
-  assertNotDenied(path.relative(root, target).split(path.sep).join('/'));
+  assertNotDenied(relPath);
+
+  let scopeWarning: string | undefined;
+  if (scope?.editScope) {
+    let existingContent: string | undefined;
+    if (scope.editScope.allowedSymbols) {
+      existingContent = await fs.readFile(target, 'utf-8').catch(() => undefined);
+    }
+    const verdict = evaluateEditScope(relPath, scope.editScope, { existingContent, nextContent: content });
+    if (!verdict.allowed) {
+      throw new EditScopeViolation(relPath, verdict);
+    }
+    if (verdict.violation && verdict.message) {
+      scopeWarning = verdict.message;
+    }
+  }
 
   const byteLength = Buffer.byteLength(content, 'utf-8');
   if (byteLength > MAX_WORKSPACE_FILE_SIZE) {
     throw new Error(`Content exceeds maximum allowed size (${MAX_WORKSPACE_FILE_SIZE} bytes)`);
   }
+
+  const preGateCfg: PreGateRollbackOptions | null =
+    scope?.preGateRollback === false
+      ? null
+      : typeof scope?.preGateRollback === 'object'
+        ? scope.preGateRollback
+        : scope?.preGateRollback === true || Boolean(scope?.initiativeId)
+          ? {}
+          : null;
+
+  const snapshot = preGateCfg ? await captureFileSnapshot(target) : null;
 
   // Remember the original so a failed initiative can be rolled back (no-op outside an initiative)
   await getActiveJournal()?.recordFile(target);
@@ -319,7 +353,18 @@ export async function writeWorkspaceFile(
   await fs.mkdir(path.dirname(target), { recursive: true });
   await fs.writeFile(target, content, 'utf-8');
 
-  return { filePath, bytesWritten: byteLength };
+  if (preGateCfg && snapshot) {
+    await validateWriteOrRollback({
+      filePath: relPath,
+      absPath: target,
+      content,
+      snapshot,
+      options: preGateCfg,
+      initiativeId: scope?.initiativeId,
+    });
+  }
+
+  return { filePath, bytesWritten: byteLength, ...(scopeWarning && { scopeWarning }) };
 }
 
 export async function listWorkspaceDir(
@@ -561,8 +606,38 @@ export const writeWorkspaceFileTool = makeCallableTool(
         const result = await writeWorkspaceFile(targetPath, params.content);
         invalidateFileRead(targetPath);
         recordWorkspaceFileWrite(targetPath, params.content);
-        return { status: 'SUCCESS', filePath: result.filePath, bytesWritten: result.bytesWritten };
+        return {
+          status: 'SUCCESS',
+          filePath: result.filePath,
+          bytesWritten: result.bytesWritten,
+          ...(result.scopeWarning && { scopeWarning: result.scopeWarning }),
+        };
       } catch (err) {
+        if (err instanceof PreGateRollbackError) {
+          return {
+            status: 'ROLLED_BACK',
+            errorCode: err.code,
+            filePath: targetPath,
+            restored: err.rollback.restored,
+            reason: err.rollback.reason,
+            bundleId: err.rollback.bundleId,
+            reproBundleRef: err.rollback.reproBundleRef,
+            diagnostics: err.rollback.diagnostics,
+            error: err.message,
+          };
+        }
+        if (err instanceof EditScopeViolation) {
+          const breaker = recordDeniedWrite(targetPath);
+          return {
+            status: 'BLOCKED',
+            errorCode: err.code,
+            filePath: targetPath,
+            violation: err.verdict.violation,
+            allowedFiles: err.verdict.allowedFiles,
+            ...(err.verdict.disallowedSymbols && { disallowedSymbols: err.verdict.disallowedSymbols }),
+            error: breaker ? `${err.message} ${breaker}` : err.message,
+          };
+        }
         if (err instanceof PolicyViolation) {
           const breaker = recordDeniedWrite(targetPath);
           if (breaker) return { status: 'BLOCKED', filePath: targetPath, error: `${err.message} ${breaker}` };
@@ -926,7 +1001,10 @@ export async function readFile(filePath: string): Promise<string> {
   return await readWorkspaceFile(filePath, getRepoPath());
 }
 
-export async function writeFile(filePath: string, content: string): Promise<{ filePath: string; bytesWritten: number }> {
+export async function writeFile(
+  filePath: string,
+  content: string
+): Promise<{ filePath: string; bytesWritten: number; scopeWarning?: string }> {
   return await writeWorkspaceFile(filePath, content, getRepoPath());
 }
 
@@ -959,8 +1037,38 @@ export const writeFileTool = makeCallableTool(
     execute: async ({ filePath, content }: { filePath: string; content: string }) => {
       try {
         const result = await writeFile(filePath, content);
-        return { status: 'SUCCESS', filePath: result.filePath, bytesWritten: result.bytesWritten };
+        return {
+          status: 'SUCCESS',
+          filePath: result.filePath,
+          bytesWritten: result.bytesWritten,
+          ...(result.scopeWarning && { scopeWarning: result.scopeWarning }),
+        };
       } catch (err: any) {
+        if (err instanceof PreGateRollbackError) {
+          return {
+            status: 'ROLLED_BACK',
+            errorCode: err.code,
+            filePath,
+            restored: err.rollback.restored,
+            reason: err.rollback.reason,
+            bundleId: err.rollback.bundleId,
+            reproBundleRef: err.rollback.reproBundleRef,
+            diagnostics: err.rollback.diagnostics,
+            error: err.message,
+          };
+        }
+        if (err instanceof EditScopeViolation) {
+          const breaker = recordDeniedWrite(filePath);
+          return {
+            status: 'BLOCKED',
+            errorCode: err.code,
+            filePath,
+            violation: err.verdict.violation,
+            allowedFiles: err.verdict.allowedFiles,
+            ...(err.verdict.disallowedSymbols && { disallowedSymbols: err.verdict.disallowedSymbols }),
+            error: breaker ? `${err.message} ${breaker}` : err.message,
+          };
+        }
         return { status: 'ERROR', error: sanitizeLogValue(err.message) };
       }
     },

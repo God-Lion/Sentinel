@@ -11,10 +11,20 @@ export type UpgradeHandler = (req: http.IncomingMessage, socket: Duplex, head: B
 
 const routes = new WeakMap<http.Server, Map<string, UpgradeHandler>>();
 const drainingServers = new WeakSet<http.Server>();
+const activeUpgradeSockets = new WeakMap<http.Server, Set<Duplex>>();
 
-/** Marks `server` as draining so new WebSocket upgrades are immediately refused with HTTP 503. */
+/** Marks `server` as draining so new WebSocket upgrades are refused with HTTP 503 and open upgraded sockets are closed. */
 export function markServerDraining(server: http.Server): void {
   drainingServers.add(server);
+  const sockets = activeUpgradeSockets.get(server);
+  if (sockets) {
+    for (const sock of [...sockets]) {
+      sockets.delete(sock);
+      try {
+        sock.end();
+      } catch {}
+    }
+  }
 }
 
 /** Whether `server` is currently draining for shutdown/restart. */
@@ -24,7 +34,8 @@ export function isServerDraining(server: http.Server): boolean {
 
 /** Ends an upgrade request with an HTTP error. */
 export function refuseUpgrade(socket: Duplex, status: number, reason: string): void {
-  socket.write(`HTTP/1.1 ${status} ${reason}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+  const retryHeader = status === 503 ? 'Retry-After: 2\r\nX-Server-Draining: 1\r\n' : '';
+  socket.write(`HTTP/1.1 ${status} ${reason}\r\n${retryHeader}Connection: close\r\nContent-Length: 0\r\n\r\n`);
   socket.destroy();
 }
 
@@ -47,6 +58,13 @@ export function routeUpgrade(server: http.Server, path: string, handler: Upgrade
       }
       const serve = table.get(pathname);
       if (!serve) return refuseUpgrade(socket, 404, 'Not Found');
+      let sockets = activeUpgradeSockets.get(server);
+      if (!sockets) {
+        sockets = new Set();
+        activeUpgradeSockets.set(server, sockets);
+      }
+      sockets.add(socket);
+      socket.once('close', () => sockets!.delete(socket));
       Promise.resolve()
         .then(() => serve(req, socket, head))
         .catch(() => socket.destroy());

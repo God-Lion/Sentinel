@@ -5,4 +5,7 @@ export * from './run_scope.js';
 export * from './verification.js';
 export * from './diff.js';
 export * from './change_policy.js';
+export * from './edit_scope.js';
+export * from './pregate_guard.js';
+export * from './profile_policy.js';
 export * from './workspace_brief.js';
