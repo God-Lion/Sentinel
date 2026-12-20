@@ -267,30 +267,7 @@ export class AsyncHandoffBus {
     return count;
   }
 
-  /** Enqueues a background job bound to `conversationId` and returns an immediate admission receipt. */
-  enqueueJob(input: HandoffEnqueueInput): HandoffAdmissionReceipt {
-    const idem = input.idempotencyKey?.trim();
-    if (idem) {
-      const existingId = this.idempotencyIndex.get(idem);
-      const existing = existingId ? this.jobs.get(existingId) : undefined;
-      if (existing && existing.state !== 'cancelled') {
-        return {
-          jobId: existing.jobId,
-          status: 'queued',
-          deduplicated: true,
-          binding: existing.binding,
-          ackMessage: formatHandoffAck({
-            jobId: existing.jobId,
-            title: existing.title,
-            replyPolicy: existing.binding.replyPolicy,
-            clarifyingQuestion: input.clarifyingQuestion,
-          }),
-          signal: existing.abort.signal,
-        };
-      }
-    }
-
-    const jobId = `job-${randomUUID().slice(0, 8)}`;
+  private buildBinding(input: HandoffEnqueueInput, idem: string | undefined): ReplyTargetBinding {
     const binding: ReplyTargetBinding = {
       conversationId: input.conversationId,
       ...(input.channel && { channel: input.channel }),
@@ -322,6 +299,34 @@ export class AsyncHandoffBus {
       ),
     };
     assertPayloadWithinBounds('handoff_provenance', binding.provenance, PAYLOAD_BOUNDS.maxProvenanceBytes);
+    return binding;
+  }
+
+  /** Enqueues a background job bound to `conversationId` and returns an immediate admission receipt. */
+  enqueueJob(input: HandoffEnqueueInput): HandoffAdmissionReceipt {
+    const idem = input.idempotencyKey?.trim();
+    if (idem) {
+      const existingId = this.idempotencyIndex.get(idem);
+      const existing = existingId ? this.jobs.get(existingId) : undefined;
+      if (existing && existing.state !== 'cancelled') {
+        return {
+          jobId: existing.jobId,
+          status: 'queued',
+          deduplicated: true,
+          binding: existing.binding,
+          ackMessage: formatHandoffAck({
+            jobId: existing.jobId,
+            title: existing.title,
+            replyPolicy: existing.binding.replyPolicy,
+            clarifyingQuestion: input.clarifyingQuestion,
+          }),
+          signal: existing.abort.signal,
+        };
+      }
+    }
+
+    const jobId = `job-${randomUUID().slice(0, 8)}`;
+    const binding = this.buildBinding(input, idem);
     const abort = new AbortController();
     let resolveDone!: () => void;
     const done = new Promise<void>((resolve) => {

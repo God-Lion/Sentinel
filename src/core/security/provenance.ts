@@ -240,3 +240,15 @@ export function assertReferenceArtifactBounds(ids: readonly string[] | undefined
     }
   }
 }
+
+/** Verifies provenance / production boundary rules for applying a self-improvement proposal. */
+export function checkImprovementApplyAllowed(options: { decidedBy?: string; provenance?: WriteProvenance }): string | null {
+  if (options.provenance) {
+    const res = admitStateWrite('self_improvement', options.provenance);
+    return res.admitted ? null : (res.reason ?? 'Protected self-improvement mutation refused.');
+  }
+  if (options.decidedBy === 'autonomous-auto-apply' && isProductionMode()) {
+    return 'Autonomous self-improvement auto-apply is refused in production mode.';
+  }
+  return null;
+}

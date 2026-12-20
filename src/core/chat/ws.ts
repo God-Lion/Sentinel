@@ -158,6 +158,9 @@ interface ActiveTurn {
   abort: AbortController;
 }
 
+const errorStatusOf = (err: unknown): number =>
+  err instanceof ChatError || err instanceof PayloadBoundsError ? err.status : 500;
+
 export function attachChatSocket(server: http.Server, options: ChatSocketOptions = {}): ChatSocket {
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE_BYTES });
   const clients = new Set<Client>();
@@ -344,7 +347,7 @@ export function attachChatSocket(server: http.Server, options: ChatSocketOptions
         fallback: true,
       });
     } catch (err: any) {
-      const status = err instanceof ChatError || err instanceof PayloadBoundsError ? err.status : 500;
+      const status = errorStatusOf(err);
       const errorMsg = err?.name === 'AbortError' ? 'Turn cancelled' : err?.message || 'Server error';
       fanOut({
         type: 'turn.error',
