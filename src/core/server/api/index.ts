@@ -1,6 +1,7 @@
 /** The built-in API, section by section, in the order a request is offered to them. A section that does not know the request answers `NEXT`. */
 import type { ApiHandler } from './types.js';
 import { systemRoutes } from './system.js';
+import { channelRoutes } from './channels.js';
 import { teachingRoutes } from './teaching.js';
 import { delegationRoutes } from './delegation.js';
 import { daemonRoutes } from './daemon.js';
@@ -24,6 +25,7 @@ export { NEXT, APP_HEADER, type ApiContext, type ApiDeps, type ApiHandler } from
 
 export const API_HANDLERS: readonly ApiHandler[] = [
   systemRoutes,
+  channelRoutes,
   githubAuthRoutes,
   teachingRoutes,
   delegationRoutes,

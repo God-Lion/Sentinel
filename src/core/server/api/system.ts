@@ -5,12 +5,11 @@ import { refreshSlmTelemetryHealth } from '../../channels/slm_dispatcher.js';
 import { ServiceError, describeLlm } from '../initiative_service.js';
 import { mnemoryClient } from '../../memory/mnemory/client.js';
 import { sharedGitHubAuthMonitor } from '../../daemon/github_auth_guard.js';
-import type { ChannelId } from '../../channels/types.js';
 import { NEXT, type ApiHandler } from './types.js';
 
 export const systemRoutes: ApiHandler = async (rq, deps) => {
-  const { req, res, url, route, pick, sendJson, readJson, readJsonWithRaw, isChannelWebhook } = rq;
-  const { directory, board, workspaces, channelsGateway, idleWork, idleStore } = deps;
+  const { req, res, url, route, pick, sendJson, readJson } = rq;
+  const { directory, board, workspaces, idleWork, idleStore } = deps;
 
   if (route === 'GET /api/apps') return sendJson(res, 200, { default: directory.defaultName(), apps: directory.names() });
 
@@ -33,19 +32,6 @@ export const systemRoutes: ApiHandler = async (rq, deps) => {
   if (route === 'GET /api/idle-work') {
     if (!idleWork) return sendJson(res, 404, { error: 'Idle-time work is turned off on this server (set PIPELINE_IDLE_WORK=1)' });
     return sendJson(res, 200, idleWork.status());
-  }
-
-  if (route === 'GET /api/channels') {
-    if (!channelsGateway) return sendJson(res, 404, { error: 'Channel gateway is turned off on this server' });
-    return sendJson(res, 200, channelsGateway.getOverview());
-  }
-
-  if (isChannelWebhook) {
-    if (!channelsGateway) return sendJson(res, 404, { error: 'Channel gateway is turned off on this server' });
-    const channelId = url.pathname.slice('/api/channels/webhook/'.length) as ChannelId;
-    const { raw, json: payload } = await readJsonWithRaw(req);
-    const result = await channelsGateway.handleWebhook(channelId, payload, req.headers as Record<string, string | string[] | undefined>, raw);
-    return sendJson(res, result.status ?? (result.ok ? 200 : 400), result);
   }
 
   if (route === 'GET /api/health') {

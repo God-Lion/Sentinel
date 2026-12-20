@@ -88,6 +88,16 @@ export interface InboundMessage {
   commandInterpretationSuppressed?: boolean;
   /** Resolved ingress trust tier stamped at the adapter edge before intent routing. */
   trustTier?: TrustTier;
+  /** Canonical correlation ID for this inbound turn. */
+  turnId?: string;
+  /** Ingress idempotency key bound before routing/execution. */
+  idempotencyKey?: string;
+  /** Target profile bound at ingress when known. */
+  profile?: string;
+  /** Profile sensitivity classification bound at ingress. */
+  profileSensitivity?: 'standard' | 'sensitive' | 'restricted';
+  /** Frozen ingress admission verdict stamped before routing. */
+  admission?: import('./ingress_admission.js').AdmissionVerdict;
 }
 
 export interface CardAction {
@@ -111,6 +121,9 @@ export interface InteractiveApprovalCard {
   teamsCard?: Record<string, unknown>;
 }
 
+/** Explicit outbound payload classification for transport-aware reply shaping. */
+export type ReplyPayloadKind = 'progress' | 'notice' | 'tool_error' | 'final' | 'media_failure';
+
 /** What the gateway sends back to a channel. */
 export interface OutboundMessage {
   /** Plain text body. */
@@ -125,6 +138,14 @@ export interface OutboundMessage {
   card?: InteractiveApprovalCard;
   /** When true (or when text is `NO_REPLY`), delivery is silently suppressed. */
   silent?: boolean;
+  /** Explicit payload kind (`progress`, `notice`, `tool_error`, `final`, `media_failure`). */
+  kind?: ReplyPayloadKind;
+  /** Canonical correlation IDs propagated from ingress/execution. */
+  turnId?: string;
+  runId?: string;
+  idempotencyKey?: string;
+  /** Structured media failure detail preserved when an attachment cannot be delivered. */
+  mediaError?: { name?: string; mimeType?: string; reason: string };
 }
 
 export interface OutboundAttachment {

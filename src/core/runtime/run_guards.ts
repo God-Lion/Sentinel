@@ -46,6 +46,10 @@ interface GuardState {
   explorationCalls: number;
   /** Policy-denied write attempts per normalized path. */
   deniedWrites: Map<string, number>;
+  /** Schema/argument validation failures per tool name in this run. */
+  validationFailures: Map<string, number>;
+  /** Consecutive schema/argument validation failures across tools in this run. */
+  consecutiveValidationFailures: number;
   /** Consecutive tool refusals (exploration limit, duplicate read, repeated command) in this run. */
   consecutiveRefusals: number;
   /** Deduplication set for refusal keys already explained in full during this run. */
@@ -66,6 +70,8 @@ const newState = (): GuardState => ({
   dirListCounts: new Map(),
   explorationCalls: 0,
   deniedWrites: new Map(),
+  validationFailures: new Map(),
+  consecutiveValidationFailures: 0,
   consecutiveRefusals: 0,
   seenRefusalKeys: new Set(),
   lastRefusal: undefined,
@@ -472,6 +478,9 @@ export function checkToolLoopBreaker(
   args: unknown,
   env: NodeJS.ProcessEnv = process.env
 ): string | null {
+  const validationRefusal = checkToolValidationBreaker(toolName, env);
+  if (validationRefusal) return validationRefusal;
+
   const repeatMax = limit('PIPELINE_TOOL_LOOP_REPEAT_LIMIT', 2, env);
   if (repeatMax === 0 || !toolName) return null;
   const s = state();
@@ -554,4 +563,84 @@ export function recordDeniedWrite(filePath: string): string | null {
     );
   }
   return null;
+}
+
+export interface ValidationFailureBreakerResult {
+  tripped: boolean;
+  count: number;
+  limit: number;
+  failoverRecommended: boolean;
+  message: string;
+}
+
+/**
+ * Checks whether a tool's schema-validation circuit breaker has already tripped in this run.
+ */
+export function checkToolValidationBreaker(
+  toolName: string,
+  env: NodeJS.ProcessEnv = process.env
+): string | null {
+  const max = limit('PIPELINE_TOOL_VALIDATION_FAIL_LIMIT', 2, env);
+  if (max === 0 || !toolName) return null;
+  const s = state();
+  const count = s.validationFailures.get(toolName) ?? 0;
+  if (count >= max) {
+    return (
+      `VALIDATION CIRCUIT BREAKER: '${toolName}' failed schema validation ${count} times in this run. ` +
+      `Stop retrying malformed tool calls and fail over to secondary SLM (qwen3:8b) or call escalate_to_frontier.`
+    );
+  }
+  return null;
+}
+
+/**
+ * Counts a malformed/truncated tool-call validation failure toward the run's loop guard and circuit breaker.
+ * Trips after `PIPELINE_TOOL_VALIDATION_FAIL_LIMIT` (default 2) failures so broken local-SLM JSON does not burn turns.
+ */
+export function recordToolValidationFailure(
+  toolName: string,
+  errors: string[],
+  env: NodeJS.ProcessEnv = process.env
+): ValidationFailureBreakerResult {
+  const max = limit('PIPELINE_TOOL_VALIDATION_FAIL_LIMIT', 2, env);
+  const s = state();
+  const next = (s.validationFailures.get(toolName) ?? 0) + 1;
+  s.validationFailures.set(toolName, next);
+  s.consecutiveValidationFailures += 1;
+
+  const summary = errors.join('; ') || 'Invalid tool arguments';
+  const windowSize = limit('PIPELINE_TOOL_LOOP_WINDOW', 12, env);
+  if (windowSize > 0) {
+    s.toolLoopWindow.push({
+      toolName,
+      argsHash: hashToolPayload({ validationError: summary }),
+      outputHash: hashToolPayload({ status: 'VALIDATION_ERROR', summary }),
+    });
+    while (s.toolLoopWindow.length > windowSize) s.toolLoopWindow.shift();
+  }
+
+  const tripped = max > 0 && (next >= max || s.consecutiveValidationFailures >= max);
+  const message = tripped
+    ? recordRefusal(
+        `VALIDATION CIRCUIT BREAKER (${next}/${max} malformed '${toolName}' calls): ${summary}. ` +
+          `Fail over to secondary SLM (qwen3:8b) or escalate_to_frontier instead of retrying truncated JSON.`,
+        env,
+        `validation:${toolName}`
+      )
+    : `Tool '${toolName}' argument validation failed (${next}/${max}): ${summary}. Fix the schema and emit required keys first.`;
+
+  return {
+    tripped,
+    count: next,
+    limit: max,
+    failoverRecommended: tripped,
+    message,
+  };
+}
+
+/** Clears consecutive validation failure counters after a valid tool call succeeds. */
+export function resetToolValidationFailures(toolName?: string): void {
+  const s = state();
+  s.consecutiveValidationFailures = 0;
+  if (toolName) s.validationFailures.delete(toolName);
 }

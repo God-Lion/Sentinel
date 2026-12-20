@@ -11,6 +11,7 @@
 import { randomUUID } from 'node:crypto';
 import type { ChannelId } from '../channels/types.js';
 import { SILENT_NO_REPLY_TOKEN } from '../channels/outbound_hygiene.js';
+import { defaultTrustTierForChannel, resolveProfileSensitivity, type ProfileSensitivity } from '../channels/ingress_admission.js';
 import type { TrustTier } from '../security/trust_tiers.js';
 import { getPresenceBus } from '../presence/bus.js';
 import type { ChatStore } from './store.js';
@@ -23,6 +24,10 @@ export interface ReplyTargetBinding {
   channel?: ChannelId;
   threadId?: string;
   originClientId?: string;
+  turnId?: string;
+  idempotencyKey?: string;
+  profile?: string;
+  profileSensitivity?: ProfileSensitivity;
   runEpoch: number;
   trustTier: TrustTier;
   replyPolicy: ReplyPolicy;
@@ -59,6 +64,9 @@ export interface HandoffEnqueueInput {
   channel?: ChannelId;
   threadId?: string;
   originClientId?: string;
+  turnId?: string;
+  profile?: string;
+  profileSensitivity?: ProfileSensitivity;
   trustTier?: TrustTier;
   replyPolicy?: ReplyPolicy;
   idempotencyKey?: string;
@@ -85,6 +93,8 @@ interface TrackedJob {
   abort: AbortController;
   idempotencyKey?: string;
   createdAt: number;
+  resolveDone: () => void;
+  done: Promise<void>;
 }
 
 /**
@@ -184,11 +194,19 @@ export class AsyncHandoffBus {
       ...(input.channel && { channel: input.channel }),
       ...(input.threadId && { threadId: input.threadId }),
       ...(input.originClientId && { originClientId: input.originClientId }),
+      ...(input.turnId && { turnId: input.turnId }),
+      ...(idem && { idempotencyKey: idem }),
+      ...(input.profile && { profile: input.profile }),
+      profileSensitivity: input.profileSensitivity ?? resolveProfileSensitivity(input.profile),
       runEpoch: this.currentEpoch(input.conversationId),
-      trustTier: input.trustTier ?? 'T3_LOCAL_OPERATOR',
+      trustTier: input.trustTier ?? defaultTrustTierForChannel(input.channel),
       replyPolicy: input.replyPolicy ?? 'immediate_ack_and_push',
     };
     const abort = new AbortController();
+    let resolveDone!: () => void;
+    const done = new Promise<void>((resolve) => {
+      resolveDone = resolve;
+    });
     const tracked: TrackedJob = {
       jobId,
       title: input.title,
@@ -197,6 +215,8 @@ export class AsyncHandoffBus {
       abort,
       ...(idem && { idempotencyKey: idem }),
       createdAt: this.now(),
+      resolveDone,
+      done,
     };
     this.jobs.set(jobId, tracked);
     if (idem) this.idempotencyIndex.set(idem, jobId);
@@ -237,10 +257,66 @@ export class AsyncHandoffBus {
       if (job.state === 'queued' || job.state === 'needs_input') {
         job.state = 'cancelled';
         job.abort.abort(new Error('Conversation job cancelled'));
+        job.resolveDone();
         cancelled++;
       }
     }
     return cancelled;
+  }
+
+  /** Explicit settlement contract alias for completing a background handoff job. */
+  markComplete(jobId: string, summary: string): boolean {
+    return this.notifyCompleted(jobId, summary);
+  }
+
+  /** Bounded drain waiting for active (`queued` / `needs_input`) handoff jobs to settle. */
+  async waitForIdle(timeoutMs = 5000, conversationId?: string): Promise<{
+    idle: boolean;
+    timedOut: boolean;
+    activeJobs: number;
+  }> {
+    const active = [...this.jobs.values()].filter(
+      (j) =>
+        (j.state === 'queued' || j.state === 'needs_input') &&
+        (!conversationId || j.binding.conversationId === conversationId)
+    );
+    if (active.length === 0) {
+      return { idle: true, timedOut: false, activeJobs: 0 };
+    }
+    let timedOut = false;
+    let timer: NodeJS.Timeout | undefined;
+    const timeoutPromise = new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        resolve();
+      }, Math.max(1, timeoutMs));
+      timer.unref?.();
+    });
+    await Promise.race([Promise.allSettled(active.map((j) => j.done)), timeoutPromise]);
+    if (timer) clearTimeout(timer);
+    const remaining = [...this.jobs.values()].filter(
+      (j) =>
+        (j.state === 'queued' || j.state === 'needs_input') &&
+        (!conversationId || j.binding.conversationId === conversationId)
+    ).length;
+    return { idle: remaining === 0 && !timedOut, timedOut, activeJobs: remaining };
+  }
+
+  /** Cancels all active jobs for `conversationId` and returns an explicit retirement receipt. */
+  async cancelAndDrain(conversationId: string, timeoutMs = 2000): Promise<{
+    cancelled: number;
+    epoch: number;
+    settled: boolean;
+    timedOut: boolean;
+  }> {
+    const cancelled = this.cancelConversationJobs(conversationId);
+    const drain = await this.waitForIdle(timeoutMs, conversationId);
+    return {
+      cancelled,
+      epoch: this.currentEpoch(conversationId),
+      settled: drain.idle,
+      timedOut: drain.timedOut,
+    };
   }
 
   notifyNeedsInput(jobId: string, question: string): boolean {
@@ -268,6 +344,9 @@ export class AsyncHandoffBus {
     if (job.binding.runEpoch < this.currentEpoch(convId)) return false;
 
     job.state = nextState;
+    if (nextState === 'completed' || nextState === 'failed') {
+      job.resolveDone();
+    }
 
     // Persist follow-up into ChatStore so refreshes/reconnects always see the completion in history
     let assistantMessageId: string | undefined;

@@ -9,11 +9,12 @@ import type { Alerts, AlertRecord } from '../board/alerts.js';
 import type { BoardLauncher, BoardService } from '../board/service.js';
 import type { Scheduler } from '../scheduler/scheduler.js';
 import { authenticateWebhookRequest } from './webhook_request_auth.js';
+import { admitInboundTurn } from './ingress_admission.js';
 import { sensoryReplyOptions } from './reply_options.js';
 import { helpText, isCommandInterpretationSuppressed, parseIntent, resolveIntent, CONVERT_TO_TASK_REGEX } from './normalizer.js';
-import { isActiveRunSafeCommand, ThreadAbortCustody, ThreadReplyQueue } from './turn_custody.js';
-import { CHANNEL_MAX_CHARS, chunkMarkdownFenceAware, isRenderablePayload } from './outbound_hygiene.js';
-import { resolveTrustTier } from '../security/trust_tiers.js';
+import { custodyLeaseKey, isActiveRunSafeCommand, ThreadAbortCustody, ThreadReplyQueue, TurnDispatcherCustody } from './turn_custody.js';
+import { InboundBurstDebouncer, isRenderablePayload, type DebouncerOptions } from './outbound_hygiene.js';
+import { deliverShapedReply, type DeliveryReceipt } from './reply_shaper.js';
 import type { IntentClassifier } from './intent_classifier.js';
 import type {
   ChannelAdapter,
@@ -65,6 +66,8 @@ export interface ChannelGatewayOptions {
   activity?: ActivityWatcher;
   /** Optional persistent/in-memory store for pending chat intake drafts. */
   intakeStore?: IntakeDraftStore;
+  /** Optional inbound burst debouncer config for non-web channels (disabled when omitted or false). */
+  debounce?: DebouncerOptions | false;
   log?: (level: 'info' | 'warn' | 'error', message: string) => void;
   now?: () => number;
 }
@@ -84,6 +87,9 @@ export class ChannelGateway {
   private readonly intakeStore: IntakeDraftStore;
   readonly replyQueue = new ThreadReplyQueue();
   readonly abortCustody = new ThreadAbortCustody();
+  readonly debouncer?: InboundBurstDebouncer;
+  readonly custody: TurnDispatcherCustody;
+  private readonly deliveryReceipts = new Map<string, DeliveryReceipt>();
 
   private messageCount = 0;
   private lastActivityAt: number | null = null;
@@ -138,6 +144,11 @@ export class ChannelGateway {
       fn(`[ChannelGateway] ${msg}`);
     });
 
+    if (options.debounce) {
+      this.debouncer = new InboundBurstDebouncer((merged) => this.dispatchInboundSafe(merged), options.debounce);
+    }
+    this.custody = new TurnDispatcherCustody(this.abortCustody, this.replyQueue, this.debouncer, this.clock);
+
     if (options.adapters) {
       for (const adapter of options.adapters) {
         this.registerAdapter(adapter);
@@ -171,21 +182,29 @@ export class ChannelGateway {
     }
   }
 
+  private dispatchInboundSafe(msg: InboundMessage): void {
+    void this.handleInbound(msg).catch(async (err) => {
+      if (err?.name === 'AbortError' || err?.message === 'The turn was stopped') {
+        this.log('info', `Inbound turn from ${msg.channel} was stopped`);
+        return;
+      }
+      this.log('error', `Error handling inbound message from ${msg.channel}: ${err?.message ?? err}`);
+      try {
+        await this.send(msg.channel, msg.threadId, {
+          text: `Error processing message: ${err?.message ?? err}`,
+          replyTo: msg.replyTo,
+        });
+      } catch {}
+    });
+  }
+
   registerAdapter(adapter: ChannelAdapter): void {
     adapter.onMessage = (msg) => {
-      void this.handleInbound(msg).catch(async (err) => {
-        if (err?.name === 'AbortError' || err?.message === 'The turn was stopped') {
-          this.log('info', `Inbound turn from ${msg.channel} was stopped`);
-          return;
-        }
-        this.log('error', `Error handling inbound message from ${msg.channel}: ${err?.message ?? err}`);
-        try {
-          await this.send(msg.channel, msg.threadId, {
-            text: `Error processing message: ${err?.message ?? err}`,
-            replyTo: msg.replyTo,
-          });
-        } catch {}
-      });
+      if (this.debouncer) {
+        this.debouncer.push(msg);
+      } else {
+        this.dispatchInboundSafe(msg);
+      }
     };
     this.adapters.set(adapter.id, adapter);
     this.log('info', `Registered adapter for channel "${adapter.id}" (${adapter.name})`);
@@ -236,6 +255,8 @@ export class ChannelGateway {
 
   async stop(): Promise<void> {
     this.isRunning = false;
+    await this.custody.waitForIdle(2000);
+    this.debouncer?.stop();
     if (this.unregisterAlerts) {
       this.unregisterAlerts();
       this.unregisterAlerts = undefined;
@@ -250,32 +271,27 @@ export class ChannelGateway {
     this.log('info', 'ChannelGateway stopped');
   }
 
-  async send(channelId: ChannelId, threadId: string, message: OutboundMessage): Promise<void> {
+  getLastDeliveryReceipt(channelId: ChannelId, threadId: string): DeliveryReceipt | undefined {
+    return this.deliveryReceipts.get(`${channelId}:${threadId}`);
+  }
+
+  async sendWithReceipt(channelId: ChannelId, threadId: string, message: OutboundMessage): Promise<DeliveryReceipt> {
     const adapter = this.adapters.get(channelId);
     if (!adapter) {
       throw new Error(`No adapter registered for channel "${channelId}"`);
     }
-    const hasRichPayload = Boolean(message.card) || Boolean(message.attachments && message.attachments.length > 0);
-    if (!hasRichPayload && !isRenderablePayload(message.text, message.markdown, message.silent)) {
-      return;
+    const receipt = await deliverShapedReply(adapter, channelId, threadId, message, this.clock);
+    const key = `${channelId}:${threadId}`;
+    this.deliveryReceipts.set(key, receipt);
+    if (this.deliveryReceipts.size > 500) {
+      const oldest = this.deliveryReceipts.keys().next().value;
+      if (oldest !== undefined) this.deliveryReceipts.delete(oldest);
     }
-    const maxChars = CHANNEL_MAX_CHARS[channelId];
-    if (maxChars && !message.card && (message.text.length > maxChars || (message.markdown && message.markdown.length > maxChars))) {
-      const textChunks = chunkMarkdownFenceAware(message.text, maxChars);
-      const mdChunks = message.markdown ? chunkMarkdownFenceAware(message.markdown, maxChars) : undefined;
-      const total = Math.max(textChunks.length, mdChunks?.length ?? 0);
-      for (let i = 0; i < total; i++) {
-        await adapter.send(threadId, {
-          ...message,
-          text: textChunks[i] ?? textChunks[textChunks.length - 1] ?? '',
-          ...(mdChunks && { markdown: mdChunks[i] }),
-          // Only attach files once on the final chunk
-          attachments: i === total - 1 ? message.attachments : undefined,
-        });
-      }
-      return;
-    }
-    await adapter.send(threadId, message);
+    return receipt;
+  }
+
+  async send(channelId: ChannelId, threadId: string, message: OutboundMessage): Promise<void> {
+    await this.sendWithReceipt(channelId, threadId, message);
   }
 
   async broadcast(message: OutboundMessage): Promise<void> {
@@ -349,35 +365,23 @@ export class ChannelGateway {
     const signal = turnOpts?.signal;
     if (signal?.aborted) return;
 
-    // Ensure every inbound message carries an explicit trustTier & commandSource before routing
-    if (!msg.commandSource) {
-      msg.commandSource =
-        msg.channel === 'web'
-          ? (turnOpts?.voice ? 'voice' : 'web_ui')
-          : msg.channel === 'telegram' || msg.channel === 'slack' || msg.channel === 'teams' || msg.channel === 'webhook'
-            ? msg.channel
-            : 'external_artifact';
-    }
-    if (!msg.trustTier) {
-      msg.trustTier = resolveTrustTier(
-        msg.channel === 'web'
-          ? 'loopback_ui'
-          : msg.channel === 'telegram' || msg.channel === 'slack' || msg.channel === 'teams'
-            ? 'channel_owner'
-            : msg.channel === 'webhook'
-              ? 'webhook'
-              : 'external_artifact'
-      );
+    const verdict = admitInboundTurn(msg, { voice: turnOpts?.voice, profile: msg.profile ?? this.defaultApp });
+    if (!verdict.admitted) {
+      this.log('warn', `Rejected inbound message from ${msg.channel}/${msg.threadId}: ${verdict.reason ?? 'not admitted'}`);
+      return;
     }
 
-    const custodyKey = `${msg.channel}:${msg.threadId}`;
+    const custodyKey = custodyLeaseKey({ channel: msg.channel, accountId: msg.profile, threadId: msg.threadId });
     const trimmedRaw = (msg.text ?? '').trim();
     const suppressCommands = isCommandInterpretationSuppressed(msg);
     const isStopCmd = !suppressCommands && /^\/(?:stop|cancel)\b/i.test(trimmedRaw);
     const bypassQueue = !suppressCommands && isActiveRunSafeCommand(trimmedRaw);
 
     if (isStopCmd) {
-      this.abortCustody.recordStop(custodyKey, msg.timestamp || this.clock(), msg.replyTo);
+      await this.custody.abortLease(custodyKey, {
+        cutoffTimestamp: msg.timestamp || this.clock(),
+        cutoffMessageId: msg.replyTo,
+      });
     } else if (this.abortCustody.isSuperseded(custodyKey, { timestamp: msg.timestamp, messageId: msg.replyTo })) {
       return;
     }

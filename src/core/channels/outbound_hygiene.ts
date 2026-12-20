@@ -116,8 +116,17 @@ export interface DebouncerOptions {
   windowMs?: number;
   /** Maximum delay from the first message in a burst before forcing flush (default 2500ms). */
   maxWaitMs?: number;
+  /** Hard upper bound on simultaneously tracked keys (default 500); oldest key flushes on overflow. */
+  maxTrackedKeys?: number;
   /** Clock override for tests. */
   now?: () => number;
+}
+
+export interface DebouncerDrainResult {
+  settled: boolean;
+  timedOut: boolean;
+  flushedKeys: number;
+  pendingInFlight: number;
 }
 
 interface PendingBurst {
@@ -128,15 +137,17 @@ interface PendingBurst {
 }
 
 /**
- * Coalesces rapid-fire messages from the same `(channel, threadId, userId)` into a single
- * newline-joined `InboundMessage` turn. Slash commands, voice notes, and attachments bypass
- * debouncing and flush immediately.
+ * Coalesces rapid-fire messages from the same `(channel, account, threadId, userId)` into a single
+ * newline-joined `InboundMessage` turn. Bounded by `maxTrackedKeys`, with explicit `cancelKey`,
+ * `cancelPrefix`, and bounded `drain` semantics so `/stop` and shutdown never leak timers or promises.
  */
 export class InboundBurstDebouncer {
   private readonly windowMs: number;
   private readonly maxWaitMs: number;
+  private readonly maxTrackedKeys: number;
   private readonly now: () => number;
   private readonly pending = new Map<string, PendingBurst>();
+  private readonly inFlight = new Set<Promise<void>>();
 
   constructor(
     private readonly onFlush: (merged: InboundMessage) => void | Promise<void>,
@@ -144,11 +155,21 @@ export class InboundBurstDebouncer {
   ) {
     this.windowMs = Math.max(0, options.windowMs ?? 600);
     this.maxWaitMs = Math.max(this.windowMs, options.maxWaitMs ?? 2500);
+    this.maxTrackedKeys = Math.max(1, options.maxTrackedKeys ?? 500);
     this.now = options.now ?? Date.now;
   }
 
-  private keyOf(msg: InboundMessage): string {
-    return `${msg.channel}:${msg.threadId}:${msg.userId}`;
+  get trackedKeyCount(): number {
+    return this.pending.size;
+  }
+
+  get inFlightCount(): number {
+    return this.inFlight.size;
+  }
+
+  keyOf(msg: InboundMessage): string {
+    const account = msg.profile?.trim() || 'default';
+    return `${msg.channel}:${account}:${msg.threadId}:${msg.userId}`;
   }
 
   private shouldBypass(msg: InboundMessage): boolean {
@@ -161,11 +182,28 @@ export class InboundBurstDebouncer {
     return false;
   }
 
+  private dispatchFlush(msg: InboundMessage): void {
+    const p = Promise.resolve()
+      .then(() => this.onFlush(msg))
+      .catch(() => {})
+      .finally(() => {
+        this.inFlight.delete(p);
+      });
+    this.inFlight.add(p);
+  }
+
   push(msg: InboundMessage): void {
     const key = this.keyOf(msg);
     if (this.shouldBypass(msg)) {
-      this.flushKey(key);
-      void this.onFlush(msg);
+      const text = (msg.text ?? '').trim();
+      const isStop = !msg.commandInterpretationSuppressed && /^\/(?:stop|cancel)\b/i.test(text);
+      if (isStop) {
+        const account = msg.profile?.trim() || 'default';
+        this.cancelPrefix(`${msg.channel}:${account}:${msg.threadId}:`);
+      } else {
+        this.flushKey(key);
+      }
+      this.dispatchFlush(msg);
       return;
     }
 
@@ -176,6 +214,12 @@ export class InboundBurstDebouncer {
       existing.timer = setTimeout(() => this.flushKey(key), this.windowMs);
       existing.timer.unref?.();
       return;
+    }
+
+    while (this.pending.size >= this.maxTrackedKeys) {
+      const oldest = this.pending.keys().next().value;
+      if (oldest === undefined) break;
+      this.flushKey(oldest);
     }
 
     const timer = setTimeout(() => this.flushKey(key), this.windowMs);
@@ -190,6 +234,27 @@ export class InboundBurstDebouncer {
     });
   }
 
+  /** Atomically cancels and drops a queued burst for `key` without invoking `onFlush`. */
+  cancelKey(key: string): number {
+    const entry = this.pending.get(key);
+    if (!entry) return 0;
+    this.pending.delete(key);
+    clearTimeout(entry.timer);
+    clearTimeout(entry.maxTimer);
+    return entry.messages.length;
+  }
+
+  /** Atomically cancels all queued bursts matching `prefix` (e.g., `channel:account:threadId:`). */
+  cancelPrefix(prefix: string): number {
+    let dropped = 0;
+    for (const key of [...this.pending.keys()]) {
+      if (key.startsWith(prefix)) {
+        dropped += this.cancelKey(key);
+      }
+    }
+    return dropped;
+  }
+
   flushKey(key: string): void {
     const entry = this.pending.get(key);
     if (!entry) return;
@@ -199,7 +264,7 @@ export class InboundBurstDebouncer {
 
     const last = entry.messages[entry.messages.length - 1]!;
     if (entry.messages.length === 1) {
-      void this.onFlush(last);
+      this.dispatchFlush(last);
       return;
     }
 
@@ -213,13 +278,41 @@ export class InboundBurstDebouncer {
       timestamp: last.timestamp,
       raw: entry.messages.map((m) => m.raw),
     };
-    void this.onFlush(merged);
+    this.dispatchFlush(merged);
   }
 
-  flushAll(): void {
-    for (const key of [...this.pending.keys()]) {
+  flushAll(): number {
+    const keys = [...this.pending.keys()];
+    for (const key of keys) {
       this.flushKey(key);
     }
+    return keys.length;
+  }
+
+  /** Flushes all pending bursts and waits up to `timeoutMs` for in-flight flush handlers to settle. */
+  async drain(timeoutMs = 5000): Promise<DebouncerDrainResult> {
+    const flushedKeys = this.flushAll();
+    if (this.inFlight.size === 0) {
+      return { settled: true, timedOut: false, flushedKeys, pendingInFlight: 0 };
+    }
+    let timedOut = false;
+    let timer: NodeJS.Timeout | undefined;
+    const timeoutPromise = new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        resolve();
+      }, Math.max(1, timeoutMs));
+      timer.unref?.();
+    });
+    await Promise.race([Promise.allSettled([...this.inFlight]), timeoutPromise]);
+    if (timer) clearTimeout(timer);
+    const pendingInFlight = this.inFlight.size;
+    return {
+      settled: pendingInFlight === 0 && !timedOut,
+      timedOut,
+      flushedKeys,
+      pendingInFlight,
+    };
   }
 
   stop(): void {

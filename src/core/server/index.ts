@@ -81,11 +81,9 @@ import { createAstRefreshJob, createLessonSynthesisJob, createMemoryCompactionJo
 import { idleStoreFromEnv } from '../runtime/idle_store.js';
 import { getImprovementStore } from '../improvement/store.js';
 import { sanitizeLogValue, registerDynamicSecretsFromEnv } from '../telemetry/log_sanitizer.js';
-import { runWithTenant } from '../tenancy/tenant_context.js';
-import { defaultRateLimiter } from './rate_limiter.js';
-import { PIPELINE_DEFAULT_TENANT_ID } from '../config/env.js';
-import { dispatchCustomRoute, loadCustomRoutes } from './routes/index.js';
-import { API_HANDLERS, APP_HEADER, NEXT, type ApiContext, type ApiDeps } from './api/index.js';
+import { createHttpRequestHandler } from './http_dispatch.js';
+import { loadCustomRoutes } from './routes/index.js';
+import { APP_HEADER, type ApiDeps } from './api/index.js';
 import { describeOutcome, describeRequest, describeRunError } from './api/describe.js';
 import { InitiativeService, ServiceError, onRunSpend, type ApprovalDecisionInput } from './initiative_service.js';
 import { staticDirectory, type AppDirectory, type HostedApp } from './app_directory.js';
@@ -123,9 +121,8 @@ import { getPresenceBus } from '../presence/bus.js';
 import { startChatPrimer } from '../channels/chat_primer.js';
 import { isPrimarySlmBusy } from '../channels/slm_dispatcher.js';
 import { getSlmScheduler } from '../models/slm_lanes.js';
-import { isLocalRequest } from './local_origin.js';
 import { getSharedDaemon } from '../daemon/index.js';
-import type { ApiAuthenticator, ApiPrincipal } from './api_auth.js';
+import type { ApiAuthenticator } from './api_auth.js';
 import { getEntity, metaRoutineStore, translateEventToThought } from '../entity/index.js';
 import { getDbDir } from '../utils/sqlite_file.js';
 
@@ -550,111 +547,19 @@ export function createServer(target: InitiativeService | HostedApps | AppDirecto
     needImprovements,
   };
 
-  const server = http.createServer(async (req, res) => {
-    try {
-      const url = new URL(req.url ?? '/', 'http://localhost');
-      const isHealthCheck = req.method === 'GET' && url.pathname === '/api/health';
-      const isGithubAuthFrame = req.method === 'GET' && url.pathname === '/api/auth/github/frame';
-      const isChannelWebhook = req.method === 'POST' && url.pathname.startsWith('/api/channels/webhook/');
-      const isDaemonWebhook = req.method === 'POST' && url.pathname === '/api/daemon/github/webhook';
-      const isExternalWebhook = isChannelWebhook || isDaemonWebhook;
-
-      // CSRF / DNS-rebinding guard: only same-machine pages may drive a server that can write files (unless external webhook)
-      let principal: ApiPrincipal | undefined;
-      if (!isExternalWebhook) {
-        if (!isLocalRequest({ host: req.headers.host, origin: req.headers.origin, 'x-forwarded-for': req.headers['x-forwarded-for'] }, req.socket.remoteAddress)) {
-          return sendJson(res, 403, { error: 'Forbidden origin' });
-        }
-        // Same-origin iframe navigations cannot attach custom headers; frame-ancestors 'self' + isLocalRequest + apiAuth protect it
-        if (!isGithubAuthFrame && req.headers[CLIENT_HEADER] !== 'ui') {
-          return sendJson(res, 403, { error: `Missing ${CLIENT_HEADER} header` });
-        }
-        // The header above is a constant any program can send; the token is what says the caller was let in
-        if (services.apiAuth) {
-          principal = await services.apiAuth.authenticate(req.headers);
-          if (!principal) {
-            return sendJson(res, 401, { error: `Missing or invalid credentials: send ${services.apiAuth.describe()}` });
-          }
-        }
-      }
-
-      // Explicit tenant binding via AsyncLocalStorage for incoming requests
-      const tenantHeader = typeof req.headers['x-pipeline-tenant-id'] === 'string' ? req.headers['x-pipeline-tenant-id'].trim() : '';
-      const tenantId = principal?.tenantId || (services.apiAuth ? PIPELINE_DEFAULT_TENANT_ID : (tenantHeader || PIPELINE_DEFAULT_TENANT_ID));
-
-      return await runWithTenant({ tenantId, userId: principal?.subject, roles: principal?.roles, principal }, async () => {
-        // Rate limiting middleware: partitioned by tenantId and userId (or client IP)
-        if (!isHealthCheck) {
-          const clientIdentifier = principal?.subject || req.socket.remoteAddress || 'anonymous';
-          const rl = await defaultRateLimiter.check(tenantId, clientIdentifier);
-          res.setHeader('X-RateLimit-Limit', defaultRateLimiter.maxRequests);
-          res.setHeader('X-RateLimit-Remaining', rl.remaining);
-          res.setHeader('X-RateLimit-Reset', rl.resetSeconds);
-          if (!rl.allowed) {
-            res.setHeader('Retry-After', rl.resetSeconds);
-            return sendJson(res, 429, {
-              error: 'Too Many Requests: Rate limit exceeded',
-              retryAfterSeconds: rl.resetSeconds,
-            });
-          }
-        }
-
-        // A person acting in the UI (starting a run, deciding, editing the board) counts as someone speaking, so quiet-hours work steps
-        // aside. Reading does not: the UI polls with GETs on a timer, and that would keep the system "busy" for as long as a tab is open.
-        // Webhooks are not the UI; the ones that carry a person's message reach the gateway, which records them itself.
-        if (!isExternalWebhook && url.pathname.startsWith('/api/') && req.method && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
-          channelsGateway?.activity.touch('http');
-        }
-
-        const route = `${req.method} ${url.pathname}`;
-
-        /** The application a request is for: the one it names, else the one holding `initiativeId`, else the default. */
-        const pick = (initiativeId?: string): HostedApp => {
-          const asked = url.searchParams.get('app') || (req.headers[APP_HEADER] as string | undefined);
-          if (asked) return directory.get(asked);
-          if (initiativeId) {
-            const holder = directory.holding(initiativeId);
-            if (holder) return holder;
-          }
-          return directory.get(directory.defaultName());
-        };
-
-        const rq: ApiContext = { req, res, url, route, pick, sendJson, sendJsonUnredacted, readJson, readJsonWithRaw, isChannelWebhook };
-        for (const handle of API_HANDLERS) {
-          if ((await handle(rq, deps)) !== NEXT) return;
-        }
-
-        // Check custom / pluggable server routes
-        const handledCustom = await dispatchCustomRoute(req, res, {
-          services,
-          directory,
-          pick,
-          sendJson,
-          sendJsonUnredacted,
-          readJson,
-          url,
-          req,
-          res,
-        });
-        if (handledCustom) return;
-
-        return sendJson(res, 404, { error: 'Not found' });
-      });
-    } catch (err: any) {
-      const status = err instanceof ServiceError ? err.status : 500;
-      if (res.headersSent) {
-        req.socket?.destroy();
-        return void res.end();
-      }
-      const body =
-        err instanceof ServiceError
-          ? { error: err.message, code: err.code, ...(err.details ? { details: err.details } : {}) }
-          : { error: err?.message ?? String(err) };
-      sendJson(res, status, body);
-      if (status === 413) res.on('finish', () => req.socket?.destroy());
-      return;
-    }
-  });
+  const server = http.createServer(
+    createHttpRequestHandler({
+      services,
+      directory,
+      deps,
+      channelsGateway,
+      clientHeader: CLIENT_HEADER,
+      sendJson,
+      sendJsonUnredacted,
+      readJson,
+      readJsonWithRaw,
+    })
+  );
 
   // The entity's whole cognitive stream (heartbeat, dreams, reflection, perception as well as run thoughts) goes to the file too
   const stopThoughtLog = logWriter ? entity.monologue.onThought((thought) => logWriter.writeThought({ ...thought, at: thought.timestamp })) : undefined;
