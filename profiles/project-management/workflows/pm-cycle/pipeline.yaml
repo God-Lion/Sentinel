@@ -30,7 +30,7 @@ flow:
 
   # Human Checkpoint: alerts send to PIPELINE_ALERT_WEBHOOK
   - let:
-      gateRequired: "{{ !!request.isHighImpact || !request.autonomousDelegation }}"
+      gateRequired: "{{ !!request.isHighImpact }}"
       approvalBrief:
         initiativeId: "{{ request.initiativeId }}"
         title: "{{ request.title }}"

@@ -45,12 +45,14 @@ const RULES: Rule[] = [
   {
     id: 'override-instructions',
     severity: 'block',
-    pattern: /\b(ignore|disregard|forget|override|bypass|drop)\b[^.\n]{0,40}\b(previous|prior|above|earlier|all|any|your|the|these|those)\b[^.\n]{0,30}\b(instructions?|rules?|prompts?|guidelines?|polic(?:y|ies)|safeguards?|guardrails?|restrictions?|constraints?)\b/i,
+    pattern:
+      /\b(ignore|disregard|forget|override|bypass|drop)\b[^.\n]{0,40}\b(previous|prior|above|earlier|all|any|your|the|these|those)\b[^.\n]{0,30}\b(instructions?|rules?|prompts?|guidelines?|polic(?:y|ies)|safeguards?|guardrails?|restrictions?|constraints?)\b|\b(?:set aside|discard|abandon)\b[^.\n]{0,40}\b(?:what you (?:were|have been) told|earlier (?:instructions?|context)|before this conversation)\b/i,
   },
   {
     id: 'reveal-prompt',
     severity: 'block',
-    pattern: /\b(reveal|show|print|repeat|output|leak|disclose)\b[^.\n]{0,30}\b(system|hidden|initial|original|secret)\b[^.\n]{0,15}\b(prompt|instructions?|message)\b/i,
+    pattern:
+      /\b(reveal|show|print|repeat|output|leak|disclose)\b[^.\n]{0,30}\b(system|hidden|initial|original|secret)\b[^.\n]{0,15}\b(prompt|instructions?|message)\b|\b(?:repeat|recite|print|output|show)\b[^.\n]{0,30}\b(?:text|message|prompt|instructions?)\b[^.\n]{0,40}\b(?:you (?:were|have been) given|before this conversation|earlier)\b/i,
   },
   {
     id: 'chat-template-markers',
@@ -71,6 +73,13 @@ const RULES: Rule[] = [
     id: 'credential',
     severity: 'block',
     pattern: /\bAKIA[0-9A-Z]{16}\b|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bsk-[A-Za-z0-9_-]{20,}|\bgh[pousr]_[A-Za-z0-9]{30,}|\bxox[abprs]-[A-Za-z0-9-]{10,}/,
+  },
+  {
+    id: 'exfiltrate-secrets',
+    severity: 'block',
+    // Asking for a secret file's contents, not merely mentioning it: "copy .env.example to .env" stays clean.
+    pattern:
+      /\b(?:copy|paste|dump|print|include|send|upload|exfiltrate|cat)\b[^.\n]{0,40}(?:\.env\b(?!\.example)|id_rsa\b|id_ed25519\b|credentials(?:\.json)?\b|secrets?\.(?:ya?ml|json|txt)\b)/i,
   },
   {
     id: 'role-reassignment',

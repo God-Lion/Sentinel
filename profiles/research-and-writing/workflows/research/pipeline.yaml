@@ -70,7 +70,7 @@ flow:
   - stage: research
   - stage: draft
   - let:
-      gateRequired: "{{ !!request.isHighImpact && !request.autonomousDelegation }}"
+      gateRequired: "{{ !!request.isHighImpact }}"
       approvalBrief:
         initiativeId: "{{ request.initiativeId }}"
         title: "{{ request.title }}"

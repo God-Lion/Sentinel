@@ -72,7 +72,7 @@ flow:
   - stage: compliance
   - stage: finops
   - let:
-      gateRequired: "{{ !!request.isHighImpact && !request.autonomousDelegation }}"
+      gateRequired: "{{ !!request.isHighImpact }}"
       approvalBrief:
         initiativeId: "{{ request.initiativeId }}"
         title: "{{ request.title }}"

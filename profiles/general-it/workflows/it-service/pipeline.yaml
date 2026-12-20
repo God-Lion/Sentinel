@@ -71,7 +71,7 @@ flow:
   - stage: access_audit
   - stage: asset_record
   - let:
-      gateRequired: "{{ !!request.isHighImpact && !request.autonomousDelegation }}"
+      gateRequired: "{{ !!request.isHighImpact }}"
       approvalBrief:
         initiativeId: "{{ request.initiativeId }}"
         title: "{{ request.title }}"

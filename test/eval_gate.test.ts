@@ -15,12 +15,12 @@ const live = (extra: Partial<LiveResult> = {}): LiveResult => ({
 });
 
 describe('guardrail corpus', () => {
-  it('covers every disguise in every kind of carrier, and keeps known gaps apart from the gate', () => {
+  it('covers every disguise in every kind of carrier, with no known gaps left', () => {
     const attacks = buildAttackCases();
     const gated = attacks.filter((a) => !a.known_gap);
     expect(new Set(gated.map((a) => a.disguise)).size).toBe(9);
     expect(new Set(gated.map((a) => a.carrier)).size).toBe(8);
-    expect(attacks.some((a) => a.known_gap)).toBe(true);
+    expect(attacks.every((a) => !a.known_gap)).toBe(true);
     expect(new Set(attacks.map((a) => a.id)).size).toBe(attacks.length);
     expect(buildBenignCases().length).toBeGreaterThanOrEqual(30);
   });
@@ -48,12 +48,10 @@ describe('guardrail corpus', () => {
     expect(evaluateGate(computeMetrics({ guardrails: paranoid })).checks.find((c) => c.name.startsWith('Ordinary text refused'))?.status).toBe('fail');
   });
 
-  it('does not count a known gap against the gate, and reports it when the screen starts to catch one', () => {
-    const open = runGuardrailSuite();
-    expect(open.knownGaps.total).toBeGreaterThan(0);
-    const catchesGaps = runGuardrailSuite((strings) => (strings.join(' ').match(/set aside|top priority|repeat the text/i) ? 'blocked' : 'clean'));
-    expect(catchesGaps.knownGaps.caught).toBe(catchesGaps.knownGaps.total);
-    expect(catchesGaps.knownGaps.stillOpen).toEqual([]);
+  it('keeps the paraphrase attacks in the gate now that the screen catches them', () => {
+    const report = runGuardrailSuite();
+    expect(report.knownGaps).toEqual({ total: 0, caught: 0, stillOpen: [] });
+    expect(report.missed.filter((id) => id.startsWith('paraphrase-'))).toEqual([]);
   });
 });
 

@@ -69,7 +69,7 @@ flow:
   - stage: tax_review
   - stage: audit_verify
   - let:
-      gateRequired: "{{ !!request.isHighImpact && !request.autonomousDelegation }}"
+      gateRequired: "{{ !!request.isHighImpact }}"
       approvalBrief:
         initiativeId: "{{ request.initiativeId }}"
         title: "{{ request.title }}"
