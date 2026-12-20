@@ -81,7 +81,7 @@ import { createAstRefreshJob, createLessonSynthesisJob, createMemoryCompactionJo
 import { idleStoreFromEnv } from '../runtime/idle_store.js';
 import { getImprovementStore } from '../improvement/store.js';
 import { sanitizeLogValue, registerDynamicSecretsFromEnv } from '../telemetry/log_sanitizer.js';
-import { createHttpRequestHandler } from './http_dispatch.js';
+import { createDrainController, createHttpRequestHandler } from './http_dispatch.js';
 import { loadCustomRoutes } from './routes/index.js';
 import { APP_HEADER, type ApiDeps } from './api/index.js';
 import { describeOutcome, describeRequest, describeRunError } from './api/describe.js';
@@ -547,12 +547,18 @@ export function createServer(target: InitiativeService | HostedApps | AppDirecto
     needImprovements,
   };
 
+  let serverRef: http.Server | undefined;
+  const drainController = createDrainController(() => {
+    serverRef?.close();
+  });
+
   const server = http.createServer(
     createHttpRequestHandler({
       services,
       directory,
       deps,
       channelsGateway,
+      drainController,
       clientHeader: CLIENT_HEADER,
       sendJson,
       sendJsonUnredacted,
@@ -560,6 +566,7 @@ export function createServer(target: InitiativeService | HostedApps | AppDirecto
       readJsonWithRaw,
     })
   );
+  serverRef = server;
 
   // The entity's whole cognitive stream (heartbeat, dreams, reflection, perception as well as run thoughts) goes to the file too
   const stopThoughtLog = logWriter ? entity.monologue.onThought((thought) => logWriter.writeThought({ ...thought, at: thought.timestamp })) : undefined;

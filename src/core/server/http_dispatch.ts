@@ -14,11 +14,62 @@ import type { AppDirectory, HostedApp } from './app_directory.js';
 import type { ChannelGateway } from '../channels/gateway.js';
 import { ServiceError } from './initiative_service.js';
 
+export interface DrainController {
+  readonly draining: boolean;
+  readonly activeRequests: number;
+  readonly startedAt: number;
+  trackRequestStart(): void;
+  trackRequestEnd(): void;
+  beginDrain(drainMs?: number): { draining: boolean; activeRequests: number; drainMs: number };
+}
+
+export function createDrainController(onDrainReady?: () => void): DrainController {
+  let draining = false;
+  let activeRequests = 0;
+  let drainTimer: ReturnType<typeof setTimeout> | undefined;
+  let drainNotified = false;
+  const startedAt = Date.now();
+
+  const notifyOnce = () => {
+    if (drainNotified) return;
+    drainNotified = true;
+    if (drainTimer) clearTimeout(drainTimer);
+    onDrainReady?.();
+  };
+
+  return {
+    get draining() { return draining; },
+    get activeRequests() { return activeRequests; },
+    get startedAt() { return startedAt; },
+    trackRequestStart() {
+      activeRequests++;
+    },
+    trackRequestEnd() {
+      activeRequests = Math.max(0, activeRequests - 1);
+      if (draining && activeRequests === 0) {
+        notifyOnce();
+      }
+    },
+    beginDrain(drainMs = 5_000) {
+      draining = true;
+      const clampedMs = Math.max(100, Math.min(60_000, Number.isFinite(drainMs) ? drainMs : 5_000));
+      if (activeRequests === 0) {
+        setImmediate(notifyOnce);
+      } else if (!drainTimer) {
+        drainTimer = setTimeout(notifyOnce, clampedMs);
+        drainTimer.unref?.();
+      }
+      return { draining: true, activeRequests, drainMs: clampedMs };
+    },
+  };
+}
+
 export interface HttpDispatchOptions {
   services: { apiAuth?: ApiAuthenticator; [key: string]: any };
   directory: AppDirectory;
   deps: ApiDeps;
   channelsGateway?: ChannelGateway;
+  drainController?: DrainController;
   clientHeader: string;
   sendJson: ApiContext['sendJson'];
   sendJsonUnredacted: ApiContext['sendJsonUnredacted'];
@@ -82,11 +133,29 @@ function handleRequestError(
 }
 
 export function createHttpRequestHandler(opts: HttpDispatchOptions): http.RequestListener {
-  const { services, directory, deps, channelsGateway, clientHeader, sendJson, sendJsonUnredacted, readJson, readJsonWithRaw } = opts;
+  const { services, directory, deps, channelsGateway, drainController, clientHeader, sendJson, sendJsonUnredacted, readJson, readJsonWithRaw } = opts;
 
   return async (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    const isAdminDrain = req.method === 'POST' && url.pathname === '/api/admin/drain';
+
+    if (drainController?.draining && !isAdminDrain) {
+      res.setHeader('Retry-After', '2');
+      return sendJson(res, 503, {
+        error: 'Server is draining for restart',
+        status: 'draining',
+        draining: true,
+        pid: process.pid,
+        activeRequests: drainController.activeRequests,
+      });
+    }
+
+    if (drainController && !isAdminDrain) {
+      drainController.trackRequestStart();
+      res.once('close', () => drainController.trackRequestEnd());
+    }
+
     try {
-      const url = new URL(req.url ?? '/', 'http://localhost');
       const isHealthCheck = req.method === 'GET' && url.pathname === '/api/health';
       const isGithubAuthFrame = req.method === 'GET' && url.pathname === '/api/auth/github/frame';
       const isChannelWebhook = req.method === 'POST' && url.pathname.startsWith('/api/channels/webhook/');
@@ -98,6 +167,20 @@ export function createHttpRequestHandler(opts: HttpDispatchOptions): http.Reques
         const auth = await authenticateRequest(req, isGithubAuthFrame, clientHeader, services.apiAuth);
         if (!auth.ok) return sendJson(res, auth.status, { error: auth.error });
         principal = auth.principal;
+      }
+
+      if (isAdminDrain) {
+        let drainMs = 5_000;
+        try {
+          const body = (await readJson(req)) as { drainMs?: number } | undefined;
+          if (typeof body?.drainMs === 'number') drainMs = body.drainMs;
+        } catch {
+          // Optional JSON body
+        }
+        const state = drainController
+          ? drainController.beginDrain(drainMs)
+          : { draining: true, activeRequests: 0, drainMs };
+        return sendJson(res, 202, { ok: true, pid: process.pid, ...state });
       }
 
       const tenantId = resolveTenantId(req, principal, Boolean(services.apiAuth));

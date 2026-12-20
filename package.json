@@ -5,7 +5,11 @@
   "type": "module",
   "main": "./dist/core/index.js",
   "types": "./dist/core/index.d.ts",
+  "bin": {
+    "agentp": "./bin/agentp.mjs"
+  },
   "scripts": {
+    "agentp": "tsx src/cli/index.ts",
     "start": "node scripts/start.mjs",
     "colab:update": "bash deploy/colab/update.sh",
     "colab:ssh": "bash deploy/colab/setup_ssh_tunnel.sh",

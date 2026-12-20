@@ -271,6 +271,14 @@ cmd_ssh() {
   exec colab ssh -s "$SESSION" -- bash -lc "cd '$REPO_DIR' 2>/dev/null || cd /content; exec bash -l"
 }
 
+cmd_doctor() {
+  run_remote_bash "set -euo pipefail; cd '$REPO_DIR' && pnpm agentp doctor --deep"
+}
+
+cmd_diagnose() {
+  run_remote_bash "set -euo pipefail; cd '$REPO_DIR' && pnpm agentp runs diagnose --latest"
+}
+
 cmd_stop() {
   require_colab_cli
   colab stop -s "$SESSION"
@@ -286,6 +294,8 @@ case "$CMD" in
   setup)         cmd_setup ;;
   start)         cmd_start ;;
   status)        cmd_status ;;
+  doctor)        cmd_doctor ;;
+  diagnose)      cmd_diagnose ;;
   ssh)           cmd_ssh ;;
   logs)          cmd_logs ;;
   switch-models) cmd_switch_models ;;

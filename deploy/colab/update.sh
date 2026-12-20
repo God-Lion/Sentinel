@@ -182,42 +182,49 @@ if [ "${FORCE_INSTALL}" -eq 1 ] || [ "${MANIFEST_CHANGED}" -eq 1 ] || [ "${DEPS_
   rm -f "${INSTALL_LOCK}"
 fi
 
+RUNTIME_OVERRIDES_FILE="${PIPELINE_RUNTIME_OVERRIDES_FILE:-${PIPELINE_DB_DIR:-${REPO_ROOT}/db}/runtime-defaults.json}"
+mkdir -p "$(dirname "${RUNTIME_OVERRIDES_FILE}")"
+
+write_runtime_override() {
+  local bucket="$1"
+  local key="$2"
+  local val="$3"
+  python3 - "${RUNTIME_OVERRIDES_FILE}" "${bucket}" "${key}" "${val}" <<'PY'
+import json, os, sys
+from datetime import datetime, timezone
+from pathlib import Path
+p, bucket, key, val = Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+data = {"version": 1, "updatedAt": "", "defaults": {}, "enforced": {}}
+if p.exists():
+    try:
+        loaded = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            data["defaults"].update(loaded.get("defaults") or {})
+            data["enforced"].update(loaded.get("enforced") or {})
+    except Exception:
+        pass
+data[bucket][key] = val
+data["updatedAt"] = datetime.now(timezone.utc).isoformat()
+tmp = p.with_suffix(".tmp")
+tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+os.replace(tmp, p)
+PY
+}
+
 ensure_env_default() {
   local key="$1"
   local val="$2"
-  local env_file="${REPO_ROOT}/.env"
-  [ -f "${env_file}" ] || return 0
-  if ! grep -Eq "^[[:space:]]*${key}=" "${env_file}"; then
-    echo "${key}=${val}" >> "${env_file}"
-    echo "✔ Added ${key}=${val} to .env"
+  write_runtime_override defaults "${key}" "${val}"
+  if [ -z "${!key:-}" ] && [ -z "$(read_env_var "${key}")" ]; then
+    export "${key}=${val}"
   fi
 }
 
 enforce_env_value() {
   local key="$1"
   local val="$2"
-  local env_file="${REPO_ROOT}/.env"
-  [ -f "${env_file}" ] || return 0
-  local cur
-  cur="$(read_env_var "${key}")"
-  if [ "${cur}" = "${val}" ]; then
-    return 0
-  fi
-  if grep -Eq "^[[:space:]]*${key}=" "${env_file}"; then
-    python3 - "${env_file}" "${key}" "${val}" <<'PY'
-import re, sys
-from pathlib import Path
-env_path, key, val = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
-lines = env_path.read_text(encoding="utf-8").splitlines()
-pat = re.compile(rf"^\s*{re.escape(key)}=")
-out = [f"{key}={val}" if pat.match(line) else line for line in lines]
-env_path.write_text("\n".join(out) + "\n", encoding="utf-8")
-PY
-    echo "✔ Enforced ${key}=${val} in .env (was: ${cur:-<empty>})"
-  else
-    echo "${key}=${val}" >> "${env_file}"
-    echo "✔ Added ${key}=${val} to .env"
-  fi
+  write_runtime_override enforced "${key}" "${val}"
+  export "${key}=${val}"
 }
 
 # Critical safety & Colab slot flags are always enforced on restart
@@ -408,8 +415,13 @@ if pgrep -f 'scripts/start\.mjs' >/dev/null 2>&1; then
 fi
 
 if [ -n "${OLD_PIDS}" ]; then
-  echo "▶ Stopping API server process(es): $(echo "${OLD_PIDS}" | tr '\n' ' ')"
-  pkill -TERM -f 'src/server/index\.ts' || true
+  echo "▶ Gracefully draining API server via agentp (fallback PIDs: $(echo "${OLD_PIDS}" | tr '\n' ' '))"
+  pnpm exec tsx src/cli/index.ts down --drain-ms 5000 >/dev/null 2>&1 || true
+  for pid in ${OLD_PIDS}; do
+    if kill -0 "${pid}" 2>/dev/null; then
+      kill -TERM "${pid}" 2>/dev/null || true
+    fi
+  done
   for _ in $(seq 1 20); do
     SURVIVING=""
     for pid in ${OLD_PIDS}; do

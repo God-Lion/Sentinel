@@ -1,0 +1,108 @@
+/**
+ * Atomic server PID + instance lease management (`<dbDir>/server.lease.json`).
+ *
+ * Replaces fragile `pkill -f` process reaping with deterministic single-owner
+ * lease files verified by PID liveness and instanceId ownership.
+ */
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { getDbDir } from '../utils/sqlite_file.js';
+
+export interface ServerLease {
+  pid: number;
+  port: number;
+  instanceId: string;
+  startedAt: string;
+  dbDir: string;
+  command?: string;
+}
+
+export interface LeaseInspection {
+  leasePath: string;
+  lease: ServerLease | null;
+  alive: boolean;
+  stale: boolean;
+}
+
+export function resolveLeaseFile(env: NodeJS.ProcessEnv = process.env): string {
+  return env.PIPELINE_LEASE_FILE?.trim() || join(getDbDir(env), 'server.lease.json');
+}
+
+export function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err: any) {
+    // EPERM means the process exists but belongs to another user/privilege level
+    if (err?.code === 'EPERM') return true;
+    return false;
+  }
+}
+
+export function readServerLease(env: NodeJS.ProcessEnv = process.env): LeaseInspection {
+  const leasePath = resolveLeaseFile(env);
+  if (!existsSync(leasePath)) {
+    return { leasePath, lease: null, alive: false, stale: false };
+  }
+  try {
+    const parsed = JSON.parse(readFileSync(leasePath, 'utf8')) as Partial<ServerLease>;
+    if (typeof parsed.pid !== 'number' || typeof parsed.port !== 'number' || typeof parsed.instanceId !== 'string') {
+      return { leasePath, lease: null, alive: false, stale: true };
+    }
+    const lease: ServerLease = {
+      pid: parsed.pid,
+      port: parsed.port,
+      instanceId: parsed.instanceId,
+      startedAt: typeof parsed.startedAt === 'string' ? parsed.startedAt : new Date(0).toISOString(),
+      dbDir: typeof parsed.dbDir === 'string' ? parsed.dbDir : getDbDir(env),
+      ...(typeof parsed.command === 'string' ? { command: parsed.command } : {}),
+    };
+    const alive = isProcessAlive(lease.pid);
+    return { leasePath, lease, alive, stale: !alive };
+  } catch {
+    return { leasePath, lease: null, alive: false, stale: true };
+  }
+}
+
+export function acquireServerLease(
+  opts: { port: number; pid?: number; instanceId?: string; command?: string; force?: boolean },
+  env: NodeJS.ProcessEnv = process.env
+): ServerLease {
+  const inspection = readServerLease(env);
+  if (inspection.lease && inspection.alive && inspection.lease.pid !== (opts.pid ?? process.pid) && !opts.force) {
+    throw new Error(
+      `Server lease already held by live PID ${inspection.lease.pid} on port ${inspection.lease.port} (${inspection.leasePath})`
+    );
+  }
+
+  const lease: ServerLease = {
+    pid: opts.pid ?? process.pid,
+    port: opts.port,
+    instanceId: opts.instanceId ?? randomUUID(),
+    startedAt: new Date().toISOString(),
+    dbDir: getDbDir(env),
+    ...(opts.command ? { command: opts.command } : {}),
+  };
+
+  mkdirSync(dirname(inspection.leasePath), { recursive: true });
+  const tmpPath = `${inspection.leasePath}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync(tmpPath, `${JSON.stringify(lease, null, 2)}\n`, 'utf8');
+  renameSync(tmpPath, inspection.leasePath);
+  return lease;
+}
+
+export function releaseServerLease(instanceId?: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  const inspection = readServerLease(env);
+  if (!existsSync(inspection.leasePath)) return false;
+  if (instanceId && inspection.lease && inspection.lease.instanceId !== instanceId) {
+    return false;
+  }
+  try {
+    rmSync(inspection.leasePath, { force: true });
+    return true;
+  } catch {
+    return false;
+  }
+}

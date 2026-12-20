@@ -16,6 +16,7 @@ import type { ScheduleStore } from '../scheduler/store.js';
 import type { WorkspaceStore } from '../workspace/store.js';
 import { captureConsole } from './console_tee.js';
 import { DailyLogWriter, resolveLogDir, resolveLogMode, resolveLogPruneHour, resolveLogRetentionDays } from './log_writer.js';
+import { acquireServerLease, releaseServerLease } from './lease.js';
 import { DEFAULT_PORT, createServer } from './index.js';
 import { InitiativeService, describeLlm } from './initiative_service.js';
 import { sharedGitHubAuthMonitor } from '../daemon/github_auth_guard.js';
@@ -98,6 +99,16 @@ export function startServer(options: StartServerOptions): http.Server {
   const restoredRoot = options.workspaces ? restoreWorkspaceRoot(options.workspaces, banner.map((b) => b.allowedRoots)) : undefined;
 
   server.listen(port, '127.0.0.1', () => {
+    const addr = server.address();
+    const boundPort = typeof addr === 'object' && addr ? addr.port : port;
+    let leaseInstanceId: string | undefined;
+    try {
+      const lease = acquireServerLease({ port: boundPort, command: process.argv.join(' '), force: true });
+      leaseInstanceId = lease.instanceId;
+      server.once('close', () => releaseServerLease(leaseInstanceId));
+    } catch {
+      // Non-fatal in read-only or ephemeral test environments
+    }
     if (restoredRoot) console.log(`Working folder: ${restoredRoot} (the folder connected last; runs without a folder of their own use it)`);
     const { provider, model } = describeLlm();
     const names = banner.map((b) => b.name).join(' + ');

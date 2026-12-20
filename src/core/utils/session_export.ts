@@ -25,7 +25,7 @@ import {
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
-import { gzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import Database from 'better-sqlite3';
 import { redactCwe532Secrets } from '../telemetry/log_sanitizer.js';
 import { DB_DIR, getDbDir } from './sqlite_file.js';
@@ -450,4 +450,208 @@ export function resolveSessionBundleFile(idOrFile: string, outputDir = resolveSe
   const fullPath = path.resolve(outputDir, fileName);
   if (!fullPath.startsWith(path.resolve(outputDir) + path.sep)) return undefined;
   return existsSync(fullPath) ? fullPath : undefined;
+}
+
+export interface BundleVerificationIssue {
+  code: 'MISSING_MANIFEST' | 'INVALID_MANIFEST' | 'FORBIDDEN_SECRET_FILE' | 'MISSING_ENTRY' | 'CHECKSUM_MISMATCH' | 'SQLITE_INTEGRITY_FAILED';
+  target: string;
+  detail: string;
+}
+
+export interface BundleVerificationResult {
+  ok: boolean;
+  filePath: string;
+  bundleId?: string;
+  archiveSha256: string;
+  entryCount: number;
+  checkedDatabases: number;
+  checkedLogs: number;
+  issues: BundleVerificationIssue[];
+}
+
+function parseTarBuffer(tar: Buffer): Map<string, Buffer> {
+  const entries = new Map<string, Buffer>();
+  let offset = 0;
+  while (offset + 512 <= tar.length) {
+    const header = tar.subarray(offset, offset + 512);
+    if (header.every((b) => b === 0)) break;
+
+    const rawName = header.subarray(0, 100).toString('utf8').replace(/\0.*$/, '');
+    const rawPrefix = header.subarray(345, 500).toString('utf8').replace(/\0.*$/, '');
+    const fullName = rawPrefix ? `${rawPrefix}/${rawName}` : rawName;
+    const sizeOctal = header.subarray(124, 136).toString('utf8').replace(/\0.*$/, '').trim();
+    const size = parseInt(sizeOctal || '0', 8);
+    if (!Number.isFinite(size) || size < 0) break;
+
+    const dataStart = offset + 512;
+    const dataEnd = dataStart + size;
+    if (dataEnd > tar.length) break;
+    if (fullName) {
+      entries.set(fullName, Buffer.from(tar.subarray(dataStart, dataEnd)));
+    }
+    const padded = Math.ceil(size / 512) * 512;
+    offset = dataStart + padded;
+  }
+  return entries;
+}
+
+function isForbiddenBundlePath(entryPath: string): boolean {
+  const norm = entryPath.replace(/\\/g, '/').replace(/^\/+/, '');
+  const base = path.posix.basename(norm);
+  if (base === '.env' || base.startsWith('.env.')) return true;
+  if (base === 'api-token' || base === 'assistant.mcp.json') return true;
+  if (/\.(key|pem)$/i.test(base)) return true;
+  if (/-(wal|shm)$/i.test(base)) return true;
+  return false;
+}
+
+/**
+ * Verifies a `.tar.gz` session bundle:
+ *  1. Confirms `manifest.json` exists and parses cleanly
+ *  2. Rejects any archived file matching `EXCLUDED_SECRET_PATTERNS`
+ *  3. Verifies SHA-256 checksums for every DB and log listed in `manifest.json`
+ *  4. Runs SQLite `PRAGMA integrity_check` on every bundled database in a temp dir
+ */
+export function verifySessionBundle(bundlePath: string): BundleVerificationResult {
+  const archiveBuf = readFileSync(bundlePath);
+  const archiveSha256 = sha256Hex(archiveBuf);
+  const tarBuf = gunzipSync(archiveBuf);
+  const entries = parseTarBuffer(tarBuf);
+  const issues: BundleVerificationIssue[] = [];
+
+  for (const name of entries.keys()) {
+    if (isForbiddenBundlePath(name)) {
+      issues.push({
+        code: 'FORBIDDEN_SECRET_FILE',
+        target: name,
+        detail: `Archive contains forbidden secret/WAL file: ${name}`,
+      });
+    }
+  }
+
+  const manifestBuf = entries.get('manifest.json');
+  if (!manifestBuf) {
+    issues.push({
+      code: 'MISSING_MANIFEST',
+      target: 'manifest.json',
+      detail: 'Archive does not contain manifest.json',
+    });
+    return {
+      ok: false,
+      filePath: bundlePath,
+      archiveSha256,
+      entryCount: entries.size,
+      checkedDatabases: 0,
+      checkedLogs: 0,
+      issues,
+    };
+  }
+
+  let manifest: SessionBundleManifest;
+  try {
+    manifest = JSON.parse(manifestBuf.toString('utf8')) as SessionBundleManifest;
+    if (manifest.version !== 1 || !Array.isArray(manifest.databases) || !Array.isArray(manifest.logs)) {
+      throw new Error('Unsupported manifest schema');
+    }
+  } catch (err) {
+    issues.push({
+      code: 'INVALID_MANIFEST',
+      target: 'manifest.json',
+      detail: err instanceof Error ? err.message : String(err),
+    });
+    return {
+      ok: false,
+      filePath: bundlePath,
+      archiveSha256,
+      entryCount: entries.size,
+      checkedDatabases: 0,
+      checkedLogs: 0,
+      issues,
+    };
+  }
+
+  let checkedDatabases = 0;
+  let checkedLogs = 0;
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'agent-pipline-bundle-verify-'));
+  try {
+    for (const dbEntry of manifest.databases) {
+      const data = entries.get(dbEntry.archivePath);
+      if (!data) {
+        issues.push({
+          code: 'MISSING_ENTRY',
+          target: dbEntry.archivePath,
+          detail: `Database listed in manifest is missing from archive`,
+        });
+        continue;
+      }
+      checkedDatabases++;
+      const actualSha = sha256Hex(data);
+      if (actualSha !== dbEntry.sha256) {
+        issues.push({
+          code: 'CHECKSUM_MISMATCH',
+          target: dbEntry.archivePath,
+          detail: `SHA-256 mismatch (expected ${dbEntry.sha256}, got ${actualSha})`,
+        });
+        continue;
+      }
+      const extracted = path.join(tmpDir, path.basename(dbEntry.name));
+      writeFileSync(extracted, data);
+      try {
+        const db = new Database(extracted, { readonly: true, fileMustExist: true });
+        try {
+          const res = db.pragma('integrity_check') as Array<{ integrity_check?: string }>;
+          const verdict = res[0]?.integrity_check ?? 'unknown';
+          if (verdict !== 'ok') {
+            issues.push({
+              code: 'SQLITE_INTEGRITY_FAILED',
+              target: dbEntry.archivePath,
+              detail: `PRAGMA integrity_check returned "${verdict}"`,
+            });
+          }
+        } finally {
+          db.close();
+        }
+      } catch (err) {
+        issues.push({
+          code: 'SQLITE_INTEGRITY_FAILED',
+          target: dbEntry.archivePath,
+          detail: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    for (const logEntry of manifest.logs) {
+      const data = entries.get(logEntry.archivePath);
+      if (!data) {
+        issues.push({
+          code: 'MISSING_ENTRY',
+          target: logEntry.archivePath,
+          detail: `Log listed in manifest is missing from archive`,
+        });
+        continue;
+      }
+      checkedLogs++;
+      const actualSha = sha256Hex(data);
+      if (actualSha !== logEntry.sha256) {
+        issues.push({
+          code: 'CHECKSUM_MISMATCH',
+          target: logEntry.archivePath,
+          detail: `SHA-256 mismatch (expected ${logEntry.sha256}, got ${actualSha})`,
+        });
+      }
+    }
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  return {
+    ok: issues.length === 0,
+    filePath: bundlePath,
+    bundleId: manifest.bundleId,
+    archiveSha256,
+    entryCount: entries.size,
+    checkedDatabases,
+    checkedLogs,
+    issues,
+  };
 }

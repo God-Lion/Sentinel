@@ -20,7 +20,7 @@
 [CmdletBinding()]
 param(
   [Parameter(Position = 0)]
-  [ValidateSet('up', 'new', 'setup', 'start', 'status', 'ssh', 'logs', 'switch-models', 'colibri', 'stop', 'help')]
+  [ValidateSet('up', 'new', 'setup', 'start', 'status', 'doctor', 'diagnose', 'ssh', 'logs', 'switch-models', 'colibri', 'stop', 'help')]
   [string]$Command = 'help',
 
   [Alias('s')]
@@ -294,6 +294,14 @@ function Cmd-Ssh {
   & colab ssh -s $Session -- bash -lc "cd '$RepoDir' 2>/dev/null || cd /content; exec bash -l"
 }
 
+function Cmd-Doctor {
+  Invoke-RemoteBash -Script "set -euo pipefail; cd '$RepoDir' && pnpm agentp doctor --deep"
+}
+
+function Cmd-Diagnose {
+  Invoke-RemoteBash -Script "set -euo pipefail; cd '$RepoDir' && pnpm agentp runs diagnose --latest"
+}
+
 function Cmd-Stop {
   Require-ColabCli
   & colab stop -s $Session
@@ -305,6 +313,8 @@ switch ($Command) {
   'setup'         { Cmd-Setup }
   'start'         { Cmd-Start }
   'status'        { Cmd-Status }
+  'doctor'        { Cmd-Doctor }
+  'diagnose'      { Cmd-Diagnose }
   'ssh'           { Cmd-Ssh }
   'logs'          { Cmd-Logs }
   'switch-models' { Cmd-SwitchModels }
