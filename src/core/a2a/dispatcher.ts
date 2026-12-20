@@ -362,10 +362,11 @@ export class A2ADispatcher {
       if (!handoffBus || !handoffReceipt) return reply;
       if (reply.kind === 'result') {
         handoffBus.notifyCompleted(handoffReceipt.jobId, reply.payload.summary || `Completed ${task.recipient} task.`);
-      } else if (reply.kind === 'pending_input') {
-        const q = (reply.payload as { questions?: string[]; message?: string }).questions?.[0]
-          ?? (reply.payload as { message?: string }).message
-          ?? 'Approval or clarification is required to continue.';
+      } else if (reply.kind === 'clarification') {
+        const q = reply.payload.questions?.[0]
+          ?? (reply.payload.awaiting
+            ? `Waiting for ${reply.payload.awaiting.type} on ${reply.payload.awaiting.initiative_id}.`
+            : 'Approval or clarification is required to continue.');
         handoffBus.notifyNeedsInput(handoffReceipt.jobId, q);
       } else if (reply.kind === 'error' && reply.payload.code !== 'cancelled') {
         handoffBus.notifyFailed(handoffReceipt.jobId, reply.payload.message);

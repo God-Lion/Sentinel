@@ -148,7 +148,7 @@ describe('Session-Bound Async Handoff & Completion Bus', () => {
         agents: [{ name: 'reconciler', description: 'Reconciles ledgers' }],
         capabilities: ['reconcile'],
         sla: { max_seconds: 30 },
-        access: { classification: 'internal', sensitive: false, allowed_principals: ['*'] },
+        access: { classification: 'internal', sensitive: false, required_roles: [], required_attributes: {}, require_approval: false },
       } as any,
     ]);
 
@@ -163,19 +163,21 @@ describe('Session-Bound Async Handoff & Completion Bus', () => {
         }),
       },
       registry: () => registry,
+      authorize: () => ({ allowed: true, classification: 'internal', requireApproval: false }),
       handoffBus: bus,
     });
 
     const task: A2ATaskMessage = {
-      protocol: 'a2a/1.0',
+      version: '1.0',
       kind: 'task',
-      task_id: 'a2a-reconcile-1',
+      task_id: 'trace-1:reconcile-1',
       trace_id: 'trace-1',
       sender: 'assistant',
       recipient: 'accounting',
       created_at: Date.now(),
       context: {
-        principal: { id: 'owner', roles: ['owner'] },
+        trace_id: 'trace-1',
+        principal: { id: 'owner', roles: ['owner'], attributes: {} },
         variables: {},
         history: [],
         constraints: { classification: 'internal', forbidden_actions: [], require_approval: false },
@@ -186,7 +188,7 @@ describe('Session-Bound Async Handoff & Completion Bus', () => {
         input: {},
         target: { mode: 'workflow' },
       },
-    };
+    } as A2ATaskMessage;
 
     // Run while NO WS client is connected -> completion is persisted once to ChatStore and buffered for replay
     const reply = await dispatcher.send(task, { conversationId: conv.id });
