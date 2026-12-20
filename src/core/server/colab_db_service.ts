@@ -62,6 +62,7 @@ export interface ColabDbParsedReport {
 
 export interface ColabDbJob {
   id: string;
+  syncEpoch: number;
   status: ColabDbJobStatus;
   mode: ColabDbSourceMode;
   startedAt: string;
@@ -74,6 +75,7 @@ export interface ColabDbJob {
 
 export interface ColabDbStatusResponse {
   enabled: boolean;
+  syncEpoch: number;
   pythonAvailable: boolean;
   pythonCommand: string | null;
   scriptPath: string;
@@ -272,6 +274,7 @@ export class ColabDbService {
   private readonly jobs = new Map<string, ColabDbJob>();
   private activeJobId: string | null = null;
   private lastJobId: string | null = null;
+  private syncEpoch = 0;
 
   constructor(options: ColabDbServiceOptions = {}) {
     this.rootDir = path.resolve(options.rootDir ?? getWorkspaceRoot());
@@ -299,6 +302,7 @@ export class ColabDbService {
     const exportable = Boolean(report) || summaryAvailable || collectBundleEntries(this.outDir).length > 0;
     return {
       enabled: isColabDbEnabled(this.env),
+      syncEpoch: this.syncEpoch,
       pythonAvailable: Boolean(pythonCommand),
       pythonCommand,
       scriptPath: this.scriptPath,
@@ -367,8 +371,10 @@ export class ColabDbService {
 
     const { mode, args } = this.buildScriptArgs(req);
     const id = `colab-db-${randomUUID().slice(0, 8)}`;
+    const epoch = ++this.syncEpoch;
     const job: ColabDbJob = {
       id,
+      syncEpoch: epoch,
       status: 'running',
       mode,
       startedAt: this.now().toISOString(),

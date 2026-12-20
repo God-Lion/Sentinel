@@ -10,6 +10,7 @@ import { sanitizeLogValue } from '../telemetry/log_sanitizer.js';
 import * as fsSync from 'fs';
 import { getActiveJournal } from './workspace_journal.js';
 import { getRunScope } from './run_scope.js';
+import { checkCapability } from '../security/trust_tiers.js';
 import { parseVerificationCommand, runVerificationCommand } from './verification_commands.js';
 import { getRequestTenant } from '../tenancy/tenant_context.js';
 import { encode, TOON_NOTE, toonIfSmaller, type ToonValue } from '../utils/toon.js';
@@ -267,7 +268,18 @@ export async function writeWorkspaceFile(
   content: string,
   rootDir?: string
 ): Promise<{ filePath: string; bytesWritten: number }> {
+  const scope = getRunScope();
+  const writeCap = checkCapability('canWriteRepo', scope);
+  if (!writeCap.allowed) {
+    throw new Error(writeCap.reason);
+  }
   const root = rootDir || getWorkspaceRoot();
+  if (scope?.workspaceRoot && path.resolve(root) !== path.resolve(scope.workspaceRoot)) {
+    const crossCap = checkCapability('canCrossRepoMutate', scope);
+    if (!crossCap.allowed) {
+      throw new Error(crossCap.reason);
+    }
+  }
   const target = resolveWorkspacePath(root, filePath);
   await assertNoSymlinkEscape(root, target);
   assertWritable(target);

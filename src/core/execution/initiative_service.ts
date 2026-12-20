@@ -25,7 +25,9 @@ import { UsageMeter, type UsageTotals } from '../telemetry/usage_meter.js';
 import { estimateDetailedCost } from '../config/model_pricing.js';
 import { costOfUsage, priceTableFromEnv } from '../config/pricing.js';
 import { runTraceCollector } from '../telemetry/trace_store.js';
+import { getDecisionReceiptStore } from '../telemetry/decision_receipts.js';
 import { formatRunScorecardLog } from '../telemetry/scorecard.js';
+import { resolveTrustTier, type TrustTier } from '../security/trust_tiers.js';
 import { runLlmAgent, type AgentRunFn } from './agent_runner.js';
 import { cleanReferenceIds, resolveReferences, withReferences, type ArtifactLookup } from './artifact_references.js';
 import { mnemoryClient } from '../memory/mnemory/client.js';
@@ -487,11 +489,14 @@ export class InitiativeService {
     let plan: RunPlanSummary | undefined;
     let report: RunReport | undefined;
 
+    const explicitTier = (initiative as { trustTier?: TrustTier }).trustTier;
+    const trustTier: TrustTier = explicitTier ?? resolveTrustTier(unattended ? 'scheduler' : 'loopback_ui');
     const scope = {
       tenantId: getRequestTenant()?.tenantId ?? PIPELINE_DEFAULT_TENANT_ID,
       initiativeId: id,
       signal: controller.signal,
       unattended,
+      trustTier,
       workspaceRoot: runRoot,
       repoPath: runRoot,
       journal: null,
@@ -673,6 +678,20 @@ export class InitiativeService {
         estimateDetailedCost(usage.snapshot()),
       );
       const finishedTrace = runTraceCollector.getTrace(initiative.initiativeId);
+      const llm = this.describeLlm();
+      getDecisionReceiptStore()?.record({
+        runId: initiative.initiativeId,
+        profile: this.profile,
+        model: `${llm.provider}/${llm.model}`,
+        trustTier: (initiative as { trustTier?: TrustTier }).trustTier ?? null,
+        gateResult: typeof gate?.passed === 'boolean' ? (gate.passed ? 'PASS' : 'FAIL') : (status ?? report?.status ?? 'unknown'),
+        artifactSummary: {
+          status: status ?? report?.status ?? 'unknown',
+          mutatedFiles: report?.mutatedFiles ?? [],
+          summary: typeof report?.summary === 'string' ? report.summary.slice(0, 240) : undefined,
+        },
+        durationMs: Date.now() - startedAt,
+      });
       console.log(
         formatRunScorecardLog(finishedTrace, {
           gatePassed: typeof gate?.passed === 'boolean' ? gate.passed : undefined,

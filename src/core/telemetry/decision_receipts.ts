@@ -6,7 +6,7 @@
  */
 import { createHash } from 'node:crypto';
 import type Database from 'better-sqlite3';
-import { DB_DIR, openDatabase } from '../utils/sqlite_file.js';
+import { getDbDir, openDatabase } from '../utils/sqlite_file.js';
 import type { TrustTier } from '../security/trust_tiers.js';
 
 export interface DecisionReceiptInput {
@@ -181,8 +181,39 @@ export class DecisionReceiptStore {
   }
 }
 
-export function decisionReceiptStoreFromEnv(env: NodeJS.ProcessEnv = process.env): DecisionReceiptStore | undefined {
+function resolveReceiptDbPath(env: NodeJS.ProcessEnv = process.env): string | undefined {
   const setting = env.PIPELINE_AUDIT_DB?.trim();
   if (setting && /^(off|0|false|no)$/i.test(setting)) return undefined;
-  return new DecisionReceiptStore(setting || `${DB_DIR}/audit.db`);
+  if (setting) return setting;
+  if (env.VITEST) return ':memory:';
+  return `${getDbDir(env)}/audit.db`;
 }
+
+export function decisionReceiptStoreFromEnv(env: NodeJS.ProcessEnv = process.env): DecisionReceiptStore | undefined {
+  const target = resolveReceiptDbPath(env);
+  return target ? new DecisionReceiptStore(target) : undefined;
+}
+
+let sharedReceiptStore: DecisionReceiptStore | null = null;
+let sharedReceiptPath: string | undefined;
+
+export function getDecisionReceiptStore(env: NodeJS.ProcessEnv = process.env): DecisionReceiptStore | undefined {
+  const target = resolveReceiptDbPath(env);
+  if (!target) {
+    closeDecisionReceiptStore();
+    return undefined;
+  }
+  if (!sharedReceiptStore || sharedReceiptPath !== target) {
+    closeDecisionReceiptStore();
+    sharedReceiptStore = new DecisionReceiptStore(target);
+    sharedReceiptPath = target;
+  }
+  return sharedReceiptStore;
+}
+
+export function closeDecisionReceiptStore(): void {
+  sharedReceiptStore?.close();
+  sharedReceiptStore = null;
+  sharedReceiptPath = undefined;
+}
+

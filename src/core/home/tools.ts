@@ -11,6 +11,7 @@
 import { FunctionTool } from '@google/adk';
 import { z } from 'zod';
 import { getRunScope } from '../runtime/run_scope.js';
+import { checkCapability } from '../security/trust_tiers.js';
 import { getHome } from './runtime.js';
 
 const NOT_CONNECTED = { status: 'UNCONFIGURED', error: 'Home Assistant is not connected. The owner sets PIPELINE_HA_URL and PIPELINE_HA_TOKEN. Say what you could not do.' };
@@ -91,6 +92,8 @@ export const homeActTool = new FunctionTool({
     const data = parseData(input.data);
     if (data && 'error' in data && typeof data.error === 'string' && Object.keys(data).length === 1) return { status: 'ERROR', error: data.error };
     const scope = getRunScope();
+    const actCap = checkCapability('canActuate', scope);
+    if (!actCap.allowed) return { status: 'REFUSED', error: actCap.reason };
     return home.actuator.request({ service: input.service, entityIds: ids, data }, { source: 'agent', tainted: Boolean(scope?.untrusted), traceId: scope?.initiativeId });
   },
 });

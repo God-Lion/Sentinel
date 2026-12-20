@@ -429,7 +429,14 @@ export class Scheduler {
     this.announce({ scheduleId: schedule.id, name: schedule.name, state: 'fired', initiativeId });
 
     const work = Promise.resolve()
-      .then(() => this.launcher.launch(schedule.app, { ...schedule.initiative, initiativeId, idempotency_key: idempotencyKey }))
+      .then(() =>
+        this.launcher.launch(schedule.app, {
+          ...schedule.initiative,
+          initiativeId,
+          idempotency_key: idempotencyKey,
+          trustTier: 'T1_AUTOMATED_JOB',
+        })
+      )
       .then(
         (report) => {
           this.finishRun(schedule.id, runId, outcomeOf(report.status), report.summary ?? report.status);

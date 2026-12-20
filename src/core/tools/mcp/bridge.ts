@@ -26,6 +26,7 @@ import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { z } from 'zod';
 import { envInt } from '../../config/env.js';
 import { getRunScope, markUntrusted } from '../../runtime/run_scope.js';
+import { checkCapability } from '../../security/trust_tiers.js';
 import { sanitizeCliArgs, sanitizeEndpoint, sanitizeString } from './sanitizer.js';
 
 export type McpAccess = 'read' | 'write' | 'act';
@@ -320,6 +321,10 @@ export class McpBridge {
     }
     if (access === 'act') {
       const scope = getRunScope();
+      const actCap = checkCapability('canActuate', scope);
+      if (!actCap.allowed) {
+        return { status: 'REFUSED', error: actCap.reason };
+      }
       if (!scope?.approvedActions?.has(actionKey(serverId, tool, args))) {
         return {
           status: 'NOT_APPROVED',

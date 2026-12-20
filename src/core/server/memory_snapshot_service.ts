@@ -68,6 +68,7 @@ export interface MemoryImportPreview {
 
 export interface MemoryImportResult {
   mode: MemoryImportMode;
+  syncEpoch: number;
   importedMemories: number;
   skippedMemories: number;
   overwrittenMemories: number;
@@ -75,6 +76,11 @@ export interface MemoryImportResult {
   skippedArtifacts: number;
   overwrittenArtifacts: number;
   backupId: string | null;
+  verifiedCounts?: {
+    memories: number;
+    artifacts: number;
+    matched: boolean;
+  };
   warnings: string[];
   errors: string[];
 }
@@ -89,6 +95,7 @@ export interface MemorySnapshotServiceOptions {
 interface PendingPreview {
   envelope: MemorySnapshotEnvelope;
   targetProfile: string;
+  syncEpoch: number;
   expiresAt: number;
   warnings: string[];
 }
@@ -231,6 +238,8 @@ export class MemorySnapshotService {
   private readonly now: () => Date;
   private readonly createPreImportBackup: (label: string) => Promise<string | null>;
   private readonly previews = new Map<string, PendingPreview>();
+  private syncEpoch = 0;
+  private commitInProgress = false;
 
   constructor(options: MemorySnapshotServiceOptions = {}) {
     this.mnemory = options.mnemory ?? defaultMnemory;
@@ -313,6 +322,7 @@ export class MemorySnapshotService {
     this.previews.set(dryRunToken, {
       envelope,
       targetProfile,
+      syncEpoch: this.syncEpoch,
       expiresAt: this.now().getTime() + PREVIEW_TTL_MS,
       warnings: [...warnings],
     });
@@ -350,6 +360,16 @@ export class MemorySnapshotService {
     if (!pending) {
       throw new ServiceError(400, 'Invalid or expired dryRunToken. Run import preview again.');
     }
+    if (pending.syncEpoch !== this.syncEpoch) {
+      this.previews.delete(options.dryRunToken);
+      throw new ServiceError(
+        409,
+        `Stale import preview (epoch ${pending.syncEpoch} vs current ${this.syncEpoch}). Run import preview again.`
+      );
+    }
+    if (this.commitInProgress) {
+      throw new ServiceError(409, 'Another memory snapshot import is currently in progress.');
+    }
     if (options.mode !== 'merge' && options.mode !== 'replace') {
       throw new ServiceError(400, `Unsupported import mode: ${String(options.mode)}. Expected "merge" or "replace".`);
     }
@@ -357,9 +377,18 @@ export class MemorySnapshotService {
       throw new ServiceError(400, 'Replace mode overwrites existing memories and requires { "confirmReplace": true }.');
     }
 
+    this.commitInProgress = true;
+    try {
     this.previews.delete(options.dryRunToken);
     const backupId = await this.createPreImportBackup(`pre-memory-import-${options.mode}`);
     const { envelope } = pending;
+
+    const [preMemories, preArtifacts] = await Promise.all([
+      this.mnemory.listMemories(),
+      this.mnemory.listArtifacts(),
+    ]);
+    const preMemoriesCount = preMemories.length;
+    const preArtifactsCount = preArtifacts.length;
 
     let importedMemories = 0;
     let skippedMemories = 0;
@@ -421,19 +450,37 @@ export class MemorySnapshotService {
       }
     }
 
+    const nextEpoch = ++this.syncEpoch;
+    const [postMemories, postArtifacts] = await Promise.all([
+      this.mnemory.listMemories(),
+      this.mnemory.listArtifacts(),
+    ]);
+    const expectedMemories = options.mode === 'replace' ? importedMemories : preMemoriesCount + importedMemories;
+    const expectedArtifacts = options.mode === 'replace' ? importedArtifacts : preArtifactsCount + importedArtifacts;
+    const countsMatched =
+      postMemories.length === expectedMemories && postArtifacts.length === expectedArtifacts;
+    const errors: string[] = [];
+    if (!countsMatched) {
+      errors.push(
+        `Post-import count mismatch: expected ${expectedMemories} memories / ${expectedArtifacts} artifacts, found ${postMemories.length} / ${postArtifacts.length}`
+      );
+    }
+
     await telemetryPipeline.archiveAuditRecord({
       runId: `mem-import-${Date.now()}`,
       tenantId: 'corporate-matrix',
       workflowName: 'MemorySnapshotImport',
       taskTree: {
         stage: 'MEMORY_IMPORT',
-        status: 'COMPLETED',
+        status: countsMatched ? 'COMPLETED' : 'COMPLETED_WITH_WARNINGS',
         mode: options.mode,
+        syncEpoch: nextEpoch,
         importedMemories,
         skippedMemories,
         overwrittenMemories,
         importedArtifacts,
         backupId,
+        countsMatched,
       },
       tokenCount: 0,
       durationMs: 0,
@@ -443,6 +490,7 @@ export class MemorySnapshotService {
 
     return {
       mode: options.mode,
+      syncEpoch: nextEpoch,
       importedMemories,
       skippedMemories,
       overwrittenMemories,
@@ -450,9 +498,17 @@ export class MemorySnapshotService {
       skippedArtifacts,
       overwrittenArtifacts,
       backupId,
+      verifiedCounts: {
+        memories: postMemories.length,
+        artifacts: postArtifacts.length,
+        matched: countsMatched,
+      },
       warnings: pending.warnings,
-      errors: [],
+      errors,
     };
+    } finally {
+      this.commitInProgress = false;
+    }
   }
 
   private pruneExpiredPreviews(): void {

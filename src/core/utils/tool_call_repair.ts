@@ -62,22 +62,29 @@ const normalizeKey = (k: string): string => k.toLowerCase().replace(/[_-]/g, '')
 function coerceScalar(value: unknown, expectedType: string | undefined): { value: unknown; changed: boolean } {
   if (!expectedType || value === null || value === undefined) return { value, changed: false };
   const t = expectedType.toLowerCase();
-  if ((t === 'number' || t === 'integer') && typeof value === 'string') {
+  if (t === 'integer' && typeof value === 'string') {
     const trimmed = value.trim();
-    if (trimmed !== '' && Number.isFinite(Number(trimmed))) {
+    if (/^-?\d+$/.test(trimmed)) {
       const n = Number(trimmed);
-      return { value: t === 'integer' ? Math.trunc(n) : n, changed: true };
+      if (Number.isSafeInteger(n)) return { value: n, changed: true };
+    }
+  }
+  if (t === 'number' && typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
+      const n = Number(trimmed);
+      if (Number.isFinite(n)) return { value: n, changed: true };
     }
   }
   if (t === 'boolean' && typeof value === 'string') {
     const lower = value.trim().toLowerCase();
-    if (lower === 'true' || lower === '1') return { value: true, changed: true };
-    if (lower === 'false' || lower === '0') return { value: false, changed: true };
+    if (lower === 'true') return { value: true, changed: true };
+    if (lower === 'false') return { value: false, changed: true };
   }
   if (t === 'string' && (typeof value === 'number' || typeof value === 'boolean')) {
     return { value: String(value), changed: true };
   }
-  if (t === 'array' && !Array.isArray(value)) {
+  if (t === 'array' && !Array.isArray(value) && typeof value === 'string' && value.trim() !== '') {
     return { value: [value], changed: true };
   }
   return { value, changed: false };
@@ -129,9 +136,11 @@ export function repairToolCallArgs(
   const errors: string[] = [];
   const props = schema?.properties;
   if (props && typeof props === 'object') {
-    const normalizedPropMap = new Map<string, string>();
+    const normalizedPropMap = new Map<string, string | null>();
     for (const propName of Object.keys(props)) {
-      normalizedPropMap.set(normalizeKey(propName), propName);
+      const norm = normalizeKey(propName);
+      // Refuse ambiguous alias mapping if two properties collapse to the same normalized key
+      normalizedPropMap.set(norm, normalizedPropMap.has(norm) ? null : propName);
     }
 
     const mapped: Record<string, unknown> = {};

@@ -1,6 +1,7 @@
 /** Observability API: run execution trace waterfalls, OTLP export, SLM savings, and shadow A/B evals. */
 import { NEXT, type ApiHandler } from './types.js';
 import { runTraceCollector, toOtlpPayload } from '../../telemetry/trace_store.js';
+import { getDecisionReceiptStore } from '../../telemetry/decision_receipts.js';
 import { computeRunScorecard } from '../../telemetry/scorecard.js';
 import { getImprovementStore } from '../../improvement/store.js';
 import { getCachedShadowReport, runShadowReplay } from '../../improvement/shadow_eval.js';
@@ -25,6 +26,16 @@ export const observabilityRoutes: ApiHandler = async (rq, deps) => {
     const traces = runTraceCollector.listTraces(window);
     const runs = getImprovementStore().recentRunsAll(window, { excludeSelfMaintenance: true });
     return sendJsonUnredacted(res, 200, { scorecard: computeRunScorecard(traces, runs, window) });
+  }
+
+  if (url.pathname === '/api/observability/receipts') {
+    if (req.method !== 'GET') return sendJson(res, 405, { error: 'Use GET' });
+    const store = getDecisionReceiptStore();
+    if (!store) return sendJsonUnredacted(res, 200, { receipts: [] });
+    const runId = url.searchParams.get('runId')?.trim() || undefined;
+    const profile = url.searchParams.get('profile')?.trim() || undefined;
+    const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 50, 500));
+    return sendJsonUnredacted(res, 200, { receipts: store.recent({ runId, profile, limit }) });
   }
 
   const traceOtlpMatch = /^\/api\/observability\/traces\/([^/]+)\/otlp$/.exec(url.pathname);
