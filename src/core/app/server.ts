@@ -12,6 +12,8 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { resolveAllowedRoots } from '../server/allowed_roots.js';
 import { DEFAULT_PORT, startServer } from '../server/index.js';
+import { getSharedHandoffBus } from '../chat/handoff_bus.js';
+import { checkpointDatabase, getDbDir } from '../utils/sqlite_file.js';
 import { ProfileManager, type ProfileManagerOptions } from '../server/profile_manager.js';
 import type { SuspendedRunDB } from '../server/suspended_runs.js';
 import type { ScheduleStore } from '../scheduler/store.js';
@@ -29,8 +31,20 @@ import type { Application } from './application.js';
 
 type AnyApplication = Application<InitiativeLike, RunReport, RunPlanSummary>;
 
+/** Flushes active handoff jobs and checkpoints core session WAL files during graceful server drain. */
+export async function flushSessionStateOnDrain(signal?: AbortSignal): Promise<void> {
+  if (!signal?.aborted) {
+    await getSharedHandoffBus().waitForIdle(1_000).catch(() => undefined);
+  }
+  const dbDir = getDbDir();
+  for (const name of ['board.db', 'chat.db', 'run_state.db', 'schedules.db']) {
+    if (signal?.aborted) break;
+    checkpointDatabase(resolve(dbDir, name), 'PASSIVE');
+  }
+}
+
 /** `suspendedRuns` keeps the runs waiting for an approval decision across restarts; without it they live in memory only. */
-export function startApplicationServer(apps: AnyApplication[], options: { suspendedRuns?: SuspendedRunDB; schedules?: ScheduleStore; board?: BoardStore; preferences?: PreferenceStore; workspaces?: WorkspaceStore; channels?: ChannelGateway; apiAuth?: ApiAuthenticator } = {}): http.Server {
+export function startApplicationServer(apps: AnyApplication[], options: { suspendedRuns?: SuspendedRunDB; schedules?: ScheduleStore; board?: BoardStore; preferences?: PreferenceStore; workspaces?: WorkspaceStore; channels?: ChannelGateway; apiAuth?: ApiAuthenticator; onDrain?: (signal: AbortSignal) => Promise<void> | void } = {}): http.Server {
   if (apps.length === 0) throw new Error('startApplicationServer needs at least one application');
   if (new Set(apps.map((app) => app.id)).size !== apps.length) {
     throw new Error(`Application ids must be unique (got: ${apps.map((app) => app.id).join(', ')})`);
@@ -65,6 +79,7 @@ export function startApplicationServer(apps: AnyApplication[], options: { suspen
     workspaces: options.workspaces,
     channels: options.channels,
     apiAuth: options.apiAuth,
+    onDrain: options.onDrain ?? flushSessionStateOnDrain,
   });
 }
 
@@ -73,7 +88,7 @@ export function startApplicationServer(apps: AnyApplication[], options: { suspen
  * edited after startup (see `ProfileManager`). `names` restricts the hosted set and orders it; the first is the default.
  * A profile is built when it is first used, so a broken one is reported then, not at startup.
  */
-export function startProfileServer(options: ProfileManagerOptions & { port?: number; schedules?: ScheduleStore; board?: BoardStore; preferences?: PreferenceStore; workspaces?: WorkspaceStore; channels?: ChannelGateway; apiAuth?: ApiAuthenticator } = {}): http.Server {
+export function startProfileServer(options: ProfileManagerOptions & { port?: number; schedules?: ScheduleStore; board?: BoardStore; preferences?: PreferenceStore; workspaces?: WorkspaceStore; channels?: ChannelGateway; apiAuth?: ApiAuthenticator; onDrain?: (signal: AbortSignal) => Promise<void> | void } = {}): http.Server {
   if (options.only) {
     if (new Set(options.only).size !== options.only.length) throw new Error(`Application named twice: ${options.only.join(', ')}`);
     const available = [...discoverProfiles(options.roots).profiles.keys()];
@@ -124,6 +139,7 @@ export function startProfileServer(options: ProfileManagerOptions & { port?: num
     workspaces: options.workspaces,
     channels: options.channels,
     apiAuth: options.apiAuth,
+    onDrain: options.onDrain ?? flushSessionStateOnDrain,
     port: options.port ??Number(process.env.SERVER_PORT || process.env[`${primaryPrefix}_SERVER_PORT`] || DEFAULT_PORT),
   });
   // The runtime's timer and stores end with the server

@@ -16,7 +16,8 @@ import type { ScheduleStore } from '../scheduler/store.js';
 import type { WorkspaceStore } from '../workspace/store.js';
 import { captureConsole } from './console_tee.js';
 import { DailyLogWriter, resolveLogDir, resolveLogMode, resolveLogPruneHour, resolveLogRetentionDays } from './log_writer.js';
-import { acquireServerLease, releaseServerLease } from './lease.js';
+import { acquireServerLease, releaseServerLease, sweepStaleServerLease } from './lease.js';
+import { assertProductionSecurityBoundaries } from '../security/provenance.js';
 import { DEFAULT_PORT, createServer } from './index.js';
 import { InitiativeService, describeLlm } from './initiative_service.js';
 import { sharedGitHubAuthMonitor } from '../daemon/github_auth_guard.js';
@@ -94,7 +95,11 @@ export async function runBoundedDrain(
 
 /** Listens on loopback with the daily log writer attached, and prints what it is serving. */
 export function startServer(options: StartServerOptions): http.Server {
+  assertProductionSecurityBoundaries();
   registerDynamicSecretsFromEnv();
+  if (process.env.NODE_ENV !== 'test') {
+    sweepStaleServerLease();
+  }
   if (options.preferences) {
     usePreferenceStore(options.preferences);
   }

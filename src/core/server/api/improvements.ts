@@ -1,6 +1,7 @@
 /** Proposed changes to agents, for a person to approve. */
 import { NEXT, type ApiHandler } from './types.js';
-import { admitStateWrite, normalizeProvenance } from '../../security/provenance.js';
+import { admitStateWrite, isProductionMode, normalizeProvenance, type WriteProvenance } from '../../security/provenance.js';
+import { getRequestTenant } from '../../tenancy/tenant_context.js';
 
 export const improvementRoutes: ApiHandler = async (rq, deps) => {
   const { req, res, url, route, sendJson, sendJsonUnredacted, readJson } = rq;
@@ -35,12 +36,21 @@ export const improvementRoutes: ApiHandler = async (rq, deps) => {
     const body = (await readJson(req)) ?? {};
     const decidedBy = typeof body.decidedBy === 'string' && body.decidedBy.trim() ? body.decidedBy.trim() : undefined;
     const note = typeof body.note === 'string' ? body.note : undefined;
+    const tenantCtx = getRequestTenant();
+    let provenance: WriteProvenance | undefined;
     if (action === 'apply' || action === 'approve') {
-      const provenance = normalizeProvenance(
+      if (action === 'apply' && body.skipQualityGate === true && isProductionMode()) {
+        return sendJson(res, 403, { error: 'skipQualityGate is forbidden in production mode.' });
+      }
+      // Never trust client-supplied `verified`: derive verification strictly from server-authenticated principal (or non-prod dev mode).
+      const verified = Boolean(tenantCtx?.principal) || !isProductionMode();
+      provenance = normalizeProvenance(
         {
           origin: typeof body.origin === 'string' ? (body.origin as any) : 'external_user',
-          verified: body.verified !== false,
-          actor: decidedBy ?? 'operator',
+          verified,
+          actor: tenantCtx?.userId ?? decidedBy ?? 'operator',
+          principalSubject: tenantCtx?.userId,
+          tenantId: tenantCtx?.tenantId,
         },
         'external_user'
       );
@@ -51,7 +61,7 @@ export const improvementRoutes: ApiHandler = async (rq, deps) => {
     }
     const proposal =
       action === 'apply'
-        ? await improvements.applyProposal(id, { decidedBy, note, autoRestart: body.autoRestart === true, skipQualityGate: body.skipQualityGate === true })
+        ? await improvements.applyProposal(id, { decidedBy, note, autoRestart: body.autoRestart === true, skipQualityGate: body.skipQualityGate === true, provenance })
         : action === 'approve'
           ? improvements.approve(id, decidedBy, note)
           : action === 'reject'

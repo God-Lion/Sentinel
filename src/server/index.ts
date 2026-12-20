@@ -11,6 +11,7 @@ import { runAsEntry, startProfileServer } from '../core/app/server.js';
 import { suspendedRunsFromEnv } from '../core/server/suspended_runs.js';
 import { lessonStoreFromEnv, useLessonStore } from '../core/memory/lessons.js';
 import { apiAuthFromEnv } from '../core/server/api_auth.js';
+import { assertProductionSecurityBoundaries } from '../core/security/provenance.js';
 import { auditStoreFromEnv } from '../core/telemetry/audit_store.js';
 import { mnemoryClient } from '../core/memory/mnemory/client.js';
 import { mnemoryStoreFromEnv } from '../core/memory/mnemory/store.js';
@@ -44,6 +45,7 @@ export function channelsFromEnv(): ChannelGateway | undefined {
 }
 
 export async function main(names: readonly string[] = process.argv.length > 2 ? process.argv.slice(2) : listed) {
+  assertProductionSecurityBoundaries();
   await ensureLmsReady();
   useLessonStore(lessonStoreFromEnv());
   useImprovementStore(improvementStoreFromEnv());
@@ -57,12 +59,22 @@ export async function main(names: readonly string[] = process.argv.length > 2 ? 
     .backfillEngine()
     .then((r) => r.engine && r.copied + r.failed > 0 && console.log(`[Mnemory] backfilled ${r.copied}/${r.total} memories into the engine${r.failed ? ` (${r.failed} failed)` : ''}`))
     .catch((err) => console.warn(`[Mnemory] backfill skipped: ${err?.message ?? err}`));
+  const board = boardStoreFromEnv();
+  if (board) {
+    const sweep = board.sweepOrphanedRuns();
+    if (sweep.recoveredTasks.length > 0 || sweep.expiredLeases > 0) {
+      console.warn(
+        `[StartupSweep] Recovered ${sweep.recoveredTasks.length} orphaned task(s) (${sweep.failedTasks.length} failed), ` +
+          `interrupted ${sweep.interruptedRuns} open run(s), pruned ${sweep.expiredLeases} expired lease(s).`
+      );
+    }
+  }
   return startProfileServer({
     apiAuth: apiAuthFromEnv(),
     only: names.length > 0 ? names : undefined,
     suspendedRuns: suspendedRunsFromEnv(),
     schedules: scheduleStoreFromEnv(),
-    board: boardStoreFromEnv(),
+    board,
     preferences: prefStore,
     workspaces: workspaceStoreFromEnv(),
     channels: channelsFromEnv(),
