@@ -14,7 +14,7 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { extractTaskIdFromBranch, isProbeBranch } from '../execution/git_attribution.js';
+import { SANDBOX_INTEGRATION_BRANCH, SANDBOX_NAMESPACE, extractTaskIdFromBranch, isProbeBranch } from '../execution/git_attribution.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -67,11 +67,38 @@ async function removeWorktreeFolder(repoRoot: string, worktreePath: string): Pro
   });
 }
 
-/** Creates the worktree on a new branch from the current commit, with the dependencies linked. */
-export async function createWorktree(repoRoot: string, worktreePath: string, branch: string): Promise<Worktree> {
+/** Creates the worktree on a new branch from the current commit (or `baseRef`), with the dependencies linked. */
+export async function createWorktree(
+  repoRoot: string,
+  worktreePath: string,
+  branch: string,
+  options: { baseRef?: string } = {}
+): Promise<Worktree> {
   await clearLeftovers(repoRoot, worktreePath, branch);
-  await git(repoRoot, 'worktree', 'add', '-b', branch, worktreePath);
+  const args = ['worktree', 'add', '-b', branch, worktreePath];
+  if (options.baseRef) args.push(options.baseRef);
+  await git(repoRoot, ...args);
   return { repoRoot, path: worktreePath, branch, dependenciesLinked: await linkDependencies(repoRoot, worktreePath) };
+}
+
+/**
+ * The sandbox integration branch a run can start from, if it exists: the local one first, then `origin`'s.
+ * It never fetches: a stale sandbox is the caller's decision (an explicit sync), not a silent network call.
+ */
+export async function resolveSandboxBase(repoRoot: string): Promise<string | undefined> {
+  const candidates: Array<[string, string]> = [
+    [`refs/heads/${SANDBOX_INTEGRATION_BRANCH}`, SANDBOX_INTEGRATION_BRANCH],
+    [`refs/remotes/origin/${SANDBOX_INTEGRATION_BRANCH}`, `origin/${SANDBOX_INTEGRATION_BRANCH}`],
+  ];
+  for (const [ref, name] of candidates) {
+    try {
+      await git(repoRoot, 'rev-parse', '--verify', '--quiet', ref);
+      return name;
+    } catch {
+      // try the next ref
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -140,8 +167,9 @@ export interface ReapWorktreesResult {
 }
 
 /**
- * Reaps orphaned `.pipeline/worktrees/run-*` directories and empty `agent/task-*` branches left behind by
- * crashed or killed runs. Active tasks in `activeTaskIds` are skipped, and any branch with commits ahead of
+ * Reaps orphaned `.pipeline/worktrees/run-*` directories and empty `agent/task-*`, `agent/<profile>/...` and
+ * `dev/agents/sandbox/*` run branches left behind by crashed or killed runs. The sandbox integration branch
+ * itself is never touched. Active tasks in `activeTaskIds` are skipped, and any branch with commits ahead of
  * `HEAD` is preserved so unpushed work is never lost.
  */
 export async function reapOrphanedWorktrees(
@@ -182,12 +210,14 @@ export async function reapOrphanedWorktrees(
   }
 
   try {
-    const { stdout } = await git(resolvedRoot, 'branch', '--list', 'agent/*', 'probe/*', '--format=%(refname:short)');
+    const { stdout } = await git(resolvedRoot, 'branch', '--list', 'agent/*', 'probe/*', `${SANDBOX_NAMESPACE}/*`, '--format=%(refname:short)');
     const branches = stdout
       .split(/\r?\n/)
       .map((b) => b.trim())
       .filter(Boolean);
     for (const branch of branches) {
+      // The shared integration branch is not a run's leftovers: never reap it.
+      if (branch === SANDBOX_INTEGRATION_BRANCH) continue;
       const taskId = extractTaskIdFromBranch(branch);
       if (active.has(taskId)) continue;
       try {

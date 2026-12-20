@@ -55,10 +55,62 @@ export function isProbeBranch(branch: string | undefined): boolean {
   return isEphemeralProbeId(leaf.replace(/^task-/i, ''));
 }
 
+/**
+ * The quarantined namespace agents branch under. It is a namespace, not a branch: git cannot have both
+ * `dev/agents/sandbox` and `dev/agents/sandbox/<id>` as refs (a ref is either a file or a directory), so the
+ * shared integration branch is `dev/agents/sandbox/integration` and runs get `dev/agents/sandbox/<taskId>`.
+ */
+export const SANDBOX_NAMESPACE = 'dev/agents/sandbox';
+
+/** The shared branch runs merge into (serialized by the engine; never pushed to directly by an agent). */
+export const SANDBOX_INTEGRATION_BRANCH = `${SANDBOX_NAMESPACE}/integration`;
+
+/** True for anything inside the sandbox namespace, including the integration branch. */
+export function isSandboxBranch(branch: string | undefined): boolean {
+  if (!branch) return false;
+  return branch.trim().startsWith(`${SANDBOX_NAMESPACE}/`);
+}
+
+/** True for a run's own branch under the sandbox (not the integration branch itself). */
+export function isSandboxRunBranch(branch: string | undefined): boolean {
+  const trimmed = branch?.trim();
+  return !!trimmed && trimmed.startsWith(`${SANDBOX_NAMESPACE}/`) && trimmed !== SANDBOX_INTEGRATION_BRANCH;
+}
+
+/** A run branch in the sandbox: `dev/agents/sandbox/<taskId>[-<runId>]`. The task id keeps its case; only the run suffix is slugified. */
+export function formatSandboxBranch(input: { taskId: string; runId?: string }): string {
+  const task = input.taskId.trim().replace(/[^A-Za-z0-9._-]+/g, '-') || 'task';
+  const run = input.runId ? `-${slugifyGitSegment(input.runId, 'run')}` : '';
+  return `${SANDBOX_NAMESPACE}/${task}${run}`;
+}
+
+/** Branches an agent must never write to directly, whatever the command. */
+export function isProtectedIntegrationBranch(branch: string | undefined): boolean {
+  if (!branch) return false;
+  const trimmed = branch.trim();
+  return /^(?:main|master|trunk)$/i.test(trimmed) || /^release\//i.test(trimmed) || /^hotfix\//i.test(trimmed);
+}
+
+/**
+ * Why an agent may not write `branch` for `action`, or undefined when it may. Pure policy: callers decide how to
+ * raise it (a ServiceError in the engine, a refusal in a tool). Probe branches stay allowed for synthetic runs.
+ */
+export function branchWriteViolation(branch: string | undefined, action: 'create' | 'merge' | 'push' | 'delete' = 'create'): string | undefined {
+  const trimmed = branch?.trim();
+  if (!trimmed) return `Refusing to ${action}: the branch name is empty.`;
+  if (isProtectedIntegrationBranch(trimmed)) {
+    return `Refusing to ${action} protected branch \`${trimmed}\`: agents work under \`${SANDBOX_NAMESPACE}\`.`;
+  }
+  if (isProbeBranch(trimmed) || isSandboxBranch(trimmed)) return undefined;
+  return `Refusing to ${action} \`${trimmed}\`: agent branches live under \`${SANDBOX_NAMESPACE}\`.`;
+}
+
 /** True when a branch is a valid, scoped agent work branch (and never a probe branch). */
 export function isScopedAgentBranch(branch: string | undefined): boolean {
   if (!branch || isProbeBranch(branch)) return false;
   const trimmed = branch.trim();
+  // Sandbox run branches: dev/agents/sandbox/<taskId>[-<runId>]
+  if (isSandboxRunBranch(trimmed)) return true;
   // Legacy: agent/task-<id>
   if (/^agent\/task-[^/\s]+$/i.test(trimmed)) return true;
   // Attributed: agent/<profile>/<agent-slug>/<task-id>
@@ -66,13 +118,19 @@ export function isScopedAgentBranch(branch: string | undefined): boolean {
   return false;
 }
 
-/** Extracts the task id from either `agent/task-<id>`, `agent/<profile>/<agent>/<id>`, or `probe/<id>`. */
+/** Extracts the task id from `dev/agents/sandbox/<id>`, `agent/task-<id>`, `agent/<profile>/<agent>/<id>`, or `probe/<id>`. */
 export function extractTaskIdFromBranch(branch: string): string {
   const trimmed = branch.trim();
   if (/^agent\/task-/i.test(trimmed)) return trimmed.replace(/^agent\/task-/i, '');
   if (/^probe\//i.test(trimmed)) return trimmed.replace(/^probe\//i, '');
   const parts = trimmed.split('/');
-  return parts[parts.length - 1] ?? trimmed;
+  const leaf = parts[parts.length - 1] ?? trimmed;
+  if (isSandboxRunBranch(trimmed)) {
+    // A run branch may carry a run suffix, but a task id is the TASK-<alnum> prefix.
+    const taskId = /^(TASK-[A-Z0-9]+)/i.exec(leaf)?.[1];
+    if (taskId) return taskId;
+  }
+  return leaf;
 }
 
 /**

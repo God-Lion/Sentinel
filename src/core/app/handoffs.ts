@@ -10,7 +10,97 @@
  */
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { parseLooseJson } from '../utils/loose_json.js';
 import type { OutputSchema } from '../pipelines/engine.js';
+
+interface CoercionIssue {
+  code?: string;
+  expected?: string;
+  path?: Array<string | number>;
+  values?: unknown[];
+}
+
+function coerceText(value: unknown): unknown {
+  if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') return String(value);
+  if (Array.isArray(value)) return value.map((item) => (typeof item === 'string' ? item : String(item))).join('\n');
+  return value;
+}
+
+function coerceArrayValue(value: unknown): unknown {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith('[')) {
+      const parsed = parseLooseJson(trimmed);
+      if (parsed.ok && Array.isArray(parsed.value)) return parsed.value;
+    }
+    const lines = trimmed
+      .split(/\r?\n/)
+      .map((line) => line.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').trim())
+      .filter(Boolean);
+    return lines.length > 1 ? lines : [trimmed];
+  }
+  if (value && typeof value === 'object' && !Array.isArray(value)) return Object.values(value);
+  return value;
+}
+
+function coerceObjectValue(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  const parsed = parseLooseJson(value.trim());
+  if (parsed.ok && parsed.value && typeof parsed.value === 'object' && !Array.isArray(parsed.value)) return parsed.value;
+  return value;
+}
+
+function coerceScalar(value: unknown, issue: CoercionIssue): unknown {
+  if (issue.code === 'invalid_value' && Array.isArray(issue.values) && typeof value === 'string') {
+    const match = issue.values.find((v) => typeof v === 'string' && v.toLowerCase() === value.trim().toLowerCase());
+    return match ?? value;
+  }
+  if (issue.code !== 'invalid_type') return value;
+  if (issue.expected === 'string') return coerceText(value);
+  if (issue.expected === 'number') {
+    if (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))) return Number(value);
+    return value;
+  }
+  if (issue.expected === 'boolean' && typeof value === 'string') {
+    const text = value.trim().toLowerCase();
+    if (text === 'true' || text === 'yes' || text === '1') return true;
+    if (text === 'false' || text === 'no' || text === '0') return false;
+    return value;
+  }
+  if (issue.expected === 'array') return coerceArrayValue(value);
+  if (issue.expected === 'object') return coerceObjectValue(value);
+  return value;
+}
+
+function coerceAtPath(root: unknown, path: Array<string | number>, issue: CoercionIssue): unknown {
+  if (path.length === 0) return coerceScalar(root, issue);
+  const [head, ...rest] = path;
+  if (Array.isArray(root)) {
+    const index = Number(head);
+    if (!Number.isInteger(index) || index < 0 || index >= root.length) return root;
+    const next = root.slice();
+    next[index] = coerceAtPath(root[index], rest, issue);
+    return next;
+  }
+  if (root && typeof root === 'object') {
+    const key = String(head);
+    if (!(key in root)) return root;
+    const record = root as Record<string, unknown>;
+    return { ...record, [key]: coerceAtPath(record[key], rest, issue) };
+  }
+  return root;
+}
+
+/** Applies deterministic primitive/collection coercions only where Zod reported a type or enum mismatch. */
+function coerceByZodIssues(value: unknown, issues: readonly CoercionIssue[]): unknown {
+  let working = value;
+  for (const issue of issues) {
+    if (issue.code !== 'invalid_type' && issue.code !== 'invalid_value') continue;
+    working = coerceAtPath(working, issue.path ?? [], issue);
+  }
+  return working;
+}
 
 /** Turns a Zod schema into what the engine needs: a JSON Schema for the agent and a check for its reply. */
 export function defineOutputSchema(schema: z.ZodType): OutputSchema {
@@ -19,11 +109,25 @@ export function defineOutputSchema(schema: z.ZodType): OutputSchema {
   return {
     jsonSchema,
     check(value) {
-      const parsed = schema.safeParse(value);
-      if (parsed.success) return { ok: true, value: parsed.data };
+      const first = schema.safeParse(value);
+      if (first.success) return { ok: true, value: first.data };
+      let issues = first.error.issues as CoercionIssue[];
+      let current = value;
+      for (let pass = 0; pass < 2; pass++) {
+        const coerced = coerceByZodIssues(current, issues);
+        if (coerced === current) break;
+        current = coerced;
+        const parsed = schema.safeParse(current);
+        if (parsed.success) return { ok: true, value: parsed.data };
+        issues = parsed.error.issues as CoercionIssue[];
+      }
       return {
         ok: false,
-        issues: parsed.error.issues.map((issue) => `${issue.path.length ? issue.path.join('.') : '(reply)'}: ${issue.message}`),
+        issues: issues.map((issue) => {
+          const text = (issue as unknown as { message?: string }).message ?? 'invalid';
+          const path = issue.path ?? [];
+          return `${path.length ? path.join('.') : '(reply)'}: ${text}`;
+        }),
       };
     },
   };

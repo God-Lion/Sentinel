@@ -4,7 +4,7 @@ import { promisify } from 'util';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
-import { commitStaged, createWorktree, hasStagedChanges, reapOrphanedWorktrees, removeWorktree, stageChanges } from '../src/core/runtime/worktree.js';
+import { commitStaged, createWorktree, hasStagedChanges, reapOrphanedWorktrees, removeWorktree, resolveSandboxBase, stageChanges } from '../src/core/runtime/worktree.js';
 import { buildGitPushArgs, resolveGitHubToken } from '../src/core/execution/pr_lifecycle.js';
 
 const run = promisify(execFile);
@@ -68,6 +68,30 @@ describe('the ephemeral worktree', () => {
     expect(await exists(path.join(wt, 'a.txt'))).toBe(true);
     expect(await removeWorktree(again, { keepBranch: false })).toEqual([]);
     expect(await git(repo, 'branch', '--list', 'agent/*')).toBe('');
+  });
+
+  it('bases a run on the sandbox integration branch when it exists, and never fetches to find it', async () => {
+    expect(await resolveSandboxBase(repo)).toBeUndefined();
+
+    await git(repo, 'branch', 'dev/agents/sandbox/integration');
+    expect(await resolveSandboxBase(repo)).toBe('dev/agents/sandbox/integration');
+    await git(repo, 'update-ref', '-d', 'refs/heads/dev/agents/sandbox/integration');
+
+    const sha = await git(repo, 'rev-parse', 'HEAD');
+    await git(repo, 'update-ref', 'refs/remotes/origin/dev/agents/sandbox/integration', sha);
+    expect(await resolveSandboxBase(repo)).toBe('origin/dev/agents/sandbox/integration');
+  });
+
+  it('starts the worktree from the sandbox base, so the run sees what already landed there', async () => {
+    await git(repo, 'checkout', '-q', '-b', 'dev/agents/sandbox/integration');
+    await fs.writeFile(path.join(repo, 'landed.txt'), 'landed\n');
+    await git(repo, 'add', '-A');
+    await git(repo, 'commit', '-q', '-m', 'sandbox work');
+    await git(repo, 'checkout', '-q', 'main');
+
+    const tree = await createWorktree(repo, wt, 'dev/agents/sandbox/TASK-1', { baseRef: 'dev/agents/sandbox/integration' });
+    expect(await fs.readFile(path.join(wt, 'landed.txt'), 'utf8')).toContain('landed');
+    await removeWorktree(tree, { keepBranch: false });
   });
 
   it('does not commit the link in a repository that does not ignore node_modules', async () => {
@@ -191,6 +215,16 @@ describe('the ephemeral worktree', () => {
     expect(await exists(path.join(repo, 'node_modules', 'dep', 'index.js'))).toBe(true);
 
     await removeWorktree(activeTree, { keepBranch: false });
+  });
+
+  it('reaps sandbox run branches but never the sandbox integration branch', async () => {
+    await git(repo, 'branch', 'dev/agents/sandbox/integration');
+    await git(repo, 'branch', 'dev/agents/sandbox/TASK-ORPHAN-2');
+
+    const reaped = await reapOrphanedWorktrees(repo);
+    expect(reaped.removedBranches).toContain('dev/agents/sandbox/TASK-ORPHAN-2');
+    expect(reaped.removedBranches).not.toContain('dev/agents/sandbox/integration');
+    expect(await git(repo, 'branch', '--list', 'dev/agents/sandbox/integration')).toContain('integration');
   });
 
   it('reaps ephemeral probe branches even when they have commits while preserving attributed task branches with commits', async () => {

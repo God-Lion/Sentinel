@@ -101,7 +101,7 @@ export async function validatePrPreconditions(input: {
     return { ok: false, reason: `refusing PR from ephemeral probe/synthetic branch "${branch}"` };
   }
   if (!isScopedAgentBranch(branch)) {
-    return { ok: false, reason: `refusing PR from non-scoped branch "${branch}" (expected agent/task-... or agent/<profile>/<agent>/<id>)` };
+    return { ok: false, reason: `refusing PR from non-scoped branch "${branch}" (expected agent/task-..., agent/<profile>/<agent>/<id>, or dev/agents/sandbox/<id>)` };
   }
   try {
     const status = await runCmd('git', ['status', '--porcelain'], runRoot);

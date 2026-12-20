@@ -2,9 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getEntity } from '../src/core/entity/index.js';
 import { handleSlashCommand } from '../src/core/channels/commands.js';
 import { SensoryResponder } from '../src/core/channels/sensory_responder.js';
-import { guardUnbackedExecutionClaim } from '../src/core/channels/reply_pipeline.js';
+import { guardUnbackedExecutionClaim, statusContradictions } from '../src/core/channels/reply_pipeline.js';
 import { BoardService, useBoardService } from '../src/core/board/service.js';
 import { BoardStore } from '../src/core/board/store.js';
+import { FakeLauncher } from './support/fake_launcher.js';
 
 describe('status vitals & execution claim grounding', () => {
   afterEach(() => {
@@ -74,5 +75,66 @@ describe('status vitals & execution claim grounding', () => {
 
     const backed = `I have queued the task (${task.id}) on the board.`;
     expect(guardUnbackedExecutionClaim(backed, board)).toBe(backed);
+  });
+});
+
+describe('a reply cannot contradict the board receipt', () => {
+  const setup = () => {
+    const store = new BoardStore(':memory:');
+    const launcher = new FakeLauncher();
+    const board = new BoardService({ store, launcher, now: () => Date.parse('2026-12-20T10:00:00Z'), log: () => undefined });
+    const task = board.create('godlion', { description: 'Add a health endpoint', assignee: { kind: 'team' } });
+    return { board, launcher, task };
+  };
+
+  it('corrects "nothing is running" while a run is active, naming the run', () => {
+    const { board, task } = setup();
+    board.run(task.id);
+    expect(board.get(task.id).status).toBe('running');
+
+    const guarded = guardUnbackedExecutionClaim('Nothing was queued and nothing is running.', board);
+    expect(guarded).toContain('1 run(s) are active right now');
+    expect(guarded).toContain(task.id);
+    expect(guarded).not.toContain('Active Runs: 0');
+  });
+
+  it('corrects a made-up Active Runs count', () => {
+    const { board } = setup();
+    expect(statusContradictions('Active Runs: 3', board)).toEqual(['Correction: the board shows 0 active run(s), not 3.']);
+    expect(statusContradictions('Active Runs: 0', board)).toEqual([]);
+  });
+
+  it('corrects a task described as running when the board says it failed', async () => {
+    const { board, launcher, task } = setup();
+    board.run(task.id);
+    launcher.finish(task.id, {
+      report: { status: 'FAILED_EXECUTION', summary: 'npm test failed', mutatedFiles: ['src/health.ts'], qualityGateResult: { passed: false } } as any,
+    });
+    await board.settled();
+    expect(board.get(task.id).status).toBe('failed');
+
+    const guarded = guardUnbackedExecutionClaim(`The task ${task.id} is still running.`, board);
+    expect(guarded).toContain(`\`${task.id}\` is failed, not running`);
+  });
+
+  it('corrects a running task described as finished', () => {
+    const { board, task } = setup();
+    board.run(task.id);
+    const guarded = guardUnbackedExecutionClaim(`The task ${task.id} has finished.`, board);
+    expect(guarded).toContain(`\`${task.id}\` is still running`);
+  });
+
+  it('corrects a task ID that is not on the board', () => {
+    const { board } = setup();
+    expect(statusContradictions('TASK-NOTREAL123 is running now.', board)).toEqual([
+      'Correction: `TASK-NOTREAL123` is not on the board.',
+    ]);
+  });
+
+  it('leaves a reply that agrees with the receipt alone', () => {
+    const { board, task } = setup();
+    board.run(task.id);
+    const honest = `${task.id} is running; nothing else was queued.`;
+    expect(guardUnbackedExecutionClaim(honest, board)).toBe(honest);
   });
 });

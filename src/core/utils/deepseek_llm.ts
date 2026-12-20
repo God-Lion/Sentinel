@@ -5,6 +5,7 @@
  */
 import { BaseLlm, type BaseLlmConnection, type LlmRequest, type LlmResponse } from '@google/adk';
 import { computePrefixHash, splitHandoffSystemPrompt } from '../app/handoffs.js';
+import { parseLooseJson } from './loose_json.js';
 import { ProviderHttpError, parseRetryAfterHeader } from '../config/model_ring.js';
 import { SlmRefusedError, currentLane, engineForBaseUrl, getSlmScheduler, markQueuedForModel } from '../models/slm_lanes.js';
 import { getRunScope } from '../runtime/run_scope.js';
@@ -205,11 +206,8 @@ function completion(msg: any, usage?: any): LlmResponse {
   if (text) parts.push({ text });
   for (const tc of msg.tool_calls ?? []) {
     let args = {};
-    try {
-      args = JSON.parse(tc.function.arguments || '{}');
-    } catch {
-      /* leave empty */
-    }
+    const parsed = parseLooseJson(tc.function.arguments || '{}');
+    if (parsed.ok && parsed.value && typeof parsed.value === 'object') args = parsed.value;
     parts.push({ functionCall: { id: tc.id, name: tc.function.name, args } });
   }
   const cacheReadTokens = Number(usage?.prompt_tokens_details?.cached_tokens ?? usage?.prompt_cache_hit_tokens ?? 0);
@@ -403,6 +401,67 @@ async function remediateLocalContextOverflow(opts: {
   throw new Error(`Local LLM API 400 (after context remediation): ${errText.slice(0, 500)}`);
 }
 
+/** Ollama answers 500 when its parser rejects the tool call a local model wrote (e.g. `expected '{' in tool call`). */
+export function isToolCallParseFailure(errText: string): boolean {
+  return /tool call parsing failed|expected '\{' in tool call|invalid tool call/i.test(errText);
+}
+
+function localToolCallFallback(): { model: string; baseUrl: string } | undefined {
+  const model = (process.env.SECONDARY_SLM_MODEL || '').trim();
+  if (!model || /^(off|false|0|none)$/i.test(model)) return undefined;
+  const baseUrl = (process.env.SECONDARY_SLM_BASE_URL || '').trim().replace(/\/+$/, '');
+  if (!baseUrl) return undefined;
+  return { model, baseUrl };
+}
+
+function postChat(baseUrl: string, key: string, body: unknown, signal?: AbortSignal): Promise<Response> {
+  return fetch(`${baseUrl}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+    body: JSON.stringify(body),
+    signal,
+  });
+}
+
+interface LocalRecoveryOptions {
+  status: number;
+  errText: string;
+  baseUrl: string;
+  model: string;
+  key: string;
+  messages: any[];
+  initialCharBudget: number;
+  makeBody: (msgs: any[], retry?: boolean, aggressive?: boolean, dropTools?: boolean, model?: string) => any;
+  abortSignal?: AbortSignal;
+}
+
+/**
+ * One recovery turn after a local server 5xx. For Ollama's tool-call parse failures, try the configured secondary
+ * model (often a stronger tool caller) once, then retry this model without tools so the stage can still finish
+ * with a reply instead of a 500 loop. Other 5xx responses keep the trimmed-prompt retry.
+ */
+async function recoverLocalServerError(opts: LocalRecoveryOptions): Promise<Response> {
+  const trimmed = pruneMessagesForContext(opts.messages, Math.max(1200, Math.floor(opts.initialCharBudget * 0.7)));
+  if (isToolCallParseFailure(opts.errText)) {
+    const fallback = localToolCallFallback();
+    if (fallback && (fallback.model !== opts.model || fallback.baseUrl !== opts.baseUrl)) {
+      console.warn(`[LocalLLM] Tool-call parse failure on ${opts.model}; retrying once on ${fallback.model}: ${opts.errText}`);
+      const onFallback = await postChat(
+        fallback.baseUrl,
+        opts.key,
+        opts.makeBody(opts.messages, false, false, false, fallback.model),
+        opts.abortSignal
+      );
+      if (onFallback.ok) return onFallback;
+      console.warn(`[LocalLLM] Fallback ${fallback.model} failed with HTTP ${onFallback.status}; retrying without tools...`);
+    }
+    return postChat(opts.baseUrl, opts.key, opts.makeBody(trimmed, true, false, true), opts.abortSignal);
+  }
+  console.warn(`[LocalLLM] Transient HTTP ${opts.status} from local server (${opts.errText}). Retrying once with trimmed prompt...`);
+  await new Promise((r) => setTimeout(r, process.env.VITEST ? 10 : 1500));
+  return postChat(opts.baseUrl, opts.key, opts.makeBody(trimmed, true), opts.abortSignal);
+}
+
 export class DeepSeekLlm extends BaseLlm {
   static override readonly supportedModels = [/^deepseek-.*/];
   private apiKey?: string;
@@ -480,9 +539,9 @@ export class DeepSeekLlm extends BaseLlm {
       messages = pruneMessagesForContext(messages, initialCharBudget);
     }
 
-    const makeBody = (msgs: any[], retry = false, aggressive = false, dropTools = false) => {
+    const makeBody = (msgs: any[], retry = false, aggressive = false, dropTools = false, model = this.model) => {
       const b: any = {
-        model: this.model,
+        model,
         messages: msgs,
         ...(dropTools ? {} : { tools: retry && toolsChars > 3000 ? compactToolsForRetry(tools, aggressive) : tools }),
         temperature: cfg.temperature,
@@ -498,24 +557,21 @@ export class DeepSeekLlm extends BaseLlm {
 
     const body = makeBody(messages);
 
-    let res = await fetch(`${this.baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
-      body: JSON.stringify(body),
-      signal: abortSignal,
-    });
+    let res = await postChat(this.baseUrl, key, body, abortSignal);
 
-    // Transient local Ollama 5xx recovery (runner reload / KV-cache pressure): pause briefly and retry once with a trimmed prompt
+    // Transient local Ollama 5xx recovery (runner reload / KV-cache pressure / malformed tool-call output)
     if (!res.ok && local && res.status >= 500 && res.status <= 503) {
-      const firstErr = (await res.text()).slice(0, 300);
-      console.warn(`[LocalLLM] Transient HTTP ${res.status} from local server (${firstErr}). Retrying once with trimmed prompt...`);
-      await new Promise((r) => setTimeout(r, process.env.VITEST ? 10 : 1500));
-      const trimmed = pruneMessagesForContext(messages, Math.max(1200, Math.floor(initialCharBudget * 0.7)));
-      res = await fetch(`${this.baseUrl}/chat/completions`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
-        body: JSON.stringify(makeBody(trimmed, true)),
-        signal: abortSignal,
+      const errText = (await res.text()).slice(0, 300);
+      res = await recoverLocalServerError({
+        status: res.status,
+        errText,
+        baseUrl: this.baseUrl,
+        model: this.model,
+        key,
+        messages,
+        initialCharBudget,
+        makeBody,
+        abortSignal,
       });
     }
 

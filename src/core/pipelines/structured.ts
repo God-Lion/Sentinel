@@ -1,4 +1,8 @@
+import { objectSlices, parseLooseJson } from '../utils/loose_json.js';
+
 /**
+ * Reply-format instructions, the JSON extractor and the bounded repair turn.
+ *
  * Structured replies: a stage that names a `schema` gets JSON back instead of prose, checked before anything
  * downstream sees it.
  *
@@ -51,28 +55,74 @@ export function repairInstruction(problems: string[], rejectedReply: string): st
 
 /**
  * The JSON object in a reply. Models wrap JSON in a code fence or a sentence often enough that refusing those would
- * fail runs over formatting; what is accepted is the whole reply, a fenced block, or the outermost `{ ... }`.
+ * fail runs over formatting; what is accepted is the whole reply, a fenced block, or a balanced `{ ... }` object
+ * anywhere in the text. Each candidate is tried strictly first and then through `parseLooseJson`, which repairs the
+ * common local-model mistakes (trailing commas, Python literals, single quotes, bad escapes) without another turn.
  */
 export function extractJson(text: string): { ok: true; value: unknown } | { ok: false; problem: string } {
   const trimmed = text.trim();
   if (!trimmed) return { ok: false, problem: 'The reply was empty.' };
 
-  const candidates: string[] = [trimmed];
-  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fenced) candidates.push(fenced[1].trim());
+  let lastError: string | undefined;
+  const tryCandidate = (candidate: string, strict = false): { ok: true; value: unknown } | undefined => {
+    if (strict) {
+      try {
+        return { ok: true, value: JSON.parse(candidate) };
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
+        return undefined;
+      }
+    }
+    const parsed = parseLooseJson(candidate);
+    if (parsed.ok) return { ok: true, value: parsed.value };
+    lastError = parsed.error;
+    return undefined;
+  };
+
+  const strict = tryCandidate(trimmed, true);
+  if (strict) return strict;
+
+  const candidates: string[] = [];
+  for (const block of fencedBlocks(trimmed)) {
+    candidates.push(block, ...objectSlices(block));
+  }
+  candidates.push(...objectSlices(trimmed));
   const open = trimmed.indexOf('{');
   const close = trimmed.lastIndexOf('}');
   if (open !== -1 && close > open) candidates.push(trimmed.slice(open, close + 1));
 
-  let lastError = '';
+  const seen = new Set<string>();
   for (const candidate of candidates) {
-    try {
-      return { ok: true, value: JSON.parse(candidate) };
-    } catch (err) {
-      lastError = err instanceof Error ? err.message : String(err);
-    }
+    const value = candidate.trim();
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    const parsed = tryCandidate(value);
+    if (parsed) return parsed;
   }
-  return { ok: false, problem: `The reply is not valid JSON (${lastError}).` };
+
+  const detail = candidates.length === 0 ? `no JSON object found (${lastError})` : lastError || 'no JSON value found';
+  return { ok: false, problem: `The reply is not valid JSON (${detail}).` };
+}
+
+/** Bodies of triple-backtick fences, including a final fence left unclosed. */
+function fencedBlocks(text: string): string[] {
+  const blocks: string[] = [];
+  const fence = /```([\s\S]*?)(?:```|$)/g;
+  let match: RegExpExecArray | null;
+  while ((match = fence.exec(text)) !== null) {
+    if (match[0].length === 0) break;
+    const body = stripFenceLanguage(match[1]);
+    if (body) blocks.push(body);
+  }
+  return blocks;
+}
+
+function stripFenceLanguage(body: string): string {
+  return body
+    .replace(/^\uFEFF/, '')
+    .trim()
+    .replace(/^(?:jsonc?|json5|javascript|js|text|output)\b[ \t]*\r?\n?/i, '')
+    .trim();
 }
 
 /** Parses and checks one reply; `problems` is what to tell the agent when it does not pass. */

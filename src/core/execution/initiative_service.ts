@@ -45,7 +45,7 @@ const resolveAssignedAgentRole = (initiative: unknown): string => {
   const assignee = (initiative as { assignee?: { kind?: string; agentId?: string } } | undefined)?.assignee;
   return assignee?.kind === 'agent' && assignee.agentId ? assignee.agentId : 'team';
 };
-import { createWorktree, removeWorktree, type Worktree } from '../runtime/worktree.js';
+import { createWorktree, removeWorktree, resolveSandboxBase, type Worktree } from '../runtime/worktree.js';
 import { announceRunFinished } from '../presence/announce.js';
 import { getRunScope } from '../runtime/run_scope.js';
 import { getRequestTenant } from '../tenancy/tenant_context.js';
@@ -467,8 +467,14 @@ export class InitiativeService {
 
     try {
       if (await fileExists(path.resolve(runRoot, '.git'))) {
-        emit({ type: 'log', level: 'info', component: 'Backend', message: `Setting up ephemeral git worktree at ${worktreePath}...` });
-        worktree = await createWorktree(runRoot, worktreePath, worktreeBranch);
+        const sandboxBase = isProbeRun ? undefined : await resolveSandboxBase(runRoot);
+        emit({
+          type: 'log',
+          level: 'info',
+          component: 'Backend',
+          message: `Setting up ephemeral git worktree at ${worktreePath}${sandboxBase ? ` from ${sandboxBase}` : ''}...`,
+        });
+        worktree = await createWorktree(runRoot, worktreePath, worktreeBranch, sandboxBase ? { baseRef: sandboxBase } : {});
         if (!worktree.dependenciesLinked) emit({ type: 'log', level: 'info', component: 'Backend', message: 'The worktree has no node_modules: the main checkout has none to link.' });
         runRoot = worktreePath;
         isWorktree = true;

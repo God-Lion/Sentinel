@@ -25,6 +25,15 @@ describe('the change requirement of a task', () => {
     expect(requireChangesFor({ title: 'Add a health endpoint', description: 'x', requireChanges: true, readOnly: true })).toBe(false);
   });
 
+  it('only an explicit true waives, and an explicit requirement beats a read-only-looking prompt', () => {
+    // A migrated legacy row can carry NULL for read_only; unknown is not a waiver, so it still derives.
+    expect(requireChangesFor({ title: 'Add a health endpoint', description: 'x', readOnly: null as any })).toBe(true);
+    // "Audit X" reads as a look, but a person asking for changes wins over the heuristic and the assignee role.
+    expect(
+      requireChangesFor({ title: 'Audit the auth flow', description: 'x', assignee: { kind: 'agent', agentId: 'code-reviewer' }, requireChanges: true })
+    ).toBe(true);
+  });
+
   it('recognises a zero-diff failure and nothing else', () => {
     expect(isZeroDiffFailure({ status: 'FAILED_EXECUTION', mutatedFiles: [] })).toBe(true);
     expect(isZeroDiffFailure({ status: 'FAILED_EXECUTION', mutatedFiles: ['src/a.ts'] })).toBe(false);
