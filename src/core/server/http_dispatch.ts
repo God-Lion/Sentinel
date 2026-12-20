@@ -23,7 +23,10 @@ export interface DrainController {
   beginDrain(drainMs?: number): { draining: boolean; activeRequests: number; drainMs: number };
 }
 
-export function createDrainController(onDrainReady?: () => void): DrainController {
+export function createDrainController(
+  onDrainReady?: () => void,
+  onDrainStart?: (drainMs: number) => void
+): DrainController {
   let draining = false;
   let activeRequests = 0;
   let drainTimer: ReturnType<typeof setTimeout> | undefined;
@@ -51,8 +54,10 @@ export function createDrainController(onDrainReady?: () => void): DrainControlle
       }
     },
     beginDrain(drainMs = 5_000) {
+      const wasDraining = draining;
       draining = true;
       const clampedMs = Math.max(100, Math.min(60_000, Number.isFinite(drainMs) ? drainMs : 5_000));
+      if (!wasDraining) onDrainStart?.(clampedMs);
       if (activeRequests === 0) {
         setImmediate(notifyOnce);
       } else if (!drainTimer) {

@@ -1,7 +1,10 @@
 import { describe, it, expect, afterEach } from 'vitest';
+import * as http from 'node:http';
 import { improvementRoutes } from '../src/core/server/api/improvements.js';
 import { runWithTenant } from '../src/core/tenancy/tenant_context.js';
 import { flushSessionStateOnDrain } from '../src/core/app/server.js';
+import { startServer } from '../src/core/server/start.js';
+import { isServerDraining, markServerDraining, routeUpgrade } from '../src/core/server/upgrade.js';
 
 describe('Prod-Gate Wiring Regression Tests', () => {
   const originalPipelineEnv = process.env.PIPELINE_ENV;
@@ -74,5 +77,37 @@ describe('Prod-Gate Wiring Regression Tests', () => {
     const ac = new AbortController();
     ac.abort();
     await expect(flushSessionStateOnDrain(ac.signal)).resolves.toBeUndefined();
+  });
+
+  it('startServer fails closed at boot in production mode when signing secrets are missing', () => {
+    process.env.PIPELINE_ENV = 'production';
+    expect(() => startServer({ port: 0 })).toThrow(/Security boundary check failed/i);
+  });
+
+  it('refuses new WebSocket upgrades with 503 Service Unavailable once server is draining', () => {
+    const server = http.createServer();
+    let handlerCalled = false;
+    routeUpgrade(server, '/api/chat/ws', () => {
+      handlerCalled = true;
+    });
+    expect(isServerDraining(server)).toBe(false);
+    markServerDraining(server);
+    expect(isServerDraining(server)).toBe(true);
+
+    let written = '';
+    let destroyed = false;
+    const fakeSocket: any = {
+      on: () => fakeSocket,
+      write: (chunk: string) => {
+        written += chunk;
+      },
+      destroy: () => {
+        destroyed = true;
+      },
+    };
+    server.emit('upgrade', { url: '/api/chat/ws', headers: {} } as any, fakeSocket, Buffer.alloc(0));
+    expect(handlerCalled).toBe(false);
+    expect(written).toContain('HTTP/1.1 503 Service Unavailable');
+    expect(destroyed).toBe(true);
   });
 });

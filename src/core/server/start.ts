@@ -17,6 +17,7 @@ import type { WorkspaceStore } from '../workspace/store.js';
 import { captureConsole } from './console_tee.js';
 import { DailyLogWriter, resolveLogDir, resolveLogMode, resolveLogPruneHour, resolveLogRetentionDays } from './log_writer.js';
 import { acquireServerLease, releaseServerLease, sweepStaleServerLease } from './lease.js';
+import { markServerDraining } from './upgrade.js';
 import { assertProductionSecurityBoundaries } from '../security/provenance.js';
 import { DEFAULT_PORT, createServer } from './index.js';
 import { InitiativeService, describeLlm } from './initiative_service.js';
@@ -220,6 +221,7 @@ export function startServer(options: StartServerOptions): http.Server {
   const initiateDrain = (signal: NodeJS.Signals) => {
     if (draining) return;
     draining = true;
+    markServerDraining(server);
     drainStartedAt = Date.now();
     console.warn(
       `[ServerDrain] Received ${signal} on 127.0.0.1:${port}; entering drain state ` +

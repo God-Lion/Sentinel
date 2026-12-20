@@ -82,6 +82,7 @@ import { idleStoreFromEnv } from '../runtime/idle_store.js';
 import { getImprovementStore } from '../improvement/store.js';
 import { sanitizeLogValue, registerDynamicSecretsFromEnv } from '../telemetry/log_sanitizer.js';
 import { createDrainController, createHttpRequestHandler } from './http_dispatch.js';
+import { markServerDraining } from './upgrade.js';
 import { loadCustomRoutes } from './routes/index.js';
 import { APP_HEADER, type ApiDeps } from './api/index.js';
 import { describeOutcome, describeRequest, describeRunError } from './api/describe.js';
@@ -547,7 +548,10 @@ export function createServer(target: InitiativeService | HostedApps | AppDirecto
     needImprovements,
   };
 
-  const drainController = createDrainController(() => server.close());
+  const drainController = createDrainController(
+    () => server.close(),
+    () => markServerDraining(server)
+  );
 
   const server = http.createServer(
     createHttpRequestHandler({

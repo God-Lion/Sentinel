@@ -10,6 +10,17 @@ import { isLocalRequest } from './local_origin.js';
 export type UpgradeHandler = (req: http.IncomingMessage, socket: Duplex, head: Buffer) => void | Promise<void>;
 
 const routes = new WeakMap<http.Server, Map<string, UpgradeHandler>>();
+const drainingServers = new WeakSet<http.Server>();
+
+/** Marks `server` as draining so new WebSocket upgrades are immediately refused with HTTP 503. */
+export function markServerDraining(server: http.Server): void {
+  drainingServers.add(server);
+}
+
+/** Whether `server` is currently draining for shutdown/restart. */
+export function isServerDraining(server: http.Server): boolean {
+  return drainingServers.has(server);
+}
 
 /** Ends an upgrade request with an HTTP error. */
 export function refuseUpgrade(socket: Duplex, status: number, reason: string): void {
@@ -25,6 +36,9 @@ export function routeUpgrade(server: http.Server, path: string, handler: Upgrade
     routes.set(server, table);
     server.on('upgrade', (req, socket, head) => {
       socket.on('error', () => socket.destroy());
+      if (isServerDraining(server)) {
+        return refuseUpgrade(socket, 503, 'Service Unavailable');
+      }
       let pathname: string;
       try {
         pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
