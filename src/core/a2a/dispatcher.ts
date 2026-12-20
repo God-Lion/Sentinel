@@ -35,6 +35,7 @@ import { BreakerSet, DEFAULT_RETRY, backoffDelay, isTransientError, type Breaker
 import { calculateEntropyScore } from '../config/bascule.js';
 import { verifySeal, sealContext } from './seal.js';
 import { getRunScope } from '../runtime/run_scope.js';
+import { getSharedHandoffBus, type AsyncHandoffBus, type ReplyPolicy } from '../chat/handoff_bus.js';
 import { TOON_NOTE, toonIfSmaller, type ToonValue } from '../utils/toon.js';
 import {
   type A2AContext,
@@ -94,6 +95,8 @@ export interface DispatcherOptions {
   probeEntropyThreshold?: number;
   /** Waits between retries; tests replace it. */
   sleep?: (ms: number) => Promise<void>;
+  /** Optional session-bound async handoff bus (defaults to process-wide `getSharedHandoffBus()`). */
+  handoffBus?: AsyncHandoffBus;
   random?: () => number;
   now?: () => number;
 }
@@ -198,6 +201,10 @@ export interface SendOptions {
   fresh?: boolean;
   /** Parent cancellation signal; defaults to the active `RunScope` signal when present. */
   signal?: AbortSignal;
+  /** Optional conversationId to bind this delegation to `AsyncHandoffBus` for live WS completion callbacks. */
+  conversationId?: string;
+  /** Conversational reply policy when bound to a conversation. */
+  replyPolicy?: ReplyPolicy;
 }
 
 /** What `deliver` knows about the task beyond the task itself. */
@@ -327,7 +334,21 @@ export class A2ADispatcher {
     }
 
     // ---- delivery, with the profile's fallback when it is unavailable ----
-    const parentSignal = sendOptions.signal ?? getRunScope()?.signal;
+    const handoffBus = sendOptions.conversationId ? (this.options.handoffBus ?? getSharedHandoffBus()) : undefined;
+    const handoffReceipt = handoffBus && sendOptions.conversationId
+      ? handoffBus.enqueueJob({
+          title: oneLine(task.payload.instruction, MAX_TITLE_CHARS),
+          conversationId: sendOptions.conversationId,
+          idempotencyKey: task.context.idempotency_key ?? task.task_id,
+          replyPolicy: sendOptions.replyPolicy,
+        })
+      : undefined;
+
+    const baseSignal = sendOptions.signal ?? getRunScope()?.signal;
+    const parentSignal =
+      baseSignal && handoffReceipt?.signal
+        ? AbortSignal.any([baseSignal, handoffReceipt.signal])
+        : baseSignal ?? handoffReceipt?.signal;
     if (parentSignal?.aborted) {
       this.cancelled.add(task.task_id);
       return replyFailure(task, 'cancelled', 'The parent run was cancelled before delegation started.', false);
@@ -336,22 +357,42 @@ export class A2ADispatcher {
       this.cancel(task.task_id);
     };
     parentSignal?.addEventListener('abort', onParentAbort, { once: true });
+
+    const publishHandoffOutcome = (reply: A2AMessage): A2AMessage => {
+      if (!handoffBus || !handoffReceipt) return reply;
+      if (reply.kind === 'result') {
+        handoffBus.notifyCompleted(handoffReceipt.jobId, reply.payload.summary || `Completed ${task.recipient} task.`);
+      } else if (reply.kind === 'pending_input') {
+        const q = (reply.payload as { questions?: string[]; message?: string }).questions?.[0]
+          ?? (reply.payload as { message?: string }).message
+          ?? 'Approval or clarification is required to continue.';
+        handoffBus.notifyNeedsInput(handoffReceipt.jobId, q);
+      } else if (reply.kind === 'error' && reply.payload.code !== 'cancelled') {
+        handoffBus.notifyFailed(handoffReceipt.jobId, reply.payload.message);
+      }
+      return reply;
+    };
+
     try {
       const handling: Handling = { fresh: sendOptions.fresh === true, clean: screen.verdict === 'clean' };
       const first = await this.deliver(screened, entry, started, handling, note, refuse);
-      if (first.reply.kind !== 'error' || !first.fallbackable || !entry.fallback_to) return first.reply;
+      if (first.reply.kind !== 'error' || !first.fallbackable || !entry.fallback_to) {
+        return publishHandoffOutcome(first.reply);
+      }
 
       const fallback = this.options.registry().get(entry.fallback_to);
-      if (!fallback) return first.reply;
+      if (!fallback) return publishHandoffOutcome(first.reply);
 
       // Hop budget check before the fallback hop: the fallback is another profile handoff.
       if (screened.context.hop_index >= maxA2AHops()) {
-        return refuse(screened, 'denied', `A2A hop budget exceeded: ${screened.context.hop_index} hops used, max ${maxA2AHops()} allowed.`, { rule: 'hop_budget' });
+        return publishHandoffOutcome(
+          refuse(screened, 'denied', `A2A hop budget exceeded: ${screened.context.hop_index} hops used, max ${maxA2AHops()} allowed.`, { rule: 'hop_budget' })
+        );
       }
       note('negotiation_failure', currentTask, `${entry.id} is unavailable; handing the task to ${fallback.id}`, { fallback: fallback.id, after: first.reply.payload.message });
       // The fallback's agents are not the primary's, so the task goes through its workflow
       const redirected: A2ATaskMessage = this.nextHop({ ...screened, recipient: fallback.id, payload: { ...screened.payload, target: { mode: 'workflow' } } });
-      return (await this.deliver(redirected, fallback, started, handling, note, refuse)).reply;
+      return publishHandoffOutcome((await this.deliver(redirected, fallback, started, handling, note, refuse)).reply);
     } finally {
       parentSignal?.removeEventListener('abort', onParentAbort);
     }

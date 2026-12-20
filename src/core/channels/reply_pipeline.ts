@@ -28,6 +28,7 @@ import {
 import { isStateLookup, pleasantryReply } from './data_first.js';
 import { answerFromSnapshot, detectTopics, snapshotBudget } from './system_snapshot.js';
 import { buildStatusReceipt, groundGitClaims, renderStatusReceipt, statusContradictions } from './status_receipt.js';
+export { formatHandoffAck, type ReplyPolicy, type ReplyTargetBinding, type HandoffAdmissionReceipt } from '../chat/handoff_bus.js';
 export {
   buildStatusReceipt,
   gitContradictions,

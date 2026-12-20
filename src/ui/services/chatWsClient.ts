@@ -7,6 +7,22 @@ import type { ChatMeta, ChatReply, SendOptions } from './chatApi.js';
 
 export type ChatTransportState = 'connecting' | 'live' | 'reconnecting' | 'fallback';
 
+export interface ChatJobUpdateFrame {
+  type: 'job_update';
+  event: 'job.queued' | 'job.needs_input' | 'job.completed' | 'job.failed';
+  jobId: string;
+  conversationId: string;
+  runEpoch: number;
+  status: string;
+  title: string;
+  message: string;
+  question?: string;
+  assistantMessageId?: string;
+  voiceDeferred?: boolean;
+  replayed?: boolean;
+  at: number;
+}
+
 export class ChatWsUnavailableError extends Error {
   override name = 'ChatWsUnavailableError';
   constructor(message = 'Chat WebSocket unavailable') {
@@ -89,6 +105,8 @@ export class ChatWsClient {
   private state: ChatTransportState = 'connecting';
   private activeConversationId: string | null = null;
   private readonly stateListeners = new Set<(s: ChatTransportState) => void>();
+  private readonly jobUpdateListeners = new Set<(frame: ChatJobUpdateFrame) => void>();
+  private readonly seenJobUpdates = new Set<string>();
   private readonly pendingTurns = new Map<string, PendingTurn>();
   private readonly seqTracker = new ChatSeqTracker();
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -109,6 +127,15 @@ export class ChatWsClient {
     this.ensureStarted();
     return () => {
       this.stateListeners.delete(listener);
+    };
+  }
+
+  /** Subscribes to out-of-band `job_update` frames pushed by `AsyncHandoffBus` for the active conversation. */
+  subscribeJobUpdates(listener: (frame: ChatJobUpdateFrame) => void): () => void {
+    this.jobUpdateListeners.add(listener);
+    this.ensureStarted();
+    return () => {
+      this.jobUpdateListeners.delete(listener);
     };
   }
 
@@ -248,6 +275,24 @@ export class ChatWsClient {
       return;
     }
     if (msg.type === 'pong' || msg.type === 'subscribed') return;
+
+    if (msg.type === 'job_update' && typeof msg.jobId === 'string') {
+      const dedupeKey = `${msg.jobId}:${String(msg.event)}:${String(msg.at ?? '')}`;
+      if (this.seenJobUpdates.has(dedupeKey)) return;
+      this.seenJobUpdates.add(dedupeKey);
+      if (this.seenJobUpdates.size > 300) {
+        const oldest = this.seenJobUpdates.values().next().value;
+        if (oldest !== undefined) this.seenJobUpdates.delete(oldest);
+      }
+      for (const listener of this.jobUpdateListeners) {
+        try {
+          listener(msg as ChatJobUpdateFrame);
+        } catch {
+          // Ignore subscriber errors
+        }
+      }
+      return;
+    }
 
     if (typeof msg.seq === 'number') {
       if (!this.seqTracker.accept(msg.seq)) return;

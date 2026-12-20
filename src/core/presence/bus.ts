@@ -158,6 +158,10 @@ export type PresenceEvent =
       ok: boolean;
       summary: string;
     }
+  | { kind: 'job.queued'; jobId: string; conversationId: string; title: string; runEpoch: number; message?: string }
+  | { kind: 'job.needs_input'; jobId: string; conversationId: string; title: string; runEpoch: number; message?: string }
+  | { kind: 'job.completed'; jobId: string; conversationId: string; title: string; runEpoch: number; message?: string }
+  | { kind: 'job.failed'; jobId: string; conversationId: string; title: string; runEpoch: number; message?: string }
   | {
       /** Seraph noticed a track record that could earn a standing permission. A suggestion: only the owner can grant it. */
       kind: 'trust.proposal';

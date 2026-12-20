@@ -80,6 +80,10 @@ const SALIENCE: Table<number, [(id: string) => boolean]> = {
   'home.result': (e) => (e.ok ? 0.3 : 0.8),
   'slm.model_state': () => 0,
   'slm.dispatch': () => 0,
+  'job.queued': () => 0.1,
+  'job.needs_input': () => 0.85,
+  'job.completed': () => 0.6,
+  'job.failed': () => 0.8,
 };
 
 /** How much the owner would want to know about an event. The order matters more than the numbers. */
@@ -162,6 +166,10 @@ const LINE: Table<string> = {
   'home.result': (e) => clean(e.summary, 200),
   'slm.model_state': (e) => `SLM ${e.modelId} (${clean(e.model, 40)}) is ${e.state}`,
   'slm.dispatch': (e) => `SLM dispatch ${e.lane} -> ${e.target}${e.fallbackFrom ? ` (fallback from ${e.fallbackFrom})` : ''}`,
+  'job.queued': (e) => `Queued "${clean(e.title, 80)}" (${e.jobId})`,
+  'job.needs_input': (e) => `"${clean(e.title, 80)}" (${e.jobId}) needs input${e.message ? `: ${clean(e.message, 140)}` : ''}`,
+  'job.completed': (e) => `"${clean(e.title, 80)}" (${e.jobId}) completed${e.message ? `: ${clean(e.message, 140)}` : ''}`,
+  'job.failed': (e) => `"${clean(e.title, 80)}" (${e.jobId}) failed${e.message ? `: ${clean(e.message, 140)}` : ''}`,
 };
 
 /** One line about an event, for the chat prompt and for a notice. */
@@ -194,6 +202,10 @@ const REF: Table<string> = {
   'home.result': (e) => `home:result:${e.summary.slice(0, 40)}`,
   'slm.model_state': (e) => `slm:model:${e.modelId}`,
   'slm.dispatch': (e) => `slm:dispatch:${e.target}:${e.lane}`,
+  'job.queued': (e) => `job:${e.jobId}`,
+  'job.needs_input': (e) => `job:${e.jobId}`,
+  'job.completed': (e) => `job:${e.jobId}`,
+  'job.failed': (e) => `job:${e.jobId}`,
 };
 
 /** What an event is about: a later event about the same thing replaces it in the picture. */

@@ -21,6 +21,7 @@ import { cleanReferenceIds, resolveReferences, withReferences } from '../server/
 import { mnemoryClient } from '../memory/mnemory/client.js';
 import { getChatStore } from './store.js';
 import { ChatError, openTurn, type SessionSync } from './turn.js';
+import { getSharedHandoffBus, type AsyncHandoffBus, type HandoffJobUpdateFrame } from './handoff_bus.js';
 import { getLastModelAttribution } from '../channels/model_attribution.js';
 
 export const CHAT_WS_PATH = '/api/chat/ws';
@@ -110,12 +111,14 @@ export type ChatWsServerMessage =
   | { type: 'subscribed'; conversationId: string | null; sinceSeq: number }
   | { type: 'pong'; at: number }
   | { type: 'error'; message: string }
+  | HandoffJobUpdateFrame
   | (ChatWsTurnEvent & { replay?: boolean });
 
 export interface ChatSocketOptions {
   gateway?: ChannelGateway;
   webAdapter?: () => WebAdapter | undefined;
   authenticate?: Pick<ApiAuthenticator, 'authenticate'>;
+  handoffBus?: AsyncHandoffBus;
   heartbeatMs?: number;
   maxClients?: number;
 }
@@ -126,10 +129,13 @@ export interface ChatSocket {
 }
 
 interface Client {
+  clientId: string;
   socket: WebSocket;
   alive: boolean;
   /** Conversation id this tab is viewing (`null` = not scoped to a single thread). */
   conversationId: string | null;
+  /** Unsubscribe hook for the active conversation's AsyncHandoffBus listener. */
+  unsubscribeHandoff?: () => void;
   /** Client-local turn ids started by this socket so it always receives its own turn events even before conversationId is assigned. */
   ownedTurns: Set<string>;
   lastAckSeq: number;
@@ -150,6 +156,16 @@ export function attachChatSocket(server: http.Server, options: ChatSocketOptions
   let seq = 0;
 
   const maxClients = options.maxClients ?? MAX_CLIENTS;
+  const handoffBus = options.handoffBus ?? getSharedHandoffBus({ chatStore: getChatStore });
+  const bindHandoffSubscription = (client: Client, convId: string | null): void => {
+    client.unsubscribeHandoff?.();
+    client.unsubscribeHandoff = undefined;
+    if (!convId) return;
+    client.unsubscribeHandoff = handoffBus.subscribe(convId, {
+      clientId: client.clientId,
+      send: (frame) => sendRaw(client.socket, frame),
+    });
+  };
   const resolveAdapter = (): WebAdapter | undefined =>
     options.webAdapter?.() ??
     options.gateway?.webAdapter ??
@@ -362,6 +378,7 @@ export function attachChatSocket(server: http.Server, options: ChatSocketOptions
       const sinceSeq = typeof msg.sinceSeq === 'number' && Number.isFinite(msg.sinceSeq) ? Math.max(0, Math.floor(msg.sinceSeq)) : 0;
       client.conversationId = convId;
       sendRaw(client.socket, { type: 'subscribed', conversationId: convId, sinceSeq });
+      bindHandoffSubscription(client, convId);
       if (sinceSeq > 0) {
         for (const ev of replayBuffer) {
           if (ev.seq <= sinceSeq) continue;
@@ -392,6 +409,7 @@ export function attachChatSocket(server: http.Server, options: ChatSocketOptions
 
   wss.on('connection', (socket) => {
     const client: Client = {
+      clientId: `ws-${randomUUID().slice(0, 8)}`,
       socket,
       alive: true,
       conversationId: null,
@@ -404,9 +422,11 @@ export function attachChatSocket(server: http.Server, options: ChatSocketOptions
     });
     socket.on('message', (data, isBinary) => handleMessage(client, data, isBinary));
     socket.on('close', () => {
+      client.unsubscribeHandoff?.();
       clients.delete(client);
     });
     socket.on('error', () => {
+      client.unsubscribeHandoff?.();
       clients.delete(client);
     });
     sendRaw(socket, { type: 'hello', protocol: CHAT_WS_PROTOCOL, serverTime: Date.now(), lastSeq: seq });
