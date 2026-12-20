@@ -1,4 +1,7 @@
 import { describe, it, expect } from 'vitest';
+import * as fs from 'fs/promises';
+import * as os from 'os';
+import * as path from 'path';
 import { AuditStore } from '../src/core/telemetry/audit_store.js';
 import type { AuditLogArchivalJob } from '../src/core/types/telemetry.js';
 
@@ -134,5 +137,60 @@ describe('AuditStore - Hash Chain with Lineage Fields', () => {
     expect(store.verify().ok).toBe(true);
 
     store.close();
+  });
+
+  it('anchors the chain at the last pruned row', () => {
+    const store = new AuditStore(':memory:', 2);
+    const first = store.append(makeJob({ hopIndex: 0 }));
+    store.append(makeJob({ hopIndex: 1 }));
+    store.append(makeJob({ hopIndex: 2 }));
+
+    expect(store.prune()).toBe(1);
+    expect(store.chainAnchor()).toEqual({ id: first.id, hash: first.hash });
+    expect(store.verify()).toMatchObject({ ok: true, checked: 2 });
+    store.close();
+  });
+
+  it('chains a new row from the anchor after a full prune', () => {
+    const store = new AuditStore(':memory:', 0);
+    store.append(makeJob({ hopIndex: 0 }));
+    store.append(makeJob({ hopIndex: 1 }));
+    expect(store.prune()).toBe(2);
+    expect(store.count()).toBe(0);
+
+    const anchor = store.chainAnchor()!;
+    const next = store.append(makeJob({ hopIndex: 2 }));
+    expect(next.prevHash).toBe(anchor.hash);
+    expect(store.verify()).toMatchObject({ ok: true, checked: 1 });
+    store.close();
+  });
+
+  it('detects a row deleted from the kept head after a prune', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'audit-anchor-'));
+    const file = path.join(dir, 'audit.db');
+    try {
+      const store = new AuditStore(file, 2);
+      store.append(makeJob({ hopIndex: 0 }));
+      store.append(makeJob({ hopIndex: 1 }));
+      store.append(makeJob({ hopIndex: 2 }));
+      store.prune();
+      expect(store.verify().ok).toBe(true);
+      store.close();
+
+      // Tamper outside the store: delete the oldest row that was kept.
+      const Database = (await import('better-sqlite3')).default;
+      const db = new Database(file);
+      const oldest = db.prepare('SELECT id FROM audit_log ORDER BY id ASC LIMIT 1').get() as { id: number };
+      db.prepare('DELETE FROM audit_log WHERE id = ?').run(oldest.id);
+      db.close();
+
+      const reopened = new AuditStore(file, 2);
+      const result = reopened.verify();
+      expect(result.ok).toBe(false);
+      expect(result.brokenAt).toBe(oldest.id + 1);
+      reopened.close();
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 });

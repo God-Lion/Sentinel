@@ -5,9 +5,10 @@
  * Each row carries the hash of the row before it (`prev_hash`) and its own (`hash`, over the previous hash and the row's
  * content), so a row that is edited or removed from the middle shows up in `verify()`. It is tamper-evident, not tamper-proof:
  * someone who can rewrite the whole file can rewrite the chain. There is no update or delete here except `prune`, which drops
- * the oldest rows past a limit (the chain then starts at the oldest row kept).
+ * the oldest rows past a limit and records the last dropped row's hash in `audit_chain_anchor`, so deleting rows from the
+ * head (not just the middle) is still detectable.
  *
- * The hash now also binds `hop_index`, `attenuation_hash`, `payload_digest` and `idempotency_key` so that a multi-hop A2A
+ * The hash also binds `hop_index`, `attenuation_hash`, `payload_digest` and `idempotency_key` so that a multi-hop A2A
  * delegation cannot be replayed, attenuated, or swapped without breaking the chain.
  */
 import { createHash } from 'node:crypto';
@@ -118,6 +119,12 @@ export class AuditStore {
         CREATE INDEX IF NOT EXISTS audit_by_run ON audit_log (run_id);
         CREATE INDEX IF NOT EXISTS audit_by_workflow ON audit_log (workflow_name, id);
         CREATE INDEX IF NOT EXISTS audit_by_idempotency ON audit_log (idempotency_key);
+        CREATE TABLE IF NOT EXISTS audit_chain_anchor (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          pruned_through_id INTEGER NOT NULL,
+          pruned_through_hash TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
       `);
     }
     return this.conn;
@@ -129,11 +136,19 @@ export class AuditStore {
     this.lastHash = null;
   }
 
+  /** The last pruned row's id and hash, when the head has ever been pruned: the root the kept chain starts from. */
+  chainAnchor(): { id: number; hash: string } | undefined {
+    return this.db
+      .prepare('SELECT pruned_through_id AS id, pruned_through_hash AS hash FROM audit_chain_anchor WHERE id = 1')
+      .get() as { id: number; hash: string } | undefined;
+  }
+
   /** Appends one record. The caller passes what it already redacted. */
   append(job: AuditLogArchivalJob): AuditRow {
     const tx = this.db.transaction(() => {
       const last = this.db.prepare('SELECT hash FROM audit_log ORDER BY id DESC LIMIT 1').get() as { hash: string } | undefined;
-      const prevHash = last?.hash ?? GENESIS;
+      // After a full prune the kept table is empty: chain from the anchor, not from GENESIS, or verify() sees a break.
+      const prevHash = last?.hash ?? this.chainAnchor()?.hash ?? GENESIS;
       const taskTree = JSON.stringify(job.taskTree ?? {});
       const hash = hashOf(prevHash, job);
       const info = this.db
@@ -184,21 +199,41 @@ export class AuditStore {
     return (this.db.prepare('SELECT COUNT(*) AS n FROM audit_log').get() as { n: number }).n;
   }
 
-  /** Drops the oldest rows past the limit; returns how many went. */
+  /** Drops the oldest rows past the limit, anchoring the chain at the last dropped row; returns how many went. */
   prune(): number {
-    return this.db
-      .prepare('DELETE FROM audit_log WHERE id NOT IN (SELECT id FROM audit_log ORDER BY id DESC LIMIT ?)')
-      .run(this.maxRows).changes;
+    const tx = this.db.transaction(() => {
+      // The oldest row that stays: the one right after it is the last to be dropped.
+      const cutoff = this.db
+        .prepare('SELECT id, hash FROM audit_log ORDER BY id DESC LIMIT 1 OFFSET ?')
+        .get(this.maxRows) as { id: number; hash: string } | undefined;
+      if (!cutoff) return 0;
+      this.db
+        .prepare(
+          `INSERT INTO audit_chain_anchor (id, pruned_through_id, pruned_through_hash, updated_at)
+           VALUES (1, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET pruned_through_id = excluded.pruned_through_id,
+             pruned_through_hash = excluded.pruned_through_hash, updated_at = excluded.updated_at`
+        )
+        .run(cutoff.id, cutoff.hash, new Date().toISOString());
+      return this.db.prepare('DELETE FROM audit_log WHERE id <= ?').run(cutoff.id).changes;
+    });
+    return tx();
   }
 
-  /** Checks the chain from the oldest row kept. `brokenAt` is the id of the first row that does not match. */
+  /**
+   * Checks the chain from the oldest row kept. `brokenAt` is the id of the first row that does not match. When the head was
+   * pruned, the first row kept must chain from the recorded anchor, so truncating the head further is a break too.
+   */
   verify(): { ok: boolean; checked: number; brokenAt?: number } {
+    const anchor = this.chainAnchor();
     const rows = this.db.prepare('SELECT * FROM audit_log ORDER BY id ASC').iterate() as IterableIterator<Row>;
     let prev: string | undefined;
     let checked = 0;
     for (const r of rows) {
       const row = toRow(r);
-      // The first row kept is trusted for its predecessor (older rows may have been pruned)
+      if (prev === undefined && anchor && (row.id !== anchor.id + 1 || row.prevHash !== anchor.hash)) {
+        return { ok: false, checked, brokenAt: row.id };
+      }
       if (prev !== undefined && row.prevHash !== prev) return { ok: false, checked, brokenAt: row.id };
       if (hashOf(row.prevHash, row) !== row.hash) return { ok: false, checked, brokenAt: row.id };
       prev = row.hash;
