@@ -12,7 +12,6 @@
     "colab:github-ssh": "bash deploy/colab/setup_github_ssh.sh",
     "colab:github-auth": "bash deploy/colab/setup_github_auth.sh",
     "colab:logs": "python scripts/pull_colab_logs.py",
-    "colab:db": "python scripts/pull_colab_db.py",
     "session:export": "tsx scripts/export_session_bundle.ts",
     "board:reconcile": "tsx scripts/reconcile_board.ts",
     "dev": "vite",
@@ -36,7 +35,8 @@
     "eval:brain:report": "tsx scripts/brain_eval.ts",
     "eval:brain:ci": "tsx scripts/brain_eval.ts --ci",
     "eval:brain:improve": "tsx scripts/brain_self_improve.ts",
-    "eval:brain:promote": "tsx scripts/brain_self_improve.ts --promote"
+    "eval:brain:promote": "tsx scripts/brain_self_improve.ts --promote",
+    "test:brief": "tsx src/testing/orchestrator/run_verification.ts"
   },
   "keywords": [
     "adk",
