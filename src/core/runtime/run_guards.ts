@@ -271,6 +271,24 @@ export function recordWorkspaceFileWrite(filePath: string, content: string): str
   return getWorkspaceMutationHash();
 }
 
+/**
+ * Records an external workspace mutation (e.g., `run_bash` file edits, patch helpers, or worktree resets)
+ * so hash-gated typecheck retries recognize legitimate edits made outside `write_workspace_file`.
+ */
+export function recordWorkspaceMutation(changedFiles: ReadonlyArray<string>, seed?: string): string {
+  const s = state();
+  const stamp = seed ?? `${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
+  if (changedFiles.length === 0) {
+    s.fileWriteHashes.set('__external_mutation__', createHash('sha256').update(stamp, 'utf8').digest('hex').slice(0, 16));
+    return getWorkspaceMutationHash();
+  }
+  for (const f of changedFiles) {
+    const key = normalizeGuardPath(f);
+    s.fileWriteHashes.set(key, createHash('sha256').update(`${key}:${stamp}`, 'utf8').digest('hex').slice(0, 16));
+  }
+  return getWorkspaceMutationHash();
+}
+
 /** Deterministic 16-hex digest of all guarded workspace file writes recorded in this run. */
 export function getWorkspaceMutationHash(): string {
   const entries = [...state().fileWriteHashes.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));

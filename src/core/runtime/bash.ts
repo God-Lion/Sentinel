@@ -39,7 +39,7 @@ import { evaluatePath } from './change_policy.js';
 import { getActiveJournal } from './workspace_journal.js';
 import { getRunScope } from './run_scope.js';
 import { checkCapability } from '../security/trust_tiers.js';
-import { gateBashCommand, gateVerification } from './run_guards.js';
+import { gateBashCommand, gateVerification, recordWorkspaceMutation } from './run_guards.js';
 import { assertEgressAllowed, parseEgressAllowlist, planProfileSandbox, resolveSandboxProfile, type SandboxProfile } from './sandbox_profile.js';
 
 const DEFAULT_TIMEOUT_MS = envInt('PIPELINE_BASH_TIMEOUT_MS', 60_000);
@@ -472,6 +472,9 @@ export async function runBash(params: BashParams): Promise<BashResult> {
     return blocked(String(sanitizeLogValue(e.message)));
   }
   changed = (await watch?.finish()) ?? [];
+  if (changed.length > 0 || (!watch && raw.exitCode === 0 && !isReadOnlyBashCommand(command))) {
+    recordWorkspaceMutation(changed.map((f) => path.relative(cwd, f).split(path.sep).join('/')));
+  }
 
   const durationMs = Date.now() - started;
   const noMatch = !raw.aborted && !raw.timedOut && isBenignSearchNoMatch(command, raw.exitCode, raw.stdout, raw.stderr);

@@ -51,6 +51,8 @@ export interface ReplayEventLedgerOptions {
   maxBytesPerRun?: number;
   /** Max retained events per run before trimming oldest non-protected events (default: 5000). */
   maxEventsPerRun?: number;
+  /** Hard ceiling on retained protected events per run so pathological error floods cannot starve disk (default: 256). */
+  maxProtectedEventsPerRun?: number;
   /** Max runs retained in the ledger (default: 200). */
   maxRuns?: number;
   clock?: () => number;
@@ -76,6 +78,7 @@ export class ReplayEventLedger {
   private conn: Database.Database | null = null;
   private readonly maxBytesPerRun: number;
   private readonly maxEventsPerRun: number;
+  private readonly maxProtectedEventsPerRun: number;
   private readonly maxRuns: number;
   private readonly clock: () => number;
 
@@ -85,6 +88,7 @@ export class ReplayEventLedger {
   ) {
     this.maxBytesPerRun = Math.max(256, options.maxBytesPerRun ?? 2 * 1024 * 1024);
     this.maxEventsPerRun = Math.max(4, options.maxEventsPerRun ?? 5000);
+    this.maxProtectedEventsPerRun = Math.max(2, options.maxProtectedEventsPerRun ?? Math.min(256, this.maxEventsPerRun));
     this.maxRuns = Math.max(10, options.maxRuns ?? 200);
     this.clock = options.clock ?? Date.now;
   }
@@ -282,22 +286,49 @@ export class ReplayEventLedger {
       .prepare('SELECT COUNT(*) AS cnt, COALESCE(SUM(bytes), 0) AS totalBytes FROM replay_events WHERE run_id = ?')
       .get(runId) as { cnt: number; totalBytes: number };
 
-    if (stats.cnt <= this.maxEventsPerRun && stats.totalBytes <= this.maxBytesPerRun) return;
-
-    // Fetch oldest NON-protected events only; terminal/error/checkpoint events are never evicted.
-    const candidates = this.db
-      .prepare('SELECT seq, bytes FROM replay_events WHERE run_id = ? AND protected = 0 ORDER BY seq ASC')
-      .all(runId) as Array<{ seq: number; bytes: number }>;
-
     let remainingCount = stats.cnt;
     let remainingBytes = stats.totalBytes;
     const toDelete: number[] = [];
 
-    for (const c of candidates) {
-      if (remainingCount <= this.maxEventsPerRun && remainingBytes <= this.maxBytesPerRun) break;
-      toDelete.push(c.seq);
-      remainingCount -= 1;
-      remainingBytes -= c.bytes;
+    if (remainingCount > this.maxEventsPerRun || remainingBytes > this.maxBytesPerRun) {
+      // Phase 1: trim oldest NON-protected events first.
+      const candidates = this.db
+        .prepare('SELECT seq, bytes FROM replay_events WHERE run_id = ? AND protected = 0 ORDER BY seq ASC')
+        .all(runId) as Array<{ seq: number; bytes: number }>;
+
+      for (const c of candidates) {
+        if (remainingCount <= this.maxEventsPerRun && remainingBytes <= this.maxBytesPerRun) break;
+        toDelete.push(c.seq);
+        remainingCount -= 1;
+        remainingBytes -= c.bytes;
+      }
+    }
+
+    // Phase 2: enforce hard ceiling on protected events (e.g., pathological tool_error flood)
+    // while ALWAYS preserving the latest terminal event and latest checkpoint.
+    const protectedRows = this.db
+      .prepare('SELECT seq, event, bytes FROM replay_events WHERE run_id = ? AND protected = 1 ORDER BY seq ASC')
+      .all(runId) as Array<{ seq: number; event: string; bytes: number }>;
+
+    if (protectedRows.length > this.maxProtectedEventsPerRun) {
+      const latestTerminalSeq = [...protectedRows]
+        .reverse()
+        .find((r) => r.event === 'result' || r.event === 'error' || r.event === 'rolled_back' || r.event === 'blocked_by_env')?.seq;
+      const latestCheckpointSeq = [...protectedRows].reverse().find((r) => r.event === 'checkpoint')?.seq;
+      const pinned = new Set<number>([
+        ...(latestTerminalSeq !== undefined ? [latestTerminalSeq] : []),
+        ...(latestCheckpointSeq !== undefined ? [latestCheckpointSeq] : []),
+      ]);
+
+      let protectedCount = protectedRows.length;
+      for (const row of protectedRows) {
+        if (protectedCount <= this.maxProtectedEventsPerRun) break;
+        if (pinned.has(row.seq)) continue;
+        toDelete.push(row.seq);
+        protectedCount -= 1;
+        remainingCount -= 1;
+        remainingBytes -= row.bytes;
+      }
     }
 
     if (toDelete.length === 0) return;

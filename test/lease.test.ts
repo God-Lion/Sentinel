@@ -122,12 +122,15 @@ function fakeRedis(clock: { now: number }): RedisLike & { keys: Map<string, { va
       e.expires = clock.now + ttl;
       return 1;
     },
-    async eval(_script: string, _n: number, key: string, owner: string) {
-      if (live(key)?.value === owner) {
-        keys.delete(key);
+    async eval(script: string, _n: number, key: string, owner: string, ttl?: string) {
+      const e = live(key);
+      if (e?.value !== owner) return 0;
+      if (script.includes('pexpire')) {
+        e.expires = clock.now + Number(ttl ?? 0);
         return 1;
       }
-      return 0;
+      keys.delete(key);
+      return 1;
     },
     async quit() {
       fake.quits++;

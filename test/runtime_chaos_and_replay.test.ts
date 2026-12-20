@@ -9,6 +9,7 @@ import { makeCallableTool, unwrapTool } from '../src/core/runtime/tool_wrap.js';
 import {
   gateVerification,
   recordWorkspaceFileWrite,
+  recordWorkspaceMutation,
   resetRunGuards,
 } from '../src/core/runtime/run_guards.js';
 import { McpBridge, parseMcpConfig, type McpConnection } from '../src/core/tools/mcp/bridge.js';
@@ -94,6 +95,16 @@ describe('Hybrid Runtime Architecture — Phases 1-3 (Guards, Custody, Security,
       const fifth = gateVerification('pnpm run typecheck', { requireFileChange: true });
       expect(fifth.refusal).toBeNull();
       fifth.record('SUCCESS');
+
+      // New failure followed by external mutation (e.g. run_bash sed/patch) advances the hash -> retry allowed
+      const sixth = gateVerification('pnpm run typecheck', { requireFileChange: true });
+      expect(sixth.refusal).toBeNull();
+      sixth.record('FAILED');
+      expect(gateVerification('pnpm run typecheck', { requireFileChange: true }).refusal).toMatch(/hash-gated/i);
+      recordWorkspaceMutation(['src/app.ts'], 'bash-edit-1');
+      const seventh = gateVerification('pnpm run typecheck', { requireFileChange: true });
+      expect(seventh.refusal).toBeNull();
+      seventh.record('SUCCESS');
     });
 
     it('evicts idle handles by TTL and tracks evictions + lastEvictedAt on RuntimeHandleCache and McpBridge', async () => {
@@ -281,6 +292,30 @@ describe('Hybrid Runtime Architecture — Phases 1-3 (Guards, Custody, Security,
       // Trimming must have occurred on noisy token events
       const storedRun = ledger.getRun(run.runId)!;
       expect(storedRun.trimmedEvents).toBeGreaterThan(0);
+
+      ledger.close();
+    });
+
+    it('bounds pathological protected-event floods while always pinning latest checkpoint and terminal event', () => {
+      const ledger = new ReplayEventLedger(':memory:', {
+        maxBytesPerRun: 50_000,
+        maxEventsPerRun: 50,
+        maxProtectedEventsPerRun: 5,
+      });
+      const journal = new RunJournal({ ledger });
+      const run = journal.open('init-error-flood');
+
+      run.transition('checkpoint', { stage: 'plan' }, run.leaseEpoch);
+      for (let i = 0; i < 20; i++) {
+        run.push('tool_error', { seq: i, msg: 'repeated error' }, run.leaseEpoch);
+      }
+      run.finish('error', { terminal: true, reason: 'final failure' }, run.leaseEpoch);
+
+      const retained = ledger.replay(run.runId, 0);
+      expect(retained.length).toBeLessThanOrEqual(5);
+      expect(retained.some((e) => e.event === 'checkpoint')).toBe(true);
+      expect(retained[retained.length - 1].event).toBe('error');
+      expect(JSON.parse(retained[retained.length - 1].payload)).toMatchObject({ terminal: true });
 
       ledger.close();
     });
