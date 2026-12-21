@@ -52,7 +52,7 @@ beforeEach(async () => {
   setRepoPath(dir);
 });
 afterEach(async () => {
-  await fs.rm(dir, { recursive: true, force: true });
+  await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
 
 describe('InitiativeService', () => {
@@ -304,7 +304,10 @@ describe('HTTP API', () => {
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   });
-  afterEach(() => new Promise<void>((r) => server.close(() => r())));
+  afterEach(async () => {
+    server.closeAllConnections?.();
+    await new Promise<void>((r) => server.close(() => r()));
+  });
 
   const sse = async (res: Response) => {
     const out: Array<{ event: string; data: any }> = [];

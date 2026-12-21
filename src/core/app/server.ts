@@ -22,7 +22,7 @@ import type { BoardStore } from '../board/store.js';
 import type { PreferenceStore } from '../preferences/store.js';
 import type { WorkspaceStore } from '../workspace/store.js';
 import { REPO_ROOT, discoverProfiles, profileChain, resolveManifest, selfImprovementEnabled } from './profile.js';
-import { createWorkflowHost } from './host.js';
+import { WORKFLOW_OPERATION_NAMES } from './host.js';
 import { attachServerKernel } from './kernel_runtime.js';
 import type { ChannelGateway } from '../channels/gateway.js';
 import { ImprovementService, useImprovementService } from '../improvement/service.js';
@@ -119,7 +119,7 @@ export function startProfileServer(options: ProfileManagerOptions & { port?: num
   // Off unless asked for: agents proposing changes to other agents' prompts is something to switch on knowingly
   // Engine tool proposals are patches for this source tree; they need it (`src/` next to the server, which a build without it lacks)
   const improvements = selfImprovementEnabled()
-    ? new ImprovementService(manager.profiles, undefined, { repoRoot: REPO_ROOT, operationNames: () => Object.keys(createWorkflowHost().operations) })
+    ? new ImprovementService(manager.profiles, undefined, { repoRoot: REPO_ROOT, operationNames: () => [...WORKFLOW_OPERATION_NAMES] })
     : undefined;
   useImprovementService(improvements);
   // The assistant hands work to the other profiles through this directory (src/core/a2a); a profile is built when first handed work

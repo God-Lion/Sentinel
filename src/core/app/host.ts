@@ -49,6 +49,11 @@ function journalHandle(journal: WorkspaceJournal): JournalHandle {
   return handle;
 }
 
+/** Static list of built-in workflow operation names (avoids constructing a full `WorkflowHost` just to inspect keys). */
+export const WORKFLOW_OPERATION_NAMES: readonly string[] = Object.freeze(
+  Object.keys({ ...engineeringOperations, ...memoryOperations, ...reviewOperations, ...improvementOperations, ...assistantOperations })
+);
+
 /** What an application may swap on the standard host: the actions and operations its workflows name. */
 export type HostOverrides = Partial<Pick<WorkflowHost, 'actions' | 'operations' | 'schemas'>>;
 

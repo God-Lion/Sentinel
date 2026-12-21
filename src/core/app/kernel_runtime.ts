@@ -12,13 +12,20 @@ import type { KernelRegistry } from '../kernel/registry.js';
 import { registerServerDisposer } from '../subsystems/registry.js';
 
 let activeServerKernel: KernelRegistry | undefined;
+let activeServerKernelReady: Promise<void> | undefined;
 
 export function getActiveServerKernel(): KernelRegistry | undefined {
   return activeServerKernel;
 }
 
+/** Resolves once the active server kernel's eager bricks have finished booting (never rejects loudly for sync callers). */
+export function getActiveServerKernelReady(): Promise<void> | undefined {
+  return activeServerKernelReady;
+}
+
 export function setActiveServerKernel(kernel: KernelRegistry | undefined): void {
   activeServerKernel = kernel;
+  if (!kernel) activeServerKernelReady = undefined;
 }
 
 /**
@@ -33,7 +40,10 @@ export function attachServerKernel(server?: http.Server): KernelRegistry {
         server,
         'microkernel-bridge',
         async () => {
-          if (activeServerKernel === existing) activeServerKernel = undefined;
+          if (activeServerKernel === existing) {
+            activeServerKernel = undefined;
+            activeServerKernelReady = undefined;
+          }
           await existing.shutdown();
         },
         'server'
@@ -54,14 +64,20 @@ export function attachServerKernel(server?: http.Server): KernelRegistry {
       server,
       'microkernel-clear',
       () => {
-        if (activeServerKernel === kernel) activeServerKernel = undefined;
+        if (activeServerKernel === kernel) {
+          activeServerKernel = undefined;
+          activeServerKernelReady = undefined;
+        }
       },
       'server'
     );
   }
 
-  // Boot eager bricks asynchronously without blocking synchronous http.Server return
-  void kernel.boot().catch((err) => {
+  // Boot eager bricks asynchronously without blocking synchronous http.Server return;
+  // callers that want to wait before accepting traffic can await `getActiveServerKernelReady()`.
+  const ready = kernel.boot().then(() => undefined);
+  activeServerKernelReady = ready;
+  void ready.catch((err) => {
     console.warn(`[Kernel] Eager boot warning (${profile.activeKit}): ${err?.message ?? err}`);
   });
 
