@@ -436,6 +436,51 @@ function _chatCacheSet(ctx: SensoryResponseContext, turn: ChatTurn, answer: stri
   }
 }
 
+function buildModelDispatchPlan(
+  ctx: SensoryResponseContext,
+  primaryMessages: Array<{ role: string; content: string }>,
+  hasOnToken: boolean
+) {
+  const isVoice = Boolean(ctx.voice);
+  const { primary: chatTimeout, fallback: chatFallbackTimeout } = modelPatience(ctx.deadlineAt);
+  const typedFirstTokenMs = !isVoice && hasOnToken ? Math.max(0, Number(process.env.PIPELINE_CHAT_FIRST_TOKEN_MS) || 0) : 0;
+  const firstTokenMs = isVoice ? voiceFirstTokenTimeoutMs() : typedFirstTokenMs;
+  const usePrimaryForVoice = isVoice && voiceUsesPrimary();
+  const preferSecondary = isVoice && !usePrimaryForVoice;
+  const reasoningEffort = selectReasoningEffort(ctx.text, { voice: isVoice });
+  const thinking = reasoningEffort !== 'none';
+  const rawTemp = Number(process.env.PIPELINE_CHAT_TEMPERATURE);
+  const temperature = Number.isFinite(rawTemp) ? Math.min(1.5, Math.max(0, rawTemp)) : 0.55;
+  const baseChatMaxTokens = Math.max(100, Number(process.env.PIPELINE_CHAT_MAX_TOKENS) || 1200);
+  const voicePrimaryMaxTokens = Math.max(100, Number(process.env.PIPELINE_VOICE_MAX_TOKENS) || 160);
+  const maxTokens = isVoice
+    ? (usePrimaryForVoice ? voicePrimaryMaxTokens : Math.min(voicePrimaryMaxTokens, 140))
+    : (thinking ? Math.max(baseChatMaxTokens, 2048) : baseChatMaxTokens);
+
+  const dispatchMessages = thinking && primaryMessages.length > 1
+    ? [
+        ...primaryMessages.slice(0, -1),
+        {
+          ...primaryMessages[primaryMessages.length - 1],
+          content: `${CHAT_THINKING_DIRECTIVE}\n\n${primaryMessages[primaryMessages.length - 1].content}`,
+        },
+      ]
+    : primaryMessages;
+
+  return {
+    isVoice,
+    thinking,
+    reasoningEffort,
+    preferSecondary,
+    temperature,
+    maxTokens,
+    timeoutMs: isVoice ? Math.min(chatTimeout, 15_000) : chatTimeout,
+    secondaryTimeoutMs: isVoice ? Math.min(chatFallbackTimeout, 20_000) : chatFallbackTimeout,
+    firstTokenMs,
+    dispatchMessages,
+  };
+}
+
 /** Stage 3: SLM / Model turn dispatch */
 export async function replyFromModel(
   ctx: SensoryResponseContext,
@@ -453,7 +498,6 @@ export async function replyFromModel(
 
   const modelStartedAt = performance.now();
   try {
-    const isVoice = Boolean(ctx.voice);
     const { primaryMessages, secondaryMessages } = modelPrompts(ctx, turn);
     if (debugPromptsEnabled()) {
       console.log(
@@ -463,7 +507,6 @@ export async function replyFromModel(
         ])}`
       );
     }
-    const { primary: chatTimeout, fallback: chatFallbackTimeout } = modelPatience(ctx.deadlineAt);
     ctx.onStatus?.('thinking');
 
     let firstWordAfter: number | undefined;
@@ -477,51 +520,21 @@ export async function replyFromModel(
         }
       : undefined;
 
-    // First-word deadline. Voice always has one (its latency contract). Typed chat is OFF by default because a legitimately cold
-    // gemma on a CPU can take ~30 s before its first token, and a tight deadline would force every cold turn onto the weaker 1B;
-    // an owner whose prefix is kept warm (see the stable-snapshot + classify-on-secondary fixes) can set PIPELINE_CHAT_FIRST_TOKEN_MS
-    // to bound a genuinely stuck primary — a stall there falls through to the fast secondary.
-    const typedFirstTokenMs = !isVoice && onToken ? Math.max(0, Number(process.env.PIPELINE_CHAT_FIRST_TOKEN_MS) || 0) : 0;
-    const firstTokenMs = isVoice ? voiceFirstTokenTimeoutMs() : typedFirstTokenMs;
-    const usePrimaryForVoice = isVoice && voiceUsesPrimary();
-    const preferSecondary = isVoice && !usePrimaryForVoice;
-    const reasoningEffort = selectReasoningEffort(ctx.text, { voice: isVoice });
-    const thinking = reasoningEffort !== 'none';
-    const rawTemp = Number(process.env.PIPELINE_CHAT_TEMPERATURE);
-    const temperature = Number.isFinite(rawTemp) ? Math.min(1.5, Math.max(0, rawTemp)) : 0.55;
-    const baseChatMaxTokens = Math.max(100, Number(process.env.PIPELINE_CHAT_MAX_TOKENS) || 1200);
-    const voicePrimaryMaxTokens = Math.max(100, Number(process.env.PIPELINE_VOICE_MAX_TOKENS) || 160);
-    const maxTokens = isVoice
-      ? (usePrimaryForVoice ? voicePrimaryMaxTokens : Math.min(voicePrimaryMaxTokens, 140))
-      : (thinking ? Math.max(baseChatMaxTokens, 2048) : baseChatMaxTokens);
-
-    // Keep token 0 of messages[0] byte-stable across turns (CHAT_DIRECTIVE) so SWA KV-cache checkpoints
-    // are not invalidated when thinking toggles; append thinking guidance to the tail user turn instead.
-    const dispatchMessages = thinking && primaryMessages.length > 1
-      ? [
-          ...primaryMessages.slice(0, -1),
-          {
-            ...primaryMessages[primaryMessages.length - 1],
-            content: `${CHAT_THINKING_DIRECTIVE}\n\n${primaryMessages[primaryMessages.length - 1].content}`,
-          },
-        ]
-      : primaryMessages;
-
-    const result = await dispatchPrompt(dispatchMessages, {
+    const plan = buildModelDispatchPlan(ctx, primaryMessages, Boolean(onToken));
+    const result = await dispatchPrompt(plan.dispatchMessages, {
       ...(onToken && { onToken }),
-      directResponse: !thinking,
+      directResponse: !plan.thinking,
       directive: CHAT_DIRECTIVE,
-      reasoningEffort,
-      voice: isVoice,
-      preferSecondary,
+      reasoningEffort: plan.reasoningEffort,
+      voice: plan.isVoice,
+      preferSecondary: plan.preferSecondary,
       secondaryPrompt: secondaryMessages,
-      temperature,
-      maxTokens,
+      temperature: plan.temperature,
+      maxTokens: plan.maxTokens,
       ...(ctx.signal && { signal: ctx.signal }),
-      timeoutMs: isVoice ? Math.min(chatTimeout, 15_000) : chatTimeout,
-      // Spoken: the small model has seconds, not the half minute a typed question may wait, and silence past a first-word deadline is a failure
-      secondaryTimeoutMs: isVoice ? Math.min(chatFallbackTimeout, 20_000) : chatFallbackTimeout,
-      ...(firstTokenMs > 0 && { firstTokenTimeoutMs: firstTokenMs }),
+      timeoutMs: plan.timeoutMs,
+      secondaryTimeoutMs: plan.secondaryTimeoutMs,
+      ...(plan.firstTokenMs > 0 && { firstTokenTimeoutMs: plan.firstTokenMs }),
     });
 
     const modelElapsedMs = performance.now() - modelStartedAt;
@@ -537,14 +550,10 @@ export async function replyFromModel(
       (ctx as { threadId?: string }).threadId
     );
     if (!result.content) {
-      recordChatOutcome({
-        escalated: false,
-        success: false,
-        durationMs: modelElapsedMs,
-      });
+      recordChatOutcome({ escalated: false, success: false, durationMs: modelElapsedMs });
       return undefined;
     }
-    const tier = isVoice ? 'voice' : 'conversation';
+    const tier = plan.isVoice ? 'voice' : 'conversation';
     const ttftMs = firstWordAfter ?? waited();
     recordChatTier(tier, ttftMs);
     recordTierDecision({
@@ -559,11 +568,7 @@ export async function replyFromModel(
     _chatCacheSet(ctx, turn, reply);
     return reply;
   } catch (err) {
-    recordChatOutcome({
-      escalated: false,
-      success: false,
-      durationMs: performance.now() - modelStartedAt,
-    });
+    recordChatOutcome({ escalated: false, success: false, durationMs: performance.now() - modelStartedAt });
     if (ctx.signal?.aborted) throw err;
     return undefined;
   }

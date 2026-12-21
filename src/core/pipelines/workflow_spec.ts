@@ -405,12 +405,8 @@ function parseApproval(raw: unknown, where: string, cx: FlowContext): ApprovalDe
 // Routing
 // ============================================================================
 
-function parseRouting(raw: unknown, stageIds: Set<string>, fail: Fail): RoutingDefinition {
-  const r = mapOf(raw, 'routing', fail);
-  onlyKeys(r, ['event', 'override', 'auto', 'patterns', 'features', 'rules', 'default', 'archetypes', 'approval_flag', 'escalations'], 'routing', fail);
-  if (r.approval_flag !== undefined && (typeof r.approval_flag !== 'string' || !NAME.test(r.approval_flag))) fail('routing.approval_flag must be a flag name');
-
-  const patterns = mapOf(r.patterns, 'routing.patterns', fail);
+function parseRoutingPatterns(raw: unknown, fail: Fail): Record<string, string> {
+  const patterns = mapOf(raw, 'routing.patterns', fail);
   for (const [name, source] of Object.entries(patterns)) {
     if (typeof source !== 'string') fail(`routing.patterns.${name} must be a regular expression string`);
     try {
@@ -419,15 +415,21 @@ function parseRouting(raw: unknown, stageIds: Set<string>, fail: Fail): RoutingD
       fail(`routing.patterns.${name} is not a valid regular expression: ${err.message}`);
     }
   }
+  return patterns as Record<string, string>;
+}
 
+function parseRoutingFeatures(raw: unknown, fail: Fail): RoutingDefinition['features'] {
   const features: RoutingDefinition['features'] = [];
-  for (const [name, expr] of Object.entries(mapOf(r.features, 'routing.features', fail))) {
+  for (const [name, expr] of Object.entries(mapOf(raw, 'routing.features', fail))) {
     if (!NAME.test(name) || RESERVED.has(name)) fail(`routing.features name "${name}" is not allowed`);
     features.push({ name, expr: expression(expr, `routing.features.${name}`, fail) });
   }
+  return features;
+}
 
+function parseRoutingArchetypes(raw: unknown, stageIds: Set<string>, fail: Fail): Map<string, ArchetypeDefinition> {
   const archetypes = new Map<string, ArchetypeDefinition>();
-  const archetypesRaw = mapOf(r.archetypes, 'routing.archetypes', fail);
+  const archetypesRaw = mapOf(raw, 'routing.archetypes', fail);
   if (Object.keys(archetypesRaw).length === 0) fail('routing.archetypes must define at least one archetype');
   for (const [id, a] of Object.entries<any>(archetypesRaw)) {
     const m = mapOf(a, `routing.archetypes.${id}`, fail);
@@ -441,31 +443,25 @@ function parseRouting(raw: unknown, stageIds: Set<string>, fail: Fail): RoutingD
       id,
       reason: m.reason,
       stages,
-      // like a stage, the gate may be a plain true/false as well as an expression
       approval: m.approval === undefined ? undefined : typeof m.approval === 'boolean' ? String(m.approval) : expression(m.approval, `routing.archetypes.${id}.approval`, fail),
     });
   }
-  const known = (id: unknown, where: string): string => {
-    if (typeof id !== 'string' || !archetypes.has(id)) fail(`${where} names archetype "${String(id)}", which is not defined under routing.archetypes`);
-    return id as string;
-  };
+  return archetypes;
+}
 
-  const rules: RoutingDefinition['rules'] = [];
-  if (r.rules !== undefined && !Array.isArray(r.rules)) fail('routing.rules must be a list');
-  ((r.rules ?? []) as unknown[]).forEach((rule, i) => {
+function parseRoutingRules(raw: unknown, known: (id: unknown, where: string) => string, fail: Fail): RoutingDefinition['rules'] {
+  if (raw !== undefined && !Array.isArray(raw)) fail('routing.rules must be a list');
+  return ((raw ?? []) as unknown[]).map((rule, i) => {
     const m = mapOf(rule, `routing.rules[${i}]`, fail);
     onlyKeys(m, ['archetype', 'when', 'reason'], `routing.rules[${i}]`, fail);
     if (typeof m.reason !== 'string') fail(`routing.rules[${i}] needs a "reason"`);
-    rules.push({ archetype: known(m.archetype, `routing.rules[${i}]`), when: expression(m.when, `routing.rules[${i}].when`, fail), reason: m.reason });
+    return { archetype: known(m.archetype, `routing.rules[${i}]`), when: expression(m.when, `routing.rules[${i}].when`, fail), reason: m.reason };
   });
+}
 
-  const def = mapOf(r.default, 'routing.default', fail);
-  onlyKeys(def, ['archetype', 'reason'], 'routing.default', fail);
-  if (typeof def.reason !== 'string') fail('routing.default needs a "reason"');
-
-  const escalations: EscalationDefinition[] = [];
-  if (r.escalations !== undefined && !Array.isArray(r.escalations)) fail('routing.escalations must be a list');
-  ((r.escalations ?? []) as unknown[]).forEach((entry, i) => {
+function parseRoutingEscalations(raw: unknown, stageIds: Set<string>, fail: Fail): EscalationDefinition[] {
+  if (raw !== undefined && !Array.isArray(raw)) fail('routing.escalations must be a list');
+  return ((raw ?? []) as unknown[]).map((entry, i) => {
     const where = `routing.escalations[${i}]`;
     const m = mapOf(entry, where, fail);
     onlyKeys(m, ['when', 'stages', 'approval', 'reason'], where, fail);
@@ -475,19 +471,38 @@ function parseRouting(raw: unknown, stageIds: Set<string>, fail: Fail): RoutingD
     }
     if (m.approval !== undefined && typeof m.approval !== 'boolean') fail(`${where}.approval must be true or false`);
     if ((m.stages?.length ?? 0) === 0 && m.approval !== true) fail(`${where} must switch on at least one stage or set approval: true`);
-    escalations.push({
+    return {
       when: expression(m.when, `${where}.when`, fail),
       stages: m.stages ?? [],
       approval: m.approval === true,
       reason: tree(m.reason, `${where}.reason`, fail),
-    });
+    };
   });
+}
+
+function parseRouting(raw: unknown, stageIds: Set<string>, fail: Fail): RoutingDefinition {
+  const r = mapOf(raw, 'routing', fail);
+  onlyKeys(r, ['event', 'override', 'auto', 'patterns', 'features', 'rules', 'default', 'archetypes', 'approval_flag', 'escalations'], 'routing', fail);
+  if (r.approval_flag !== undefined && (typeof r.approval_flag !== 'string' || !NAME.test(r.approval_flag))) fail('routing.approval_flag must be a flag name');
+
+  const patterns = parseRoutingPatterns(r.patterns, fail);
+  const features = parseRoutingFeatures(r.features, fail);
+  const archetypes = parseRoutingArchetypes(r.archetypes, stageIds, fail);
+  const known = (id: unknown, where: string): string => {
+    if (typeof id !== 'string' || !archetypes.has(id)) fail(`${where} names archetype "${String(id)}", which is not defined under routing.archetypes`);
+    return id as string;
+  };
+  const rules = parseRoutingRules(r.rules, known, fail);
+  const def = mapOf(r.default, 'routing.default', fail);
+  onlyKeys(def, ['archetype', 'reason'], 'routing.default', fail);
+  if (typeof def.reason !== 'string') fail('routing.default needs a "reason"');
+  const escalations = parseRoutingEscalations(r.escalations, stageIds, fail);
 
   return {
     event: event(r.event, 'routing.event', fail),
     override: r.override === undefined ? undefined : expression(r.override, 'routing.override', fail),
     auto: r.auto ?? 'AUTO',
-    patterns: patterns as Record<string, string>,
+    patterns,
     features,
     rules,
     default: { archetype: known(def.archetype, 'routing.default'), reason: def.reason },
@@ -500,6 +515,46 @@ function parseRouting(raw: unknown, stageIds: Set<string>, fail: Fail): RoutingD
 // ============================================================================
 // Whole definition
 // ============================================================================
+
+function parseAuditSpec(raw: unknown, fail: Fail): AuditDefinition | undefined {
+  if (raw === undefined) return undefined;
+  const a = mapOf(raw, 'audit', fail);
+  onlyKeys(a, ['tenant', 'workflow', 'actor', 'run_id'], 'audit', fail);
+  for (const key of ['tenant', 'workflow', 'actor']) if (typeof a[key] !== 'string' || !a[key]) fail(`audit needs "${key}"`);
+  return { tenant: a.tenant, workflow: a.workflow, actor: a.actor, runId: a.run_id === undefined ? undefined : (tree(a.run_id, 'audit.run_id', fail) as string) };
+}
+
+function parseStateSpec(raw: unknown, fail: Fail): Record<string, string> {
+  const state: Record<string, string> = {};
+  for (const [name, template] of Object.entries(mapOf(raw, 'state', fail))) {
+    if (!NAME.test(name)) fail(`state name "${name}" is not allowed`);
+    if (typeof template !== 'string') fail(`state.${name} must be a key template string`);
+    tree(template, `state.${name}`, fail);
+    state[name] = template as string;
+  }
+  return state;
+}
+
+function parseResultsSpec(raw: unknown, fail: Fail): Map<string, ResultDefinition> {
+  const results = new Map<string, ResultDefinition>();
+  for (const [name, def] of Object.entries<any>(mapOf(raw, 'results', fail))) {
+    if (!NAME.test(name)) fail(`result name "${name}" is not allowed`);
+    const m = mapOf(def, `results.${name}`, fail);
+    onlyKeys(m, ['audit', 'value'], `results.${name}`, fail);
+    if (m.audit !== undefined && typeof m.audit !== 'boolean') fail(`results.${name}.audit must be true or false`);
+    if (m.value === undefined) fail(`results.${name} needs a "value"`);
+    results.set(name, { audit: m.audit === true, value: tree(m.value, `results.${name}.value`, fail) });
+  }
+  return results;
+}
+
+function fillImplicitStateTemplates(state: Record<string, string>, stateNames: Set<string>): void {
+  for (const name of stateNames) {
+    if (!(name in state)) {
+      state[name] = name.includes(':') || name.includes('{{') ? name : `temp:${name}`;
+    }
+  }
+}
 
 /** Parses everything in a definition except the stages, which the loader binds to agents and prompts. */
 export function parseWorkflowSpec(doc: Raw, stageIds: Set<string>, maxRemediationIterations: number, fail: Fail): WorkflowSpec {
@@ -514,56 +569,17 @@ export function parseWorkflowSpec(doc: Raw, stageIds: Set<string>, maxRemediatio
     maxHops = doc.max_hops;
   }
 
-  let audit: AuditDefinition | undefined;
-  if (doc.audit !== undefined) {
-    const a = mapOf(doc.audit, 'audit', fail);
-    onlyKeys(a, ['tenant', 'workflow', 'actor', 'run_id'], 'audit', fail);
-    for (const key of ['tenant', 'workflow', 'actor']) if (typeof a[key] !== 'string' || !a[key]) fail(`audit needs "${key}"`);
-    audit = { tenant: a.tenant, workflow: a.workflow, actor: a.actor, runId: a.run_id === undefined ? undefined : (tree(a.run_id, 'audit.run_id', fail) as string) };
-  }
-
-  const stateRaw = mapOf(doc.state, 'state', fail);
-  const state: Record<string, string> = {};
-  for (const [name, template] of Object.entries(stateRaw)) {
-    if (!NAME.test(name)) fail(`state name "${name}" is not allowed`);
-    if (typeof template !== 'string') fail(`state.${name} must be a key template string`);
-    tree(template, `state.${name}`, fail);
-    state[name] = template as string;
-  }
-
-  const resultsRaw = mapOf(doc.results, 'results', fail);
-  const results = new Map<string, ResultDefinition>();
-  for (const [name, def] of Object.entries<any>(resultsRaw)) {
-    if (!NAME.test(name)) fail(`result name "${name}" is not allowed`);
-    const m = mapOf(def, `results.${name}`, fail);
-    onlyKeys(m, ['audit', 'value'], `results.${name}`, fail);
-    if (m.audit !== undefined && typeof m.audit !== 'boolean') fail(`results.${name}.audit must be true or false`);
-    if (m.value === undefined) fail(`results.${name} needs a "value"`);
-    results.set(name, { audit: m.audit === true, value: tree(m.value, `results.${name}.value`, fail) });
-  }
-
+  const audit = parseAuditSpec(doc.audit, fail);
+  const state = parseStateSpec(doc.state, fail);
+  const results = parseResultsSpec(doc.results, fail);
   const routing = doc.routing === undefined ? undefined : parseRouting(doc.routing, stageIds, fail);
 
   const stateNames = new Set(Object.keys(state));
   const flow =
     doc.flow === undefined
       ? undefined
-      : parseSteps(doc.flow, 'flow', {
-          stageIds,
-          stateNames,
-          resultNames: new Set(results.keys()),
-          fail,
-        });
-
-  for (const name of stateNames) {
-    if (!(name in state)) {
-      if (name.includes(':') || name.includes('{{')) {
-        state[name] = name;
-      } else {
-        state[name] = `temp:${name}`;
-      }
-    }
-  }
+      : parseSteps(doc.flow, 'flow', { stageIds, stateNames, resultNames: new Set(results.keys()), fail });
+  fillImplicitStateTemplates(state, stateNames);
 
   if (audit === undefined && [...results.values()].some((r) => r.audit)) fail('a result asks for an audit record but the definition has no "audit" section');
   if (workspace.root !== undefined) expression(workspace.root, 'workspace.root', fail);

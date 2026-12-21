@@ -72,6 +72,35 @@ export class WorkflowDefinition {
   }
 }
 
+function parseWorkflowStage(
+  stageId: string,
+  raw: any,
+  sources: WorkflowSources,
+  fail: (message: string) => never
+): StageDefinition {
+  const base = parseStageSpec(stageId, raw, fail);
+
+  if (raw.agent === undefined && base.action === undefined) fail(`stage "${stageId}" is missing "agent"`);
+  if (raw.agent !== undefined) {
+    if (typeof raw.agent !== 'string' || !raw.agent) fail(`stage "${stageId}" has an invalid "agent"`);
+    if (!sources.agents.has(raw.agent)) {
+      fail(`stage "${stageId}" uses agent "${raw.agent}", which has no agent definition (have: ${[...sources.agents.keys()].join(', ')})`);
+    }
+  }
+
+  let template: string | undefined;
+  if (raw.prompt !== undefined) {
+    if (typeof raw.prompt !== 'string' || !raw.prompt) fail(`stage "${stageId}" has an invalid "prompt"`);
+    try {
+      template = sources.readPrompt(raw.prompt).replace(/\r\n/g, '\n').trimEnd();
+    } catch {
+      fail(`stage "${stageId}" uses prompt "${raw.prompt}", but ${PROMPTS_DIR_NAME}/${raw.prompt}.md could not be read`);
+    }
+  }
+
+  return { ...base, agent: raw.agent, template };
+}
+
 /** Parses and validates one workflow definition; every name it mentions must resolve, so a typo fails at startup. */
 export function parseWorkflow(id: string, source: string, sources: WorkflowSources): WorkflowDefinition {
   const fail = (message: string): never => {
@@ -93,27 +122,7 @@ export function parseWorkflow(id: string, source: string, sources: WorkflowSourc
 
   const stages = new Map<string, StageDefinition>();
   for (const [stageId, raw] of Object.entries<any>(stagesDoc)) {
-    const base = parseStageSpec(stageId, raw, fail);
-
-    if (raw.agent === undefined && base.action === undefined) fail(`stage "${stageId}" is missing "agent"`);
-    if (raw.agent !== undefined) {
-      if (typeof raw.agent !== 'string' || !raw.agent) fail(`stage "${stageId}" has an invalid "agent"`);
-      if (!sources.agents.has(raw.agent)) {
-        fail(`stage "${stageId}" uses agent "${raw.agent}", which has no agent definition (have: ${[...sources.agents.keys()].join(', ')})`);
-      }
-    }
-
-    let template: string | undefined;
-    if (raw.prompt !== undefined) {
-      if (typeof raw.prompt !== 'string' || !raw.prompt) fail(`stage "${stageId}" has an invalid "prompt"`);
-      try {
-        template = sources.readPrompt(raw.prompt).replace(/\r\n/g, '\n').trimEnd();
-      } catch {
-        fail(`stage "${stageId}" uses prompt "${raw.prompt}", but ${PROMPTS_DIR_NAME}/${raw.prompt}.md could not be read`);
-      }
-    }
-
-    stages.set(stageId, { ...base, agent: raw.agent, template });
+    stages.set(stageId, parseWorkflowStage(stageId, raw, sources, fail));
   }
 
   const spec = parseWorkflowSpec(doc, new Set(stages.keys()), maxIterations, fail);

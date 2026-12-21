@@ -395,29 +395,15 @@ function guardedRequest(
 /** The time limit of a request, and the caller's own signal if it gave one: either ends it. */
 const within = (ms: number, signal?: AbortSignal): AbortSignal => (signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms));
 
-/** Calls Primary SLM (LM Studio) with thinking token handling and direct-response directives */
-export async function callLmStudio(
-  prompt: string | Array<{ role: string; content: string }>,
-  options: DispatchOptions = {}
-): Promise<string> {
-  const baseUrl = (process.env.PRIMARY_SLM_BASE_URL || PRIMARY_SLM_BASE_URL).replace(/\/+$/, '');
-  const model = process.env.PRIMARY_SLM_MODEL || PRIMARY_SLM_MODEL;
-  // Default sits above the measured ~30 s cold prompt-eval for gemma on a CPU box, so a cold first call is not cut off and
-  // silently downgraded to the weaker 1B. Callers that want a tighter bound (chat, voice) pass their own timeoutMs.
-  const timeoutMs = options.timeoutMs ?? Number(process.env.PRIMARY_SLM_TIMEOUT_MS || 35000);
-
-  const effort = options.reasoningEffort ?? (options.directResponse !== false ? 'none' : undefined);
-  const directive =
-    options.directive === false
-      ? ''
-      : (options.directive ?? (effort === 'none' || options.directResponse !== false
-          ? 'Respond directly with no thinking process. Do not output reasoning or thinking tokens. Respond directly in 1-2 sentences.'
-          : ''));
-
-  let messages: Array<{ role: string; content: string }>;
+function buildLmStudioMessages(
+  prompt: Prompt,
+  options: DispatchOptions,
+  directive: string
+): Array<{ role: string; content: string }> {
+  const applyDirective = options.directResponse !== false || typeof options.directive === 'string';
   if (Array.isArray(prompt)) {
-    messages = [...prompt];
-    if (directive && (options.directResponse !== false || typeof options.directive === 'string')) {
+    const messages = [...prompt];
+    if (directive && applyDirective) {
       const sysIdx = messages.findIndex((m) => m.role === 'system');
       if (sysIdx >= 0) {
         messages[sysIdx] = { ...messages[sysIdx], content: `${directive}\n${messages[sysIdx].content}` };
@@ -425,17 +411,52 @@ export async function callLmStudio(
         messages.unshift({ role: 'system', content: directive });
       }
     }
-  } else {
-    const sys = [
-      options.directResponse !== false || typeof options.directive === 'string' ? directive : '',
-      options.systemPrompt,
-    ].filter(Boolean).join('\n');
-
-    messages = [
-      ...(sys ? [{ role: 'system', content: sys }] : []),
-      { role: 'user', content: prompt },
-    ];
+    return messages;
   }
+  const sys = [applyDirective ? directive : '', options.systemPrompt].filter(Boolean).join('\n');
+  return [...(sys ? [{ role: 'system', content: sys }] : []), { role: 'user', content: prompt }];
+}
+
+function buildLmStudioEffortFields(effort: DispatchOptions['reasoningEffort']): Record<string, unknown> {
+  if (effort === 'none') {
+    return {
+      reasoning_effort: 'none',
+      enable_thinking: false,
+      chat_template_kwargs: { enable_thinking: false },
+    };
+  }
+  return effort ? { reasoning_effort: effort } : {};
+}
+
+function extractLmStudioContent(choice: { content?: string; reasoning_content?: string }): string {
+  let content = (choice.content || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  if (!content && choice.reasoning_content) {
+    const reasoning = String(choice.reasoning_content).trim();
+    const lastParagraph = reasoning.split(/\n\s*\n/).filter(Boolean).pop() || reasoning;
+    content = lastParagraph.replace(/^Thinking Process:.*$/im, '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim() || reasoning;
+  }
+  if (!content) {
+    throw new Error('LM Studio returned empty response');
+  }
+  return content;
+}
+
+/** Calls Primary SLM (LM Studio) with thinking token handling and direct-response directives */
+export async function callLmStudio(
+  prompt: string | Array<{ role: string; content: string }>,
+  options: DispatchOptions = {}
+): Promise<string> {
+  const baseUrl = (process.env.PRIMARY_SLM_BASE_URL || PRIMARY_SLM_BASE_URL).replace(/\/+$/, '');
+  const model = process.env.PRIMARY_SLM_MODEL || PRIMARY_SLM_MODEL;
+  const timeoutMs = options.timeoutMs ?? Number(process.env.PRIMARY_SLM_TIMEOUT_MS || 35000);
+  const effort = options.reasoningEffort ?? (options.directResponse !== false ? 'none' : undefined);
+  const directive =
+    options.directive === false
+      ? ''
+      : (options.directive ?? (effort === 'none' || options.directResponse !== false
+          ? 'Respond directly with no thinking process. Do not output reasoning or thinking tokens. Respond directly in 1-2 sentences.'
+          : ''));
+  const messages = buildLmStudioMessages(prompt, options, directive);
 
   const guard = guardedRequest(options, timeoutMs);
   try {
@@ -447,17 +468,7 @@ export async function callLmStudio(
         messages,
         temperature: options.temperature ?? 0.7,
         max_tokens: options.maxTokens ?? 300,
-        // Gemma 4 and GLM / Colibri models: disable thinking process on direct/latency-sensitive calls,
-        // or pass requested reasoning_effort ('low' | 'medium') on deeper analytical turns.
-        ...(effort === 'none'
-          ? {
-              reasoning_effort: 'none',
-              enable_thinking: false,
-              chat_template_kwargs: { enable_thinking: false },
-            }
-          : effort
-            ? { reasoning_effort: effort }
-            : {}),
+        ...buildLmStudioEffortFields(effort),
         ...(options.onToken && { stream: true }),
       }),
       signal: guard.signal,
@@ -476,17 +487,7 @@ export async function callLmStudio(
       const msg = data.choices?.[0]?.message ?? {};
       choice = { content: msg.content, reasoning_content: msg.reasoning_content ?? msg.reasoning };
     }
-    // Handle both standard content and thinking content from reasoning models like Gemma and GLM
-    let content = (choice.content || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
-    if (!content && choice.reasoning_content) {
-      const reasoning = String(choice.reasoning_content).trim();
-      const lastParagraph = reasoning.split(/\n\s*\n/).filter(Boolean).pop() || reasoning;
-      content = lastParagraph.replace(/^Thinking Process:.*$/im, '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim() || reasoning;
-    }
-    if (!content) {
-      throw new Error('LM Studio returned empty response');
-    }
-    return content;
+    return extractLmStudioContent(choice);
   } finally {
     guard.done();
   }
@@ -580,38 +581,55 @@ async function admitToPrimary(prompt: Prompt, options: DispatchOptions, skipSeco
   throw new Error(`Primary SLM is saturated for the ${lane} lane (${admission.reason})`);
 }
 
+async function tryPreferredSecondary(
+  prompt: Prompt,
+  options: DispatchOptions,
+  blockSecondarySpillover: boolean
+): Promise<{ answer?: DispatchResult; failed: boolean }> {
+  const voicePrefersOllama = Boolean(options.voice && !voiceUsesPrimary());
+  const wantsSecondary = options.requiresTools || (options.preferSecondary && !blockSecondarySpillover) || voicePrefersOllama;
+  if (!wantsSecondary || !(await isSecondaryModelAvailable())) {
+    return { failed: false };
+  }
+  const reason = options.requiresTools ? 'tools_required' : 'voice_preferred';
+  const stall = { value: undefined as unknown };
+  const answer = await trySecondary(prompt, options, reason, 'Fast Secondary (Ollama) failed, falling back to Primary', stall);
+  if (answer) return { answer, failed: false };
+  if (isFirstWordStall(stall.value) && !options.signal?.aborted && options.firstTokenTimeoutMs && !sharesLocalSlmOrigin()) {
+    const again = await trySecondary(prompt, { ...options, firstTokenTimeoutMs: options.firstTokenTimeoutMs * 2 }, reason, 'Fast Secondary (Ollama) failed twice, falling back to Primary');
+    if (again) return { answer: again, failed: false };
+  }
+  return { failed: true };
+}
+
+function primaryCallOptions(options: DispatchOptions, lease: SlmLease, secondaryFailed: boolean): DispatchOptions {
+  const primaryFirstTokenMs =
+    secondaryFailed && options.firstTokenTimeoutMs
+      ? Math.min(options.timeoutMs ?? Number(process.env.PRIMARY_SLM_TIMEOUT_MS || 35000), Math.max(options.firstTokenTimeoutMs, 15_000))
+      : options.firstTokenTimeoutMs;
+  return {
+    ...options,
+    ...(primaryFirstTokenMs !== undefined && { firstTokenTimeoutMs: primaryFirstTokenMs }),
+    signal: options.signal ? AbortSignal.any([options.signal, lease.signal]) : lease.signal,
+  };
+}
+
 /**
  * Dispatches a prompt: the small model when tools or speed call for it, otherwise the primary under a lane lease
  * (see `admitToPrimary`), with the small model as the fallback if the primary fails.
  */
 export async function dispatchPrompt(prompt: Prompt, options: DispatchOptions = {}): Promise<DispatchResult> {
   const lane = laneOf(options);
-  const voicePrefersOllama = Boolean(options.voice && !voiceUsesPrimary());
   const secondaryPinnedForVoice = !options.voice && pinnedVoiceEngine() === 'secondary';
   const blockSecondarySpillover =
     !options.voice &&
     !options.requiresTools &&
     (secondaryPinnedForVoice || (lane === 'background' && Boolean(getActivitySource()) && !isChannelIdle()));
-  let secondaryFailed = false;
 
   // 1. Tools are required, or the small model is preferred (e.g. fast voice full-duplex)
-  if (
-    (options.requiresTools || (options.preferSecondary && !blockSecondarySpillover) || voicePrefersOllama) &&
-    (await isSecondaryModelAvailable())
-  ) {
-    const reason = options.requiresTools ? 'tools_required' : 'voice_preferred';
-    const stall = { value: undefined as unknown };
-    const answer = await trySecondary(prompt, options, reason, 'Fast Secondary (Ollama) failed, falling back to Primary', stall);
-    if (answer) return answer;
-    // A model that never said a word was reading a long prompt, and what it had read stays in its cache: asking again costs far less than
-    // the first time, while the primary (slower on this machine) would start from nothing. So it gets one more try, with twice the patience
-    // — unless Primary and Secondary share the same local Ollama host, where a 2x retry just keeps the shared GPU queue wedged.
-    if (isFirstWordStall(stall.value) && !options.signal?.aborted && options.firstTokenTimeoutMs && !sharesLocalSlmOrigin()) {
-      const again = await trySecondary(prompt, { ...options, firstTokenTimeoutMs: options.firstTokenTimeoutMs * 2 }, reason, 'Fast Secondary (Ollama) failed twice, falling back to Primary');
-      if (again) return again;
-    }
-    secondaryFailed = true;
-  }
+  const preferred = await tryPreferredSecondary(prompt, options, blockSecondarySpillover);
+  if (preferred.answer) return preferred.answer;
+  const secondaryFailed = preferred.failed;
 
   // 2. A latched busy flag with nothing in flight
   const skipSecondary = secondaryFailed || blockSecondarySpillover;
@@ -627,40 +645,27 @@ export async function dispatchPrompt(prompt: Prompt, options: DispatchOptions = 
   let content: string | undefined;
   let primaryError: unknown;
   try {
-    // The lease's signal ends the call when a person needs the slot and this is background work.
-    // When falling back to Primary after Secondary stalled, give Primary enough first-token headroom for prefill.
-    const primaryFirstTokenMs =
-      secondaryFailed && options.firstTokenTimeoutMs
-        ? Math.min(options.timeoutMs ?? Number(process.env.PRIMARY_SLM_TIMEOUT_MS || 35000), Math.max(options.firstTokenTimeoutMs, 15_000))
-        : options.firstTokenTimeoutMs;
-    const call: DispatchOptions = {
-      ...options,
-      ...(primaryFirstTokenMs !== undefined && { firstTokenTimeoutMs: primaryFirstTokenMs }),
-      signal: options.signal ? AbortSignal.any([options.signal, lease.signal]) : lease.signal,
-    };
-    content = await withPrimarySlmBusy(() => callLmStudio(prompt, call));
+    content = await withPrimarySlmBusy(() => callLmStudio(prompt, primaryCallOptions(options, lease, secondaryFailed)));
   } catch (err) {
     primaryError = err;
   } finally {
-    // Freed before any fallback: the small model's answer must not hold the primary
     noteColdStart(lease, 'primary', startedAt);
     lease.release();
   }
   if (content !== undefined) {
     if (secondaryFailed) {
-      getSlmScheduler().recordEngineOutcome('primary', { fallbackFrom: 'secondary', lane: laneOf(options), latencyMs: Date.now() - startedAt });
+      getSlmScheduler().recordEngineOutcome('primary', { fallbackFrom: 'secondary', lane, latencyMs: Date.now() - startedAt });
     }
     return { content, model: process.env.PRIMARY_SLM_MODEL || PRIMARY_SLM_MODEL, provider: 'lmstudio', routedToSecondary: false, reason: 'direct' };
   }
 
-  // Interrupted on purpose (by the caller, or cut off for a higher lane): not a failure of the primary model, and nothing to fall back for
   if (options.signal?.aborted || lease.signal.aborted) throw primaryError;
   getSlmScheduler().recordEngineOutcome('primary', { errorCode: classifySlmErrorCode(primaryError) });
   if (skipSecondary || !(await isSecondaryModelAvailable())) throw primaryError;
   console.warn(`[SLM Dispatcher] Primary SLM failed (${(primaryError as Error)?.message || primaryError}). Falling back to Secondary SLM (Ollama)...`);
   const fallbackStarted = Date.now();
   const fallbackRes = await viaSecondary(prompt, options, 'primary_fallback');
-  getSlmScheduler().recordEngineOutcome('secondary', { fallbackFrom: 'primary', lane: laneOf(options), latencyMs: Date.now() - fallbackStarted });
+  getSlmScheduler().recordEngineOutcome('secondary', { fallbackFrom: 'primary', lane, latencyMs: Date.now() - fallbackStarted });
   return fallbackRes;
 }
 
