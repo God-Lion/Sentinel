@@ -50,6 +50,11 @@ import { hasRecentArtifactOrRunContext, mergePersistedHistory } from './intake_c
 import { ANAPHORIC_EDIT_FOLLOWUP_REGEX } from './patterns.js';
 import { isTranscriptNoise } from '../voice/speech.js';
 import { handlePendingDraftReply, processConvertToTaskIntake, processInitiativeIntake, type IntakeDeps } from './intake.js';
+import {
+  enrichInboundLinks,
+  LinkUnfurler,
+  type LinkUnfurlScopePolicy,
+} from '../tools/web/links.js';
 
 /** Sends a reply to the chat a message came from, with a richer version for channels that render markdown. */
 type Reply = (text: string, markdown?: string) => Promise<void>;
@@ -73,6 +78,11 @@ export interface ChannelGatewayOptions {
   debounce?: DebouncerOptions | false;
   /** Optional claimable idempotency ledger for inbound/outbound deduplication. */
   idempotency?: ChannelIdempotencyLedger;
+  /** Optional opt-in inbound bare-URL link unfurling policy + unfurler instance. */
+  linkUnfurling?: {
+    policy: LinkUnfurlScopePolicy;
+    unfurler?: LinkUnfurler;
+  };
   log?: (level: 'info' | 'warn' | 'error', message: string) => void;
   now?: () => number;
 }
@@ -95,6 +105,8 @@ export class ChannelGateway {
   readonly debouncer?: InboundBurstDebouncer;
   readonly custody: TurnDispatcherCustody;
   readonly idempotency: ChannelIdempotencyLedger;
+  private readonly linkUnfurlPolicy?: LinkUnfurlScopePolicy;
+  private readonly linkUnfurler?: LinkUnfurler;
   private readonly deliveryReceipts = new Map<string, DeliveryReceipt>();
 
   private messageCount = 0;
@@ -146,6 +158,10 @@ export class ChannelGateway {
     this.activity = options.activity ?? new ActivityWatcher(this.clock);
     this.intakeStore = options.intakeStore ?? new PersistentIntakeDraftStore({ clock: this.clock });
     this.idempotency = options.idempotency ?? new ChannelIdempotencyLedger({ now: this.clock });
+    if (options.linkUnfurling) {
+      this.linkUnfurlPolicy = options.linkUnfurling.policy;
+      this.linkUnfurler = options.linkUnfurling.unfurler ?? new LinkUnfurler();
+    }
     this.log = options.log ?? ((level, msg) => {
       const fn = level === 'error' ? console.error : level === 'warn' ? console.warn : console.log;
       fn(`[ChannelGateway] ${msg}`);
@@ -482,6 +498,21 @@ export class ChannelGateway {
     prefetchPromise: ReturnType<typeof speculativePrefetch> | undefined
   ): Promise<void> {
     const reply = (text: string, markdown?: string) => replyToTarget(replyTarget, text, markdown);
+    const maybeEnrichLinks = async (rawText: string): Promise<string> => {
+      if (!this.linkUnfurlPolicy || !this.linkUnfurler) return rawText;
+      const res = await enrichInboundLinks(
+        {
+          channel: msg.channel,
+          text: rawText,
+          isVoice: Boolean(turnOpts?.voice),
+          commandInterpretationSuppressed: msg.commandInterpretationSuppressed,
+          signal,
+        },
+        this.linkUnfurlPolicy,
+        this.linkUnfurler
+      );
+      return res.enrichedText;
+    };
     switch (action.kind) {
       case 'command': {
         const trimmed = (msg.text ?? '').trim();
@@ -492,9 +523,11 @@ export class ChannelGateway {
         if (action.command === 'status' && !isExplicitSlash && (isDetailFollowUp || prevWasStatusBlock)) {
           status.set('route:chat');
           const history = this.historyOf(msg);
+          const enrichedText = await maybeEnrichLinks(trimmed);
+          if (signal?.aborted) return;
           const sensoryReply = await timeChatStage('reply:total', () => sensoryResponder.generateReply(sensoryReplyOptions({
             msg,
-            text: trimmed,
+            text: enrichedText,
             turnOpts,
             signal,
             onStatus: status.set,
@@ -545,9 +578,11 @@ export class ChannelGateway {
           break;
         }
         status.set('route:chat');
+        const enrichedText = await maybeEnrichLinks(action.text);
+        if (signal?.aborted) return;
         const sensoryReply = await timeChatStage('reply:total', () => sensoryResponder.generateReply(sensoryReplyOptions({
           msg,
-          text: action.text,
+          text: enrichedText,
           turnOpts,
           signal,
           onStatus: status.set,

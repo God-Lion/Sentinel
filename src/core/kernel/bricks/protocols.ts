@@ -330,7 +330,15 @@ export const webLinksBrick: LazyBrickDescriptor<{
   activation: 'lazy',
   permissions: [],
   load: async (): Promise<LegoBrick<any>> => {
-    const { LinkUnfurler, extractUrlsFromText, parseLinkMetadata } = await import('../../tools/web/links.js');
+    const {
+      LinkUnfurler,
+      extractUrlsFromText,
+      stripMarkdownLinkSpans,
+      parseLinkMetadata,
+      resolveLinkUnfurlScope,
+      formatUnfurledLinksBlock,
+      enrichInboundLinks,
+    } = await import('../../tools/web/links.js');
     return {
       id: 'web:links',
       version: '1.0.0',
@@ -374,7 +382,15 @@ export const webLinksBrick: LazyBrickDescriptor<{
           unfurlLinksInText: (text: string, opts?: Parameters<typeof unfurler.unfurlLinksInText>[1]) =>
             unfurler.unfurlLinksInText(text, opts),
           extractUrlsFromText,
+          stripMarkdownLinkSpans,
           parseLinkMetadata,
+          resolveLinkUnfurlScope,
+          formatUnfurledLinksBlock,
+          enrichInboundLinks: (
+            ctxArg: Parameters<typeof enrichInboundLinks>[0],
+            policy: Parameters<typeof enrichInboundLinks>[1],
+            overrides?: Parameters<typeof enrichInboundLinks>[3]
+          ) => enrichInboundLinks(ctxArg, policy, unfurler, overrides),
           clearCache: () => unfurler.clearCache(),
           cacheSize: () => unfurler.cacheSize(),
         };
