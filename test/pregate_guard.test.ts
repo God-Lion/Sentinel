@@ -3,6 +3,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
+  checkUndeclaredImports,
   checkWriteSyntax,
   type ReproBundle,
 } from '../src/core/runtime/pregate_guard.js';
@@ -25,6 +26,35 @@ describe('Pre-gate snapshot rollback & repro_bundle (Gap 2)', () => {
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
 
+  it('rejects undeclared external imports (e.g. ts-morph) when package.json is present', async () => {
+    await fs.writeFile(
+      path.join(tmpDir, 'package.json'),
+      JSON.stringify({ name: 'tmp-pkg', dependencies: { zod: '^3.0.0' } }),
+      'utf-8'
+    );
+    const targetFile = path.join(tmpDir, 'src/analyze.ts');
+    await fs.mkdir(path.dirname(targetFile), { recursive: true });
+
+    const diags = await checkUndeclaredImports(
+      'src/analyze.ts',
+      targetFile,
+      [
+        "import * as fs from 'node:fs';",
+        "import { z } from 'zod';",
+        "import { Project } from 'ts-morph';",
+        "import { helper } from './helper.js';",
+      ].join('\n')
+    );
+
+    expect(diags).toHaveLength(1);
+    expect(diags[0]).toMatchObject({
+      severity: 'error',
+      code: 'UNDECLARED_IMPORT',
+      line: 3,
+    });
+    expect(diags[0]!.message).toContain('ts-morph');
+  });
+
   it('catches syntax errors in TS, JSON, and YAML while passing valid files', async () => {
     expect(await checkWriteSyntax('src/ok.ts', 'export const x: number = 42;\n')).toEqual([]);
     expect((await checkWriteSyntax('src/broken.ts', 'export function foo( {\n')).length).toBeGreaterThan(0);
@@ -32,7 +62,7 @@ describe('Pre-gate snapshot rollback & repro_bundle (Gap 2)', () => {
     expect(await checkWriteSyntax('data.json', '{"ok": true}')).toEqual([]);
     expect((await checkWriteSyntax('bad.json', '{"ok": ')).length).toBeGreaterThan(0);
 
-    expect(await checkWriteSyntax('cfg.yaml', 'name: test\ncount: 2\n')).toEqual([]);
+    expect((await checkWriteSyntax('cfg.yaml', 'name: test\ncount: 2\n'))).toEqual([]);
     expect((await checkWriteSyntax('bad.yaml', 'name: [unterminated\n')).length).toBeGreaterThan(0);
   });
 

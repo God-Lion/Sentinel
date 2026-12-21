@@ -8,6 +8,7 @@
  */
 import { createHash, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs/promises';
+import { builtinModules } from 'node:module';
 import * as path from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { getDbDir } from '../utils/sqlite_file.js';
@@ -194,6 +195,87 @@ export async function checkWriteSyntax(filePath: string, content: string): Promi
   return [];
 }
 
+const NODE_BUILTINS = new Set(builtinModules.flatMap((m) => (m.startsWith('node:') ? [m, m.slice(5)] : [m, `node:${m}`])));
+const STATIC_IMPORT_RE = /(?:^|\n)\s*(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']/g;
+const DYNAMIC_IMPORT_RE = /\b(?:import|require)\s*\(\s*["']([^"']+)["']\s*\)/g;
+
+function extractPackageName(specifier: string): string | undefined {
+  const s = specifier.trim();
+  if (!s || s.startsWith('.') || s.startsWith('/') || s.startsWith('#') || s.startsWith('http://') || s.startsWith('https://')) {
+    return undefined;
+  }
+  if (NODE_BUILTINS.has(s) || s.startsWith('node:')) return undefined;
+  if (s.startsWith('@')) {
+    const parts = s.split('/');
+    return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : s;
+  }
+  return s.split('/')[0];
+}
+
+async function findNearestPackageJsonDeps(absPath: string): Promise<Set<string> | null> {
+  let dir = path.dirname(absPath);
+  for (let i = 0; i < 8; i++) {
+    const candidate = path.join(dir, 'package.json');
+    try {
+      const raw = await fs.readFile(candidate, 'utf-8');
+      const pkg = JSON.parse(raw) as Record<string, Record<string, string> | undefined>;
+      const deps = new Set<string>();
+      for (const field of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'] as const) {
+        const section = pkg[field];
+        if (section && typeof section === 'object') {
+          for (const key of Object.keys(section)) deps.add(key);
+        }
+      }
+      return deps;
+    } catch {
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  }
+  return null;
+}
+
+/**
+ * Checks TS/JS source writes for bare external package imports that are not declared
+ * in the nearest `package.json` (e.g. hallucinated `ts-morph` imports).
+ * Silently returns `[]` when no `package.json` exists in ancestor directories.
+ */
+export async function checkUndeclaredImports(
+  filePath: string,
+  absPath: string,
+  content: string
+): Promise<PreGateDiagnostic[]> {
+  if (!TS_JS_EXT_RE.test(filePath)) return [];
+  const deps = await findNearestPackageJsonDeps(absPath);
+  if (!deps) return [];
+
+  const seen = new Set<string>();
+  const diagnostics: PreGateDiagnostic[] = [];
+  const scan = (regex: RegExp) => {
+    regex.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = regex.exec(content)) !== null) {
+      const pkg = extractPackageName(m[1] ?? '');
+      if (!pkg || seen.has(pkg) || deps.has(pkg)) continue;
+      seen.add(pkg);
+      const lineOffset = m[0].startsWith('\n') ? 1 : 0;
+      const line = content.slice(0, m.index + lineOffset).split('\n').length;
+      diagnostics.push(
+        scrubDiagnostic({
+          severity: 'error',
+          code: 'UNDECLARED_IMPORT',
+          line,
+          message: `Undeclared external package import '${pkg}' (not found in package.json dependencies). Use an installed package or Node built-in instead.`,
+        })
+      );
+    }
+  };
+  scan(STATIC_IMPORT_RE);
+  scan(DYNAMIC_IMPORT_RE);
+  return diagnostics;
+}
+
 /**
  * Writes a bounded, secret-scrubbed `repro_bundle` JSON file (no raw prompts or file contents)
  * and prunes older bundles past `maxBundles`.
@@ -296,6 +378,13 @@ export async function validateWriteOrRollback(params: {
   if (runSyntax) {
     const syntaxDiags = await checkWriteSyntax(filePath, content);
     diagnostics = syntaxDiags.filter((d) => d.severity === 'error');
+    if (diagnostics.length === 0) {
+      const importDiags = await checkUndeclaredImports(filePath, absPath, content);
+      if (importDiags.length > 0) {
+        reason = 'VALIDATOR_FAILED';
+        diagnostics = importDiags;
+      }
+    }
   }
 
   if (diagnostics.length === 0 && options.validator) {

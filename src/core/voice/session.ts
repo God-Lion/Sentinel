@@ -333,6 +333,9 @@ export class VoiceSession {
     this.transcriptAccumulator.reset();
     if (turn && !turn.dead) {
       turn.dead = true;
+      if (runTraceCollector.getTrace(turn.responseId)?.status === 'running') {
+        runTraceCollector.finishTrace(turn.responseId, 'INTERRUPTED');
+      }
       turn.control.abort(Object.assign(new Error('The turn was stopped'), { name: 'AbortError' }));
     }
     this.floor.release();
@@ -492,6 +495,10 @@ export class VoiceSession {
       this.options.send({ type: 'error', message: err?.message ?? String(err), recoverable: true, responseId: turn?.responseId });
       this.stopTurn();
       this.setState('listening');
+    } finally {
+      if (turn && runTraceCollector.getTrace(turn.responseId)?.status === 'running') {
+        runTraceCollector.finishTrace(turn.responseId, turn.dead ? 'INTERRUPTED' : 'COMPLETED');
+      }
     }
   }
 
@@ -781,7 +788,12 @@ export class VoiceSession {
 
   /** The answer is complete and sent; the turn is over once the page has played it. */
   private endOfTurn(turn: Turn): void {
-    if (turn.dead) return;
+    if (turn.dead) {
+      if (runTraceCollector.getTrace(turn.responseId)?.status === 'running') {
+        runTraceCollector.finishTrace(turn.responseId, 'INTERRUPTED');
+      }
+      return;
+    }
     runTraceCollector.finishTrace(turn.responseId, 'COMPLETED');
     this.options.send({ type: 'audio_end', responseId: turn.responseId, traceId: turn.traceId });
     const wait = Math.max(0, this.playbackEndsAt - this.clock());
