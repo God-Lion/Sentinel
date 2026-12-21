@@ -5,22 +5,23 @@
  * or Commands, and routes outbound run completions, approval requests,
  * and critical alerts back to originating channels.
  */
-import { createHash } from 'node:crypto';
 import type { Alerts, AlertRecord } from '../board/alerts.js';
-import { getRunScope } from '../runtime/run_scope.js';
-import { formatChannelSummary, resolveProfilePolicyOverlay } from '../runtime/profile_policy.js';
 import type { BoardLauncher, BoardService } from '../board/service.js';
 import type { Scheduler } from '../scheduler/scheduler.js';
-import { authenticateWebhookRequest } from './webhook_request_auth.js';
 import { admitAndClaimInbound } from './inbound_helpers.js';
-import { dispatchWebhookToAdapter, extractWebhookDeliveryId } from './webhook_dispatch.js';
 import { runExecuteCommand, runGoalCommand, runScheduleCommand, runStopCommand } from './gateway_commands.js';
+import {
+  createGatewayReplySender,
+  deliverChannelMessageWithReceipt,
+  dispatchGatewayWebhook,
+} from './gateway_delivery.js';
+import { runStatusSlashCommand, runTaskSlashCommand } from './gateway_slash_commands.js';
 import { ChannelIdempotencyLedger } from './idempotency.js';
 import { sensoryReplyOptions } from './reply_options.js';
-import { helpText, isCommandInterpretationSuppressed, parseIntent, resolveIntent, CONVERT_TO_TASK_REGEX } from './normalizer.js';
+import { helpText, isCommandInterpretationSuppressed, parseIntent, resolveIntent } from './normalizer.js';
 import { custodyLeaseKey, isActiveRunSafeCommand, ThreadAbortCustody, ThreadReplyQueue, TurnDispatcherCustody } from './turn_custody.js';
-import { InboundBurstDebouncer, isRenderablePayload, type DebouncerOptions } from './outbound_hygiene.js';
-import { buildFailedDeliveryReceipt, deliverShapedReply, type DeliveryReceipt } from './reply_shaper.js';
+import { InboundBurstDebouncer, type DebouncerOptions } from './outbound_hygiene.js';
+import type { DeliveryReceipt } from './reply_shaper.js';
 import type { IntentClassifier } from './intent_classifier.js';
 import type {
   ChannelAdapter,
@@ -37,18 +38,14 @@ import { buildVoiceBriefing } from './reply_pipeline.js';
 import { speculativePrefetch } from './prefetch.js';
 import { recordChatTier, timeChatStage } from './chat_metrics.js';
 import { TurnStatus } from './turn_status.js';
-import { formatTaskList } from './task_list.js';
-import { placeTask } from '../a2a/task_placement.js';
-import { routerProfile } from '../board/router_profile.js';
 import { getEntity } from '../entity/index.js';
 import { useSnapshotSources, type SnapshotSources } from './system_snapshot.js';
 import { decisionReply, guestOf, trustCommand, trustReply } from './trust_chat.js';
 import { approvalMessage, type ApprovalBrief } from './approval_card.js';
 import { formatAlertOutbound, revisionReply } from './approval_dispatch.js';
 import { clearDraftForMessage, intakeKeyOf, PersistentIntakeDraftStore, type IntakeDraftStore } from './intake_store.js';
-import { getRecentThreadTask, handleExecutionRequest, parseExecutionRequest, rememberThreadTask } from './execution_commands.js';
+import { getRecentThreadTask, handleExecutionRequest, parseExecutionRequest } from './execution_commands.js';
 import { handleGroundedReadQuery } from './repo_delta_reader.js';
-import { applyReplyFooter } from './grounded_answers.js';
 import { hasRecentArtifactOrRunContext, mergePersistedHistory } from './intake_context.js';
 import { ANAPHORIC_EDIT_FOLLOWUP_REGEX } from './patterns.js';
 import { isTranscriptNoise } from '../voice/speech.js';
@@ -290,74 +287,17 @@ export class ChannelGateway {
     if (!adapter) {
       throw new Error(`No adapter registered for channel "${channelId}"`);
     }
-
-    // Apply active profile policy overlay (accounting/hr/governance redaction + mandatory idempotency)
-    const activeProfileId = message.profileId ?? getRunScope()?.profilePolicy?.profileId;
-    const policyOverlay = activeProfileId
-      ? getRunScope()?.profilePolicy?.profileId === activeProfileId
-        ? getRunScope()!.profilePolicy!
-        : resolveProfilePolicyOverlay(activeProfileId)
-      : undefined;
-
-    let effectiveMessage: OutboundMessage = message;
-    if (policyOverlay?.channelDeliveryMode === 'ephemeral_redacted') {
-      const textSummary = formatChannelSummary(policyOverlay, message.text ?? '');
-      const mdSummary = message.markdown ? formatChannelSummary(policyOverlay, message.markdown) : undefined;
-      effectiveMessage = {
-        ...message,
-        text: textSummary.text,
-        ...(mdSummary && { markdown: mdSummary.text }),
-        ephemeral: true,
-      };
-    }
-
-    let idemKey = effectiveMessage.idempotencyKey?.trim();
-    if (!idemKey && policyOverlay?.requireIdempotencyKey) {
-      const fingerprint = createHash('sha256')
-        .update(`${effectiveMessage.turnId ?? ''}|${effectiveMessage.runId ?? ''}|${effectiveMessage.text ?? ''}`)
-        .digest('hex')
-        .slice(0, 16);
-      idemKey = `policy:${policyOverlay.profileId}:${fingerprint}`;
-      effectiveMessage = { ...effectiveMessage, idempotencyKey: idemKey };
-    }
-
-    if (idemKey) {
-      const claim = this.idempotency.claim('outbound', `${channelId}:${threadId}:${idemKey}`);
-      if (!claim.claimed) {
-        const dupReceipt: DeliveryReceipt = {
-          outcome: 'suppressed',
-          delivered: false,
-          suppressed: true,
-          suppressionReason: 'duplicate_idempotency_key',
-          channel: channelId,
-          threadId,
-          kind: effectiveMessage.kind ?? (effectiveMessage.mediaError ? 'media_failure' : 'final'),
-          ...(effectiveMessage.turnId && { turnId: effectiveMessage.turnId }),
-          ...(effectiveMessage.runId && { runId: effectiveMessage.runId }),
-          idempotencyKey: idemKey,
-          chunksSent: 0,
-          mediaFailed: false,
-          deliveredAt: this.clock(),
-        };
-        this.recordDeliveryReceipt(channelId, threadId, dupReceipt);
-        return dupReceipt;
-      }
-    }
-    try {
-      const receipt = await deliverShapedReply(adapter, channelId, threadId, effectiveMessage, this.clock);
-      this.recordDeliveryReceipt(channelId, threadId, receipt);
-      if (idemKey) {
-        this.idempotency.complete('outbound', `${channelId}:${threadId}:${idemKey}`, receipt);
-      }
-      return receipt;
-    } catch (err) {
-      const failed = buildFailedDeliveryReceipt(channelId, threadId, effectiveMessage, err, this.clock);
-      this.recordDeliveryReceipt(channelId, threadId, failed);
-      if (idemKey) {
-        this.idempotency.release('outbound', `${channelId}:${threadId}:${idemKey}`);
-      }
-      throw err;
-    }
+    return deliverChannelMessageWithReceipt(
+      {
+        adapter,
+        idempotency: this.idempotency,
+        clock: this.clock,
+        recordReceipt: (ch, th, rec) => this.recordDeliveryReceipt(ch, th, rec),
+      },
+      channelId,
+      threadId,
+      message
+    );
   }
 
   private recordDeliveryReceipt(channelId: ChannelId, threadId: string, receipt: DeliveryReceipt): void {
@@ -391,44 +331,19 @@ export class ChannelGateway {
     signal?: AbortSignal,
     custody?: { threadKey: string; epoch: number; bypassQueue: boolean }
   ): (target: { channel: ChannelId; threadId: string; replyTo?: string }, text: string, markdown?: string) => Promise<void> {
-    return async (target, text, markdown) => {
-      if (signal?.aborted) return;
-      if (custody && !custody.bypassQueue && this.abortCustody.isSuperseded(custody.threadKey, { epoch: custody.epoch })) {
-        return;
-      }
-      if (!isRenderablePayload(text, markdown)) {
-        status.done();
-        return;
-      }
-      const deliver = async () => {
-        if (signal?.aborted) return;
-        if (custody && !custody.bypassQueue && this.abortCustody.isSuperseded(custody.threadKey, { epoch: custody.epoch })) {
-          return;
-        }
-        status.done();
-        const outText = applyReplyFooter(text);
-        const outMd = markdown ? applyReplyFooter(markdown) : undefined;
-        this.recordTurn(target.threadId, 'assistant', outText);
-        if (msg.userId && msg.userId !== target.threadId) {
-          this.recordTurn(msg.userId, 'assistant', outText);
-        }
-        try {
-          await this.send(target.channel, target.threadId, {
-            text: outText,
-            markdown: outMd,
-            replyTo: target.replyTo,
-            ...(msg.turnId && { turnId: msg.turnId }),
-          });
-        } catch (err: any) {
-          this.log('warn', `Could not send reply to ${target.channel}/${target.threadId}: ${err?.message ?? err}`);
-        }
-      };
-      if (custody) {
-        await this.replyQueue.enqueue(custody.threadKey, deliver, { bypass: custody.bypassQueue });
-      } else {
-        await deliver();
-      }
-    };
+    return createGatewayReplySender(
+      {
+        abortCustody: this.abortCustody,
+        replyQueue: this.replyQueue,
+        recordTurn: (id, role, content) => this.recordTurn(id, role, content),
+        send: (ch, th, out) => this.send(ch, th, out),
+        log: this.log,
+      },
+      msg,
+      status,
+      signal,
+      custody
+    );
   }
 
   private async maybeHandlePendingIntake(
@@ -681,28 +596,15 @@ export class ChannelGateway {
     headers: Record<string, string | string[] | undefined> = {},
     rawBody?: string | Buffer
   ): Promise<{ ok: boolean; status?: number; error?: string; challenge?: string }> {
-    const adapter = this.adapters.get(channelId);
-    if (!adapter) {
-      return { ok: false, status: 404, error: `Channel adapter "${channelId}" not found or disabled` };
-    }
-
-    const auth = authenticateWebhookRequest(adapter, channelId, payload, headers, rawBody);
-    if (!auth.ok) return auth;
-
-    const deliveryId = extractWebhookDeliveryId(headers);
-    const claimKey = deliveryId ? `${channelId}:${deliveryId}` : undefined;
-    if (claimKey && !this.idempotency.claim('webhook', claimKey).claimed) {
-      return { ok: true, status: 200 };
-    }
-
-    try {
-      const result = await dispatchWebhookToAdapter(adapter, channelId, payload, headers, deliveryId, this.clock);
-      if (claimKey) this.idempotency.complete('webhook', claimKey, result);
-      return result;
-    } catch (err) {
-      if (claimKey) this.idempotency.release('webhook', claimKey);
-      throw err;
-    }
+    return dispatchGatewayWebhook(
+      this.adapters.get(channelId),
+      this.idempotency,
+      this.clock,
+      channelId,
+      payload,
+      headers,
+      rawBody
+    );
   }
 
   getOverview(): {
@@ -767,75 +669,23 @@ export class ChannelGateway {
   }
 
   private async cmdStatus(_msg: InboundMessage, _command: string, args: Record<string, unknown>, reply: Reply): Promise<void> {
-    const entity = getEntity();
-    const vitals = entity.getVitals();
-    const activeRuns = Math.max(this.launcher?.activeRuns() ?? 0, vitals.currentFocus ? 1 : 0);
-    const snapshot = this.board?.snapshot();
-    const counts = { backlog: 0, todo: 0, running: 0, awaiting_approval: 0, done: 0, failed: 0 };
-    if (snapshot) {
-      for (const t of snapshot.tasks) {
-        if (t.status in counts) (counts as any)[t.status]++;
-      }
-    }
-    const backlogItems = snapshot?.tasks.filter((t) => t.status === 'backlog').slice(0, 3) ?? [];
-    const backlogPreview = backlogItems.length
-      ? `\nBacklog: ${backlogItems.map((t) => `${t.id} ("${t.title}")`).join(', ')}`
-      : '';
-    const sensoryStatus = await sensoryResponder.handleCommand('status', args);
-    const text = `Status: ${activeRuns} active run(s). Board: ${counts.todo} to-do, ${counts.backlog} backlog, ${counts.running} running, ${counts.done} done.${backlogPreview}\n\n${sensoryStatus}`;
-    const md = [
-      '📊 *Agent Pipeline Status*',
-      '',
-      `• *Active Runs*: ${activeRuns}`,
-      snapshot ? `• *Board*: ${counts.running} running, ${counts.todo} to do, ${counts.backlog} backlog, ${counts.done} done, ${counts.failed} failed` : '',
-      ...(backlogItems.length ? [`• *Backlog items*: ${backlogItems.map((t) => `\`${t.id}\` (${t.title})`).join(', ')}`] : []),
-      '',
-      sensoryStatus,
-    ].filter(Boolean).join('\n');
-    await reply(text, md);
+    await runStatusSlashCommand({ board: this.board, launcher: this.launcher }, args, reply);
   }
 
   /** `/task`, `/tasks`, `/board`: list the board, or with text after `/task`, put a new task on it. */
   private async cmdTask(msg: InboundMessage, command: string, args: Record<string, unknown>, reply: Reply): Promise<void> {
-    if (!this.board) {
-      await reply('Task board is not enabled on this server.');
-      return;
-    }
-    const textArg = String(args.text ?? '').trim();
-    if (command === 'task' && textArg) {
-      if (textArg.toLowerCase() === 'create' || CONVERT_TO_TASK_REGEX.test(textArg)) {
-        await this.handleConvertToTask(msg, reply);
-        return;
-      }
-      // Manual immediate task trigger: /task [title], or /task @profile [title] to name the profile
-      const placed = await this.placeFromChat(textArg, reply);
-      if (!placed) return;
-      const targetApp = placed.app;
-      const task = this.board.create(targetApp, {
-        title: placed.text,
-        description: `Manual task created via slash command: /task ${placed.text}`,
-        targetDirectory: 'src',
-        assignee: { kind: 'team' },
-        status: 'todo',
-        origin: 'human',
-        createdBy: `chat:${msg.userName ?? msg.userId ?? 'operator'}`,
-      }, ...this.guest(msg));
-      const assigneeName = task.assignee?.kind === 'agent' ? task.assignee.agentId : 'team';
-      rememberThreadTask(intakeKeyOf(msg), task.id, task.title, this.clock());
-      const replyText = `✅ Created Task \`${task.id}\` on the Board (To Do: Assigned to ${assigneeName})${placed.routed ? ` · profile: ${targetApp}` : ''}`;
-      const md = [
-        '📋 **Task Created on Board**',
-        `- **ID:** \`${task.id}\``,
-        `- **Title:** ${task.title}`,
-        `- **Assignee:** ${assigneeName}`,
-        `- **Status:** To Do`,
-      ].join('\n');
-      await reply(replyText, md);
-      return;
-    }
-
-    const listing = formatTaskList(this.board.snapshot().tasks);
-    await reply(listing, `📋 *Tasks*\n\n${listing}`);
+    await runTaskSlashCommand(
+      {
+        board: this.board,
+        defaultApp: this.defaultApp,
+        clock: this.clock,
+        handleConvertToTask: (m, r) => this.handleConvertToTask(m, r),
+      },
+      msg,
+      command,
+      args,
+      reply
+    );
   }
 
   private commandDeps() {
@@ -915,26 +765,6 @@ export class ChannelGateway {
     msg?: InboundMessage
   ): Promise<{ created: boolean }> {
     return processInitiativeIntake(this.intakeDeps(msg), initiative, app, reply, msg);
-  }
-
-  /**
-   * Where a task made from chat belongs. When this gateway serves the personal assistant, Seraph's router picks the specialist profile
-   * (or the owner names one with `@profile`); two equally good fits are put to the owner, and nothing is created until they choose.
-   * Otherwise (another default profile, no router, no fit) the task stays on the default profile as before. `undefined`: the owner was asked.
-   */
-  private async placeFromChat(
-    text: string,
-    reply: (text: string, markdown?: string) => Promise<void>
-  ): Promise<{ app: string; text: string; routed: boolean } | undefined> {
-    const fallback = { app: this.defaultApp ?? 'assistant', text: text.trim(), routed: false };
-    if (fallback.app !== routerProfile()) return fallback;
-    const placement = await placeTask(text);
-    if (placement.kind === 'placed') return { app: placement.app, text: placement.text, routed: true };
-    if (placement.kind === 'ask') {
-      await reply(`${placement.question}\nTell me with /task @<profile> <title>. Profiles: ${placement.candidates.join(', ')}.`);
-      return undefined;
-    }
-    return fallback;
   }
 
   private async handleConvertToTask(

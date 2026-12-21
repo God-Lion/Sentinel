@@ -13,7 +13,7 @@ import {
   type ApprovalDiffSnapshot,
 } from './approval_diff.js';
 import type { WorkspaceJournal } from '../runtime/workspace_journal.js';
-import { evaluateModelTier, modelNameOf, resolveProvider, envInt } from '../models/index.js';
+import { evaluateModelTier, envInt } from '../models/index.js';
 import type { InitiativeApp, InitiativeLike, RunPlanSummary, RunReport, RunUsage, ServerEvent, RunStore } from './types.js';
 import {
   applyProfilePolicyToScope,
@@ -22,9 +22,8 @@ import {
   runInScope,
   type ProjectConnectionResult,
 } from '../runtime/index.js';
-import { UsageMeter, type UsageTotals } from '../telemetry/usage_meter.js';
+import { UsageMeter } from '../telemetry/usage_meter.js';
 import { estimateDetailedCost } from '../config/model_pricing.js';
-import { costOfUsage, priceTableFromEnv } from '../config/pricing.js';
 import { runTraceCollector } from '../telemetry/trace_store.js';
 import { getDecisionReceiptStore } from '../telemetry/decision_receipts.js';
 import { formatRunScorecardLog } from '../telemetry/scorecard.js';
@@ -44,11 +43,6 @@ import { promisify } from 'util';
 import * as fs from 'fs/promises';
 import { formatAgentBranch, isEphemeralProbeId } from './git_attribution.js';
 import { publishWorktree } from './pr_lifecycle.js';
-
-const resolveAssignedAgentRole = (initiative: unknown): string => {
-  const assignee = (initiative as { assignee?: { kind?: string; agentId?: string } } | undefined)?.assignee;
-  return assignee?.kind === 'agent' && assignee.agentId ? assignee.agentId : 'team';
-};
 import { createWorktree, removeWorktree, resolveSandboxBase, type Worktree } from '../runtime/worktree.js';
 import { announceRunFinished } from '../presence/announce.js';
 import { getRunScope } from '../runtime/run_scope.js';
@@ -62,108 +56,43 @@ import {
   ServiceError,
   TokenBudgetExceededError,
 } from './errors.js';
+import {
+  announceSpend,
+  describeLlm,
+  failureUsage,
+  isSuspendedState,
+  isWithin,
+  onRunSpend,
+  resolveAssignedAgentRole,
+  runUsageDetailOf,
+  runUsageOf,
+  summarizeUsage,
+  type ApprovalDecisionInput,
+  type RunSpendEvent,
+  type ServiceOptions,
+} from './initiative_usage.js';
 
 export {
   CostCapExceededError,
   DEFAULT_RUN_MAX_TOKENS,
+  describeLlm,
   describeRollback,
+  onRunSpend,
   runTokenLimit,
+  runUsageDetailOf,
+  runUsageOf,
   ServiceError,
+  summarizeUsage,
   TokenBudgetExceededError,
+  type ApprovalDecisionInput,
+  type RunSpendEvent,
+  type ServiceOptions,
 };
 
 const execFileAsync = promisify(execFile);
-
 const fileExists = (p: string) => fs.access(p).then(() => true).catch(() => false);
-
-export interface ServiceOptions {
-  app: InitiativeApp;
-  runAgent?: AgentRunFn;
-  allowedRoots?: string[];
-  allowedRootsSetting?: string;
-  suspendedTtlMs?: number;
-  suspendedRuns?: SuspendedRuns;
-  protectedPaths?: string[];
-  artifactLookup?: ArtifactLookup;
-  profile?: string;
-}
-
-export interface ApprovalDecisionInput {
-  decision: 'APPROVED' | 'REJECTED' | 'REVISION_REQUESTED';
-  decidedBy?: string;
-  justification?: string;
-  guidance?: string;
-  costLimit?: { usd: number; flatUsdPerMTok: number };
-}
-
-export function describeLlm(): { provider: string; model: string } {
-  const provider = resolveProvider();
-  return { provider, model: modelNameOf(provider) };
-}
-
-const isSuspendedState = (st: unknown) =>
-  st === 'SUSPENDED_AWAITING_APPROVAL' ||
-  st === 'SUSPENDED_AWAITING_CO_CEO_DECISION' ||
-  st === 'SUSPENDED_AWAITING' ||
-  st === 'AWAITING_APPROVAL';
-
 const PLANNER_TIMEOUT_MS = envInt('PIPELINE_PLANNER_TIMEOUT_MS', 120_000);
-
-const failureUsage = new WeakMap<object, RunUsage>();
-
-export const runUsageOf = (err: unknown): number | undefined =>
-  err && typeof err === 'object' ? failureUsage.get(err)?.totalTokens : undefined;
-
-export const runUsageDetailOf = (err: unknown): RunUsage | undefined => (err && typeof err === 'object' ? failureUsage.get(err) : undefined);
-
-export interface RunSpendEvent {
-  initiativeId: string;
-  profile: string;
-  status: string;
-  usage: RunUsage;
-  startedAt: number;
-  finishedAt: number;
-  unattended: boolean;
-}
-
-const spendListeners = new Set<(event: RunSpendEvent) => void>();
-
-export function onRunSpend(listener: (event: RunSpendEvent) => void): () => void {
-  spendListeners.add(listener);
-  return () => void spendListeners.delete(listener);
-}
-
-function announceSpend(event: RunSpendEvent): void {
-  for (const listener of spendListeners) {
-    try {
-      listener(event);
-    } catch {
-      // Bookkeeping must never fail a run
-    }
-  }
-}
-
-export function summarizeUsage(usage: UsageTotals, env: NodeJS.ProcessEnv = process.env): RunUsage {
-  const cost = costOfUsage(usage.byProvider, priceTableFromEnv(env));
-  return {
-    totalTokens: usage.totalTokens,
-    pricedUsd: cost.pricedUsd,
-    unpricedTokens: cost.unpricedTokens,
-    byProvider: Object.fromEntries(Object.entries(usage.byProvider ?? {}).map(([k, v]) => [k, { totalTokens: v.totalTokens, calls: v.calls }])),
-    reconCalls: usage.reconCalls ?? 0,
-    reconTokens: usage.reconTokens ?? 0,
-    topAgents: Object.entries(usage.byAgent ?? {})
-      .map(([agent, v]) => ({ agent, totalTokens: v.totalTokens, calls: v.calls }))
-      .sort((a, b) => b.totalTokens - a.totalTokens)
-      .slice(0, 8),
-  };
-}
-
 const DEFAULT_SUSPENDED_TTL_MS = envInt('PIPELINE_SUSPENDED_TTL_MS', 24 * 60 * 60 * 1000);
-const isWithin = (root: string, candidate: string) => {
-  const rel = path.relative(path.resolve(root), path.resolve(candidate));
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
-};
 
 export class InitiativeService {
   private readonly stores = new Map<string, RunStore>();

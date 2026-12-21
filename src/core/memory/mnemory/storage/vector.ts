@@ -2,7 +2,6 @@
  * Vector store using Qdrant directly.
  * Handles all vector operations: insert, search, update, delete, scroll, and hybrid search.
  */
-import crypto from 'node:crypto';
 import { QdrantClient } from '@qdrant/js-client-rest';
 import { LocalVectorClient } from './local_vector.js';
 import { recordMnemoryStorageError } from './error_counters.js';
@@ -17,63 +16,15 @@ import type {
   ListOptions,
   SparseVector,
 } from '../types.js';
+import {
+  activeRevisionCondition,
+  buildOwnerScopeCondition,
+  collapseActiveRevisions,
+  pointToMemoryItem,
+  sha256,
+} from './vector_helpers.js';
 
-function sha256(data: string): string {
-  return crypto.createHash('sha256').update(data).digest('hex');
-}
-
-export function buildOwnerScopeCondition(userId?: string | null, ownerId?: string | null): any {
-  if (!ownerId) {
-    if (!userId) return null;
-    return {
-      key: 'user_id',
-      match: { value: userId },
-    };
-  }
-  return {
-    should: [
-      { key: 'owner_id', match: { value: ownerId } },
-      {
-        must: [
-          { is_empty: { key: 'owner_id' } },
-          { key: 'user_id', match: { value: ownerId } },
-        ],
-      },
-    ],
-  };
-}
-
-export function activeRevisionCondition(): any {
-  return {
-    should: [
-      { key: 'revision_state', match: { value: 'active' } },
-      { is_empty: { key: 'revision_state' } },
-    ],
-  };
-}
-
-export function collapseActiveRevisions(memories: MemoryItem[]): MemoryItem[] {
-  const selected = new Map<string, MemoryItem>();
-  const order: string[] = [];
-
-  for (const memory of memories) {
-    const lineageId = memory.metadata?.lineage_id || memory.id;
-    const current = selected.get(lineageId);
-    if (!current) {
-      selected.set(lineageId, memory);
-      order.push(lineageId);
-      continue;
-    }
-
-    const currentRev = Number(current.metadata?.revision) || 1;
-    const rev = Number(memory.metadata?.revision) || 1;
-    if (rev > currentRev) {
-      selected.set(lineageId, memory);
-    }
-  }
-
-  return order.map((id) => selected.get(id)!);
-}
+export { activeRevisionCondition, buildOwnerScopeCondition, collapseActiveRevisions };
 
 export class VectorStore {
   private config: Config;
@@ -197,52 +148,7 @@ export class VectorStore {
   }
 
   pointToMemory(point: any): MemoryItem {
-    const payload = point.payload || {};
-    const text = payload.data || '';
-
-    const metadata: MemoryMetadata = {
-      user_id: payload.user_id,
-      owner_id: payload.owner_id ?? payload.user_id,
-      agent_id: payload.agent_id ?? null,
-      memory_type: payload.memory_type || 'fact',
-      categories: payload.categories || [],
-      importance: payload.importance || 'normal',
-      pinned: Boolean(payload.pinned),
-      role: payload.role || 'user',
-      artifacts: payload.artifacts || [],
-      event_date: payload.event_date ?? null,
-      created_at_utc: payload.created_at_utc || payload.created_at,
-      ttl_days: payload.ttl_days ?? null,
-      expires_at: payload.expires_at ?? null,
-      decayed_at: payload.decayed_at ?? null,
-      labels: payload.labels ?? {},
-      last_accessed_at: payload.last_accessed_at ?? null,
-      access_count: payload.access_count ?? 0,
-      checked_at: payload.checked_at ?? null,
-      memory_layer: payload.memory_layer || 'consolidated',
-      superseded_by: payload.superseded_by ?? null,
-      derived_from: payload.derived_from ?? null,
-      lineage_id: payload.lineage_id || String(point.id),
-      revision: Number(payload.revision) || 1,
-      revision_state: payload.revision_state || 'active',
-      supersedes: payload.supersedes ?? null,
-      revision_successor_id: payload.revision_successor_id ?? null,
-      revision_operation_id: payload.revision_operation_id ?? null,
-      provenance_quality: payload.provenance_quality || 'exact',
-      validation_state: payload.validation_state || 'unverified',
-      validation_count: Number(payload.validation_count) || 0,
-      last_validated_at: payload.last_validated_at ?? null,
-      source_session_id: payload.source_session_id ?? null,
-      ...payload,
-    };
-
-    return {
-      id: String(point.id),
-      text,
-      score: point.score,
-      metadata,
-      created_at: payload.created_at,
-    };
+    return pointToMemoryItem(point);
   }
 
   async insert(options: {

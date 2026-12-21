@@ -22,17 +22,24 @@ import {
   buildRememberExtractionPrompt,
   parseRememberExtractionResponse,
   buildShortenPrompt,
-  buildQueryGenerationPrompt,
-  buildRerankPrompt,
-  buildAnswerPrompt,
   buildSummaryCompactionPrompt,
   buildClassificationPrompt,
 } from './prompts.js';
 import {
-  CORE_MEMORIES_PREAMBLE,
   detectInjectionPatterns,
-  wrapMemoryItem,
 } from './sanitize.js';
+import {
+  askMemoriesQuery,
+  deleteMemoryArtifact,
+  findMemoriesQuery,
+  getCoreMemoriesQuery,
+  getMemoryArtifact,
+  getMemoryArtifactRaw,
+  getRecentMemoriesQuery,
+  saveMemoryArtifact,
+  verifyMemoryAccessQuery,
+  type MemoryQueryDeps,
+} from './memory_queries.js';
 import {
   buildExpiryMetadata,
   buildReinforcementMetadata,
@@ -637,107 +644,30 @@ export class MemoryService {
     };
   }
 
+  private queryDeps(): MemoryQueryDeps {
+    return {
+      config: this.config,
+      vector: this.vector,
+      artifactStore: this.artifactStore,
+      revisions: this.revisions,
+      findLlm: this.findLlm,
+      coreCache: this.coreCache,
+      searchMemoriesDualScope: (opts) => this.searchMemoriesDualScope(opts),
+    };
+  }
+
   async findMemories(
     question: string,
-    options: {
-      userId: string;
-      ownerId?: string | null;
-      agentId?: string | null;
-      limit?: number;
-      context?: string;
-    }
+    options: { userId: string; ownerId?: string | null; agentId?: string | null; limit?: number; context?: string }
   ): Promise<{ results: MemoryItem[]; queries: string[] }> {
-    const { userId, ownerId, agentId, limit = 5, context } = options;
-
-    // 1. Generate diverse queries via LLM
-    const [messages, jsonSchema] = buildQueryGenerationPrompt(question, {
-      numQueries: this.config.memory.find_memories_queries,
-      context,
-    });
-
-    let generatedQueries: string[] = [question];
-    let dateRange: { start?: string | null; end?: string | null } | null = null;
-
-    try {
-      const qRes = await this.findLlm.generate(messages as any, {
-        json_schema: jsonSchema,
-        operation: 'query_gen',
-      });
-      const parsed = parseJsonResponse(qRes);
-      if (Array.isArray(parsed.queries) && parsed.queries.length > 0) {
-        generatedQueries = parsed.queries;
-      }
-      dateRange = parsed.date_range || null;
-    } catch (err) { recordMnemoryStorageError('memory', 'op', err); }
-
-    // 2. Search vector store across all queries
-    const candidateMap = new Map<string, MemoryItem>();
-
-    for (const q of generatedQueries) {
-      const searchRes = await this.searchMemoriesDualScope({
-        userId,
-        ownerId,
-        agentId,
-        query: q,
-        limit: 10,
-        dateStart: dateRange?.start,
-        dateEnd: dateRange?.end,
-      });
-
-      for (const item of searchRes.results) {
-        candidateMap.set(item.id, item);
-      }
-    }
-
-    const candidateList = Array.from(candidateMap.values());
-    if (candidateList.length === 0) {
-      return { results: [], queries: generatedQueries };
-    }
-
-    // 3. Rerank candidates with LLM
-    try {
-      const [rerankMessages, rerankSchema] = buildRerankPrompt(question, candidateList);
-      const rerankRes = await this.findLlm.generate(rerankMessages as any, {
-        json_schema: rerankSchema,
-        operation: 'rerank',
-      });
-      const parsed = parseJsonResponse(rerankRes);
-
-      if (Array.isArray(parsed.scored)) {
-        for (const s of parsed.scored) {
-          const item = candidateMap.get(s.id);
-          if (item) {
-            item.score = Number(s.score) || 0;
-          }
-        }
-      }
-    } catch (err) { recordMnemoryStorageError('memory', 'op', err); }
-
-    const reranked = Array.from(candidateMap.values())
-      .sort((a, b) => (b.score ?? 0) - (a.score ?? 0))
-      .slice(0, limit);
-
-    return { results: reranked, queries: generatedQueries };
+    return findMemoriesQuery(this.queryDeps(), question, options);
   }
 
   async askMemories(
     question: string,
-    options: {
-      userId: string;
-      ownerId?: string | null;
-      agentId?: string | null;
-      limit?: number;
-      context?: string;
-    }
+    options: { userId: string; ownerId?: string | null; agentId?: string | null; limit?: number; context?: string }
   ): Promise<{ answer: string; memories: MemoryItem[]; queries: string[] }> {
-    const { results: memories, queries } = await this.findMemories(question, options);
-
-    const messages = buildAnswerPrompt(question, memories);
-    const answer = await this.findLlm.generate(messages as any, {
-      operation: 'answer',
-    });
-
-    return { answer, memories, queries };
+    return askMemoriesQuery(this.queryDeps(), question, options);
   }
 
   async getCoreMemories(options: {
@@ -745,86 +675,7 @@ export class MemoryService {
     ownerId?: string | null;
     agentId?: string | null;
   }): Promise<{ text: string; memory_ids: Set<string> }> {
-    const { userId, ownerId, agentId } = options;
-    const cacheKey = `${userId}:${agentId || 'none'}`;
-    const cached = this.coreCache.get(cacheKey);
-    if (cached) {
-      return { text: cached.text, memory_ids: new Set(cached.memory_ids) };
-    }
-
-    const listRes = await this.vector.getAll({
-      userId,
-      ownerId,
-      agentId,
-      activeOnly: true,
-      limit: 100,
-    });
-
-    const activeMemories = listRes.results;
-    const includedIds = new Set<string>();
-
-    const sections: Record<string, string[]> = {
-      agent_identity: [],
-      agent_knowledge: [],
-      user_facts: [],
-      user_preferences: [],
-      other: [],
-    };
-
-    for (const mem of activeMemories) {
-      if (!mem.metadata.pinned && mem.metadata.importance === 'low') {
-        continue;
-      }
-
-      includedIds.add(mem.id);
-      const formatted = `- ${wrapMemoryItem(mem.text)}`;
-
-      if (mem.metadata.role === 'assistant') {
-        if (mem.metadata.memory_type === 'preference' || mem.metadata.pinned) {
-          sections.agent_identity.push(formatted);
-        } else {
-          sections.agent_knowledge.push(formatted);
-        }
-      } else {
-        if (mem.metadata.memory_type === 'preference') {
-          sections.user_preferences.push(formatted);
-        } else if (mem.metadata.memory_type === 'fact') {
-          sections.user_facts.push(formatted);
-        } else {
-          sections.other.push(formatted);
-        }
-      }
-    }
-
-    const outputLines: string[] = [CORE_MEMORIES_PREAMBLE, ''];
-
-    if (sections.agent_identity.length > 0) {
-      outputLines.push('### Agent Identity', ...sections.agent_identity, '');
-    }
-    if (sections.agent_knowledge.length > 0) {
-      outputLines.push('### Agent Knowledge', ...sections.agent_knowledge, '');
-    }
-    if (sections.user_facts.length > 0) {
-      outputLines.push('### User Facts', ...sections.user_facts, '');
-    }
-    if (sections.user_preferences.length > 0) {
-      outputLines.push('### User Preferences', ...sections.user_preferences, '');
-    }
-    if (sections.other.length > 0) {
-      outputLines.push('### Other Memories', ...sections.other, '');
-    }
-
-    const text = outputLines.join('\n').trim();
-    this.coreCache.set(cacheKey, {
-      text,
-      count: includedIds.size,
-      memory_ids: Array.from(includedIds),
-    });
-
-    return {
-      text,
-      memory_ids: includedIds,
-    };
+    return getCoreMemoriesQuery(this.queryDeps(), options);
   }
 
   async getRecentMemories(options: {
@@ -834,28 +685,7 @@ export class MemoryService {
     days?: number;
     limit?: number;
   }): Promise<string> {
-    const { userId, ownerId, agentId, days = 7, limit = 25 } = options;
-
-    const startDate = new Date(Date.now() - days * 86400 * 1000).toISOString();
-
-    const listRes = await this.vector.getAll({
-      userId,
-      ownerId,
-      agentId,
-      activeOnly: true,
-      limit,
-    });
-
-    const recent = listRes.results.filter(
-      (m) => (m.metadata.created_at_utc || '') >= startDate
-    );
-
-    if (recent.length === 0) {
-      return 'No recent activity recorded.';
-    }
-
-    const lines = recent.map((m) => `- [${m.metadata.created_at_utc?.slice(0, 10)}] ${wrapMemoryItem(m.text)}`);
-    return lines.join('\n');
+    return getRecentMemoriesQuery(this.queryDeps(), options);
   }
 
   async updateMemory(options: {
@@ -917,37 +747,11 @@ export class MemoryService {
     filename?: string;
     contentType?: string;
   }): Promise<ArtifactMetadata> {
-    const { userId, memoryId, content, filename = 'note.md', contentType = 'text/markdown' } = options;
-
-    const point = await this.vector.getById(memoryId);
-    if (!point) {
-      throw new Error(`Memory ${memoryId} not found`);
-    }
-
-    const meta = await this.artifactStore.save(userId, content, filename, contentType);
-    const existing = (point.metadata?.artifacts || []) as ArtifactMetadata[];
-    const updated = [...existing, meta];
-
-    const lineageId = point.metadata?.lineage_id || point.id;
-    await this.revisions.setArtifacts(lineageId, updated, userId);
-
-    return meta;
+    return saveMemoryArtifact(this.queryDeps(), options);
   }
 
-  async getArtifact(
-    userId: string,
-    memoryId: string,
-    artifactId: string,
-    offset = 0,
-    limit = 5000
-  ): Promise<any> {
-    const point = await this.vector.getById(memoryId);
-    if (!point) {
-      throw new Error(`Memory ${memoryId} not found`);
-    }
-
-    const artifacts = point.metadata?.artifacts || [];
-    return await this.artifactStore.load(userId, artifactId, artifacts, offset, limit);
+  async getArtifact(userId: string, memoryId: string, artifactId: string, offset = 0, limit = 5000): Promise<any> {
+    return getMemoryArtifact(this.queryDeps(), userId, memoryId, artifactId, offset, limit);
   }
 
   async getArtifactRaw(
@@ -955,42 +759,15 @@ export class MemoryService {
     memoryId: string,
     artifactId: string
   ): Promise<{ data: Buffer; contentType: string; filename: string }> {
-    const point = await this.vector.getById(memoryId);
-    if (!point) {
-      throw new Error(`Memory ${memoryId} not found`);
-    }
-
-    const artifacts = point.metadata?.artifacts || [];
-    return await this.artifactStore.loadRaw(userId, artifactId, artifacts);
+    return getMemoryArtifactRaw(this.queryDeps(), userId, memoryId, artifactId);
   }
 
   async deleteArtifact(userId: string, memoryId: string, artifactId: string): Promise<void> {
-    const point = await this.vector.getById(memoryId);
-    if (!point) {
-      throw new Error(`Memory ${memoryId} not found`);
-    }
-
-    const lineageId = point.metadata?.lineage_id || point.id;
-    await this.artifactStore.deleteById(userId, artifactId);
-    await this.revisions.removeArtifactFromLineage(lineageId, artifactId, userId);
+    return deleteMemoryArtifact(this.queryDeps(), userId, memoryId, artifactId);
   }
 
   async verifyMemoryAccess(memoryId: string, userId: string, agentId?: string | null): Promise<boolean> {
-    const point = await this.vector.getById(memoryId);
-    if (!point) return false;
-
-    const meta = point.metadata;
-    if (meta.user_id !== userId && meta.owner_id !== userId) {
-      return false;
-    }
-
-    if (agentId && meta.agent_id) {
-      if (meta.agent_id !== agentId && !meta.agent_id.startsWith(agentId + ':')) {
-        return false;
-      }
-    }
-
-    return true;
+    return verifyMemoryAccessQuery(this.queryDeps(), memoryId, userId, agentId);
   }
 }
 

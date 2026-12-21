@@ -15,6 +15,8 @@ import type {
   InterfaceContract,
 } from './types.js';
 
+import { getBaselineFallbackGraph } from './baseline_graph.js';
+
 const execFileAsync = promisify(execFile);
 
 export class GraphifyClient {
@@ -134,130 +136,8 @@ export class GraphifyClient {
 
   private fallbackGraph(): GraphData {
     return this.useBaseline
-      ? this.getBaselineFallbackGraph()
+      ? getBaselineFallbackGraph()
       : { directed: false, multigraph: false, graph: {}, nodes: [], links: [] };
-  }
-
-  private getBaselineFallbackGraph(): GraphData {
-    return {
-      directed: false,
-      multigraph: false,
-      graph: {},
-      nodes: [
-        {
-          id: 'src_core_pipelines_agents_loadagent',
-          label: 'loadAgent',
-          source_file: 'src/core/pipelines/agents.ts',
-          source_location: 'L132',
-          community: 1,
-          community_name: 'Agent Registry',
-          _callable: true,
-          _origin: 'ast',
-        },
-        {
-          id: 'src_core_pipelines_agents_getagent',
-          label: 'getAgent',
-          source_file: 'src/core/pipelines/agents.ts',
-          source_location: 'L178',
-          community: 1,
-          community_name: 'Agent Registry',
-          _callable: true,
-          _origin: 'ast',
-        },
-        {
-          id: 'src_core_pipelines_agents_readagentdefinition',
-          label: 'readAgentDefinition',
-          source_file: 'src/core/pipelines/agents.ts',
-          source_location: 'L119',
-          community: 5,
-          community_name: 'Agent Definitions',
-          _callable: true,
-          _origin: 'ast',
-        },
-        {
-          id: 'src_core_pipelines_agents_loadagents',
-          label: 'loadAgents',
-          source_file: 'src/core/pipelines/agents.ts',
-          source_location: 'L164',
-          community: 1,
-          community_name: 'Agent Registry',
-          _callable: true,
-          _origin: 'ast',
-        },
-        {
-          id: 'src_core_pipelines_agents_discoveragentnames',
-          label: 'discoverAgentNames',
-          source_file: 'src/core/pipelines/agents.ts',
-          source_location: 'L156',
-          community: 5,
-          community_name: 'Agent Definitions',
-          _callable: true,
-          _origin: 'ast',
-        },
-        {
-          id: 'src_core_pipelines_workflow_spec_workflowspec',
-          label: 'WorkflowSpec',
-          source_file: 'src/core/pipelines/workflow_spec.ts',
-          source_location: 'L10',
-          community: 2,
-          community_name: 'Pipeline Specifications',
-          _callable: false,
-          _origin: 'ast',
-        },
-        {
-          id: 'src_memory_mnemory_client_mnemoryclient',
-          label: 'MnemoryClient',
-          source_file: 'src/memory/mnemory/client.ts',
-          source_location: 'L14',
-          community: 1,
-          community_name: 'Mnemory Persistent Memory Hub',
-          _callable_class: true,
-          _origin: 'ast',
-        },
-        {
-          id: 'src_orchestrators_generative_ui_validation_validatewidgetdsl',
-          label: 'validateWidgetDsl',
-          source_file: 'src/orchestrators/generative-ui/validation.ts',
-          source_location: 'L20',
-          community: 3,
-          community_name: 'Generative UI & Bento Studio',
-          _callable: true,
-          _origin: 'ast',
-        },
-        {
-          id: 'src_ui_components_sanitizedlogviewer',
-          label: 'SanitizedLogViewer',
-          source_file: 'src/ui/components/SanitizedLogViewer.tsx',
-          source_location: 'L15',
-          community: 4,
-          community_name: 'Zero-Trust Telemetry & CWE-532',
-          _callable: true,
-          _origin: 'ast',
-        },
-      ],
-      links: [
-        {
-          source: 'src_core_pipelines_agents_loadagent',
-          target: 'src_core_pipelines_agents_readagentdefinition',
-          relation: 'calls',
-        },
-        {
-          source: 'src_core_pipelines_agents_loadagents',
-          target: 'src_core_pipelines_agents_loadagent',
-          relation: 'calls',
-        },
-        {
-          source: 'src_core_pipelines_agents_loadagents',
-          target: 'src_core_pipelines_agents_discoveragentnames',
-          relation: 'calls',
-        },
-        {
-          source: 'src_core_pipelines_agents_getagent',
-          target: 'src_core_pipelines_agents_loadagents',
-          relation: 'reads',
-        },
-      ],
-    };
   }
 
   private async pathExists(p: string): Promise<boolean> {
@@ -542,7 +422,7 @@ export class GraphifyClient {
     }
 
     if (contracts.length === 0) {
-      const baseline = this.getBaselineFallbackGraph();
+      const baseline = getBaselineFallbackGraph();
       for (const node of baseline.nodes) {
         const nodePath = (node.source_file || '').replace(/\\/g, '/');
         if (nodePath.includes(normPath) || nodePath.includes(subsystemPath)) {

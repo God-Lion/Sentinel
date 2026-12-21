@@ -33,8 +33,22 @@ import {
   setPrimarySlmBusy,
   withPrimarySlmBusy,
 } from '../models/slm_busy.js';
+import {
+  formatSlmHealthReport,
+  probePrimarySlm,
+  probeSecondarySlm,
+  refreshSlmTelemetryHealth,
+  resetSlmHealthProbeForTesting,
+} from './slm_health.js';
+import {
+  synthesizeTaskWithDispatcher,
+  type ConversationTurn,
+  type SynthesizedTask,
+} from './slm_task_synthesis.js';
 
 export { DEFAULT_BUSY_TTL_MS, MAX_IN_FLIGHT_CALL_DURATION_MS, setPrimarySlmBusy, withPrimarySlmBusy };
+export { probePrimarySlm, probeSecondarySlm, refreshSlmTelemetryHealth };
+export type { ConversationTurn, SynthesizedTask };
 
 export interface DispatchOptions {
   /**
@@ -99,23 +113,6 @@ export function isPrimarySlmBusy(): boolean {
     // Entity might not be initialized yet
   }
   return false;
-}
-
-/**
- * Fast non-blocking HTTP probe to check if LM Studio's server is responsive.
- * Used before falling back to Ollama to prevent permanent fallback lockups.
- */
-export async function probePrimarySlm(timeoutMs = 500): Promise<boolean> {
-  try {
-    const baseUrl = (process.env.PRIMARY_SLM_BASE_URL || PRIMARY_SLM_BASE_URL).replace(/\/+$/, '');
-    const res = await fetch(`${baseUrl}/models`, {
-      method: 'GET',
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    return res.ok;
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -667,296 +664,21 @@ export async function dispatchPrompt(prompt: Prompt, options: DispatchOptions = 
   return fallbackRes;
 }
 
-let healthProbeLastAt = 0;
-let healthProbeInFlight: Promise<void> | undefined;
-const HEALTH_PROBE_TTL_MS = 10_000;
-
-const modelMatches = (configured: string, candidate: string): boolean => {
-  const a = configured.trim().toLowerCase();
-  const b = candidate.trim().toLowerCase();
-  if (!a || !b) return false;
-  return a === b || a === `${b}:latest` || `${a}:latest` === b;
-};
-
-async function fetchOllamaLoadedModels(baseUrl: string, timeoutMs: number): Promise<Set<string> | undefined> {
-  try {
-    const root = baseUrl.replace(/\/+$/, '').replace(/\/v1$/i, '');
-    const res = await fetch(`${root}/api/ps`, { method: 'GET', signal: AbortSignal.timeout(timeoutMs) });
-    if (!res.ok) return undefined;
-    const data = (await res.json()) as { models?: Array<{ name?: string; model?: string; size_vram?: number }> };
-    if (!Array.isArray(data.models)) return undefined;
-    const loaded = new Set<string>();
-    for (const m of data.models) {
-      const id = String(m.name || m.model || '').trim().toLowerCase();
-      if (id && (m.size_vram === undefined || m.size_vram > 0)) loaded.add(id);
-    }
-    return loaded;
-  } catch {
-    return undefined;
-  }
-}
-
-async function probeEndpointReachable(baseUrl: string, timeoutMs: number): Promise<boolean> {
-  const clean = baseUrl.replace(/\/+$/, '');
-  try {
-    const res = await fetch(`${clean}/models`, { method: 'GET', signal: AbortSignal.timeout(timeoutMs) });
-    if (res.ok) return true;
-  } catch {
-    // Try Ollama /api/tags fallback below
-  }
-  try {
-    const root = clean.replace(/\/v1$/i, '');
-    const fallbackRes = await fetch(`${root}/api/tags`, { method: 'GET', signal: AbortSignal.timeout(timeoutMs) });
-    return fallbackRes.ok;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Probes Primary & Secondary endpoints (cached for 10 s) to separate Stopped (unreachable),
- * Ready/Warm (reachable / resident in VRAM), and Active (inflight > 0) in `/api/slm-lanes`.
- */
-export async function refreshSlmTelemetryHealth(
-  env: NodeJS.ProcessEnv = process.env,
-  opts: { force?: boolean; timeoutMs?: number } = {}
-): Promise<void> {
-  const now = Date.now();
-  if (!opts.force && now - healthProbeLastAt < HEALTH_PROBE_TTL_MS) return;
-  if (healthProbeInFlight) return healthProbeInFlight;
-
-  const timeoutMs = opts.timeoutMs ?? 600;
-  const primaryModel = (env.PRIMARY_SLM_MODEL || env.LOCAL_LLM_MODEL || PRIMARY_SLM_MODEL || '').trim();
-  const secondaryModel = (env.SECONDARY_SLM_MODEL || SECONDARY_SLM_MODEL || '').trim();
-  const primaryBase = (env.PRIMARY_SLM_BASE_URL || env.LOCAL_LLM_BASE_URL || PRIMARY_SLM_BASE_URL).replace(/\/+$/, '');
-  const secondaryBase = (env.SECONDARY_SLM_BASE_URL || SECONDARY_SLM_BASE_URL).replace(/\/+$/, '');
-  const isDisabled = (m: string) => !m || /^(off|false|0|none)$/i.test(m);
-
-  healthProbeInFlight = (async () => {
-    try {
-      const uniqueRoots = new Map<string, Promise<{ reachable: boolean; loaded?: Set<string> }>>();
-      const checkRoot = (base: string) => {
-        const key = base.replace(/\/+$/, '').toLowerCase();
-        let p = uniqueRoots.get(key);
-        if (!p) {
-          p = Promise.all([probeEndpointReachable(base, timeoutMs), fetchOllamaLoadedModels(base, timeoutMs)]).then(
-            ([reachable, loaded]) => ({ reachable, loaded })
-          );
-          uniqueRoots.set(key, p);
-        }
-        return p;
-      };
-
-      const scheduler = getSlmScheduler();
-      const [pRes, sRes] = await Promise.all([
-        isDisabled(primaryModel) ? Promise.resolve(undefined) : checkRoot(primaryBase),
-        isDisabled(secondaryModel) ? Promise.resolve(undefined) : checkRoot(secondaryBase),
-      ]);
-
-      const checkedAt = Date.now();
-      if (pRes) {
-        const loadedInVram = pRes.loaded !== undefined ? [...pRes.loaded].some((id) => modelMatches(primaryModel, id)) : undefined;
-        scheduler.setEngineHealth('primary', { reachable: pRes.reachable, ...(loadedInVram !== undefined ? { loadedInVram } : {}), checkedAt });
-      }
-      if (sRes) {
-        const loadedInVram = sRes.loaded !== undefined ? [...sRes.loaded].some((id) => modelMatches(secondaryModel, id)) : undefined;
-        scheduler.setEngineHealth('secondary', { reachable: sRes.reachable, ...(loadedInVram !== undefined ? { loadedInVram } : {}), checkedAt });
-      }
-      healthProbeLastAt = checkedAt;
-    } finally {
-      healthProbeInFlight = undefined;
-    }
-  })();
-
-  return healthProbeInFlight;
-}
-
-/**
- * Fast non-blocking HTTP probe to check if Secondary SLM (Ollama) is responsive.
- */
-export async function probeSecondarySlm(timeoutMs = 600): Promise<boolean> {
-  try {
-    const baseUrl = (process.env.SECONDARY_SLM_BASE_URL || SECONDARY_SLM_BASE_URL).replace(/\/+$/, '');
-    const res = await fetch(`${baseUrl}/models`, {
-      method: 'GET',
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (res.ok) return true;
-    const fallbackRes = await fetch(`${baseUrl.replace(/\/v1$/, '')}/api/tags`, {
-      method: 'GET',
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    return fallbackRes.ok;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Queries SLM Dispatcher health across Primary and Secondary providers.
- */
 export async function checkSlmHealth(): Promise<string> {
-  const [primaryOk, secondaryOk] = await Promise.all([
-    probePrimarySlm(600),
-    probeSecondarySlm(600),
-  ]);
-
-  const primaryModel = process.env.PRIMARY_SLM_MODEL || PRIMARY_SLM_MODEL;
-  const secondaryModel = process.env.SECONDARY_SLM_MODEL || SECONDARY_SLM_MODEL;
-  const busy = isPrimarySlmBusy();
-
-  const primaryStatus = primaryOk ? `🟢 Online (${primaryModel})` : `🔴 Offline / Busy`;
-  const secondaryStatus = secondaryOk ? `🟢 Online (${secondaryModel})` : `🔴 Offline / Standby`;
-  const dispatcherState = busy ? '🟡 Primary Busy (Redirecting to Secondary Ollama)' : '🟢 Idle / Vigilant';
-
-  return [
-    '🧠 *SLM Dispatcher Health Report*',
-    '',
-    `• *Primary (LM Studio)*: ${primaryStatus}`,
-    `• *Secondary (Ollama)*: ${secondaryStatus}`,
-    `• *Dispatcher Status*: ${dispatcherState}`,
-    `• *Lanes*: ${getSlmScheduler().describe()}`,
-  ].join('\n');
+  return formatSlmHealthReport(isPrimarySlmBusy);
 }
 
-export interface ConversationTurn {
-  role: string;
-  content: string;
-}
-
-export interface SynthesizedTask {
-  title: string;
-  description: string;
-  targetDirectory: string;
-  assignee: string;
-}
-
-/**
- * Prompts active SLM (Primary LM Studio or Secondary Ollama fallback) with conversation history
- * to extract structured task attributes (title, description, targetDirectory, assignee).
- */
 export async function synthesizeTaskFromHistory(
   history: ConversationTurn[],
   hint?: string
 ): Promise<SynthesizedTask> {
-  const historyText = history.length > 0
-    ? history.map((m) => `${m.role.toUpperCase()}: ${m.content}`).join('\n')
-    : hint || 'General engineering discussion';
-
-  const systemPrompt = [
-    'You are the coordinator of the Personal Assistant and task synthesis lead.',
-    'Analyze the conversation history and extract a structured task for the Task Board.',
-    '',
-    'From the conversation history below, extract:',
-    '1. Title: A concise, imperative task title (< 80 chars, e.g. "Refactor auth middleware to support PKCE" or "Research flight options to Berlin")',
-    '2. Description: Background context, scope of changes or investigation, and clear acceptance criteria',
-    '3. Target Directory: Relevant folder (e.g. "src", "notes", or specific subfolder) or "src"',
-    '4. Assignee: Best suited agent from the assistant profile ("coordinator", "researcher", "communications", or "team", or specialized agents if technical)',
-    '',
-    'Respond ONLY with valid JSON in this exact structure:',
-    '{',
-    '  "title": string,',
-    '  "description": string,',
-    '  "targetDirectory": string,',
-    '  "assignee": string',
-    '}',
-  ].join('\n');
-
-  const slmModel = process.env.PRIMARY_SLM_MODEL || process.env.WORKER_SLM_MODEL;
-  const secModel = process.env.SECONDARY_SLM_MODEL || SECONDARY_SLM_MODEL;
-  const synthProvider = (process.env.SYNTHESIZE_SLM_PROVIDER || 'auto').trim().toLowerCase();
-  const preferSecondary = synthProvider !== 'primary' && Boolean(secModel && !/^(off|false|0|none)$/i.test(secModel));
-  const isMocked = (globalThis.fetch as any)?._isMockFunction === true || (globalThis.fetch as any)?.mock !== undefined;
-  const shouldCallModel = (!process.env.VITEST || isMocked) && slmModel && !/^(off|false|0|none)$/i.test(slmModel);
-
-  if (shouldCallModel) {
-    try {
-      const result = await dispatchPrompt(
-        `Conversation History:\n${historyText}\n\nTask Extraction Directive:\nExtract the software engineering task as JSON.`,
-        {
-          lane: 'decision',
-          preferSecondary,
-          systemPrompt,
-          directResponse: true,
-          temperature: 0.2,
-          maxTokens: 500,
-          timeoutMs: process.env.VITEST ? 1500 : 8000,
-        }
-      );
-
-      const jsonMatch = result.content.match(/\{[\s\S]*\}/);
-      if (jsonMatch) {
-        const parsed = JSON.parse(jsonMatch[0]);
-        if (parsed.title && parsed.description) {
-          return {
-            title: String(parsed.title).slice(0, 80).trim(),
-            description: String(parsed.description).trim(),
-            targetDirectory: String(parsed.targetDirectory || 'src').trim(),
-            assignee: String(parsed.assignee || 'software-engineer').trim(),
-          };
-        }
-      }
-    } catch (err) {
-      console.warn('[SLM Dispatcher] Task synthesis via model failed, falling back to deterministic heuristic synthesis:', err);
-    }
-  }
-
-  // Fallback to deterministic heuristic synthesis
-  return fallbackTaskSynthesis(history, hint);
-}
-
-function fallbackTaskSynthesis(
-  history: Array<{ role: string; content: string }>,
-  hint?: string
-): SynthesizedTask {
-  const substantive = history.filter(
-    (m) => m.role === 'user' && !m.content.trim().startsWith('/') && !/\b(?:transform|convert|turn)\s+.*task\b/i.test(m.content)
-  );
-  const primaryMsg = substantive[substantive.length - 1]?.content || substantive[0]?.content || hint || 'Engineering task';
-
-  const firstLine = primaryMsg.split('\n')[0].replace(/^(we need to|please|can you|let's)\s+/i, '').trim();
-  const rawTitle = firstLine.length > 0 ? firstLine : 'Engineering task from conversation';
-  const title = (rawTitle.charAt(0).toUpperCase() + rawTitle.slice(1)).slice(0, 80);
-
-  const backgroundSummary = history.map((m) => `• ${m.role === 'user' ? 'Collaborator' : 'Assistant'}: ${m.content}`).join('\n');
-
-  const dirMatch = primaryMsg.match(/\b(src\/[a-zA-Z0-9_\-\/]+)\b/);
-  const targetDirectory = dirMatch ? dirMatch[1] : 'src';
-
-  let assignee = 'coordinator';
-  if (/\b(deploy|docker|k8s|cloud|pipeline|ci|cd|infrastructure|infra)\b/i.test(primaryMsg)) {
-    assignee = 'dev-ops';
-  } else if (/\b(architect|architecture|design|pattern|ontology|domain)\b/i.test(primaryMsg)) {
-    assignee = 'lead-architect';
-  } else if (/\b(look\s*up|research|find|search|compare|market|pricing|options|sources)\b/i.test(primaryMsg)) {
-    assignee = 'researcher';
-  } else if (/\b(draft|email|write|mail|message|invite|invitation|calendar|schedule|meeting)\b/i.test(primaryMsg)) {
-    assignee = 'communications';
-  } else if (/\b(refactor|code|bug|fix|middleware|api|backend|frontend|ts|js|unit\s*test)\b/i.test(primaryMsg)) {
-    assignee = 'software-engineer';
-  }
-
-  const description = [
-    `### Background & Objectives`,
-    primaryMsg,
-    '',
-    `### Discussion Context`,
-    backgroundSummary || 'Synthesized directly from conversation turns.',
-    '',
-    `### Acceptance Criteria`,
-    `1. Implement required modifications in ${targetDirectory}.`,
-    `2. Validate with automated unit and integration tests.`,
-    `3. Ensure pipeline passes without regressions.`,
-  ].join('\n');
-
-  return { title, description, targetDirectory, assignee };
+  return synthesizeTaskWithDispatcher(dispatchPrompt, history, hint);
 }
 
 export function resetSlmDispatcherForTesting(): void {
   resetPrimarySlmBusyForTesting();
   secondaryModelsCache = undefined;
-  healthProbeLastAt = 0;
-  healthProbeInFlight = undefined;
+  resetSlmHealthProbeForTesting();
   resetSlmScheduler();
 }
 
