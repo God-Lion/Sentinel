@@ -397,13 +397,17 @@ if [ "${RESTART_OLLAMA}" -eq 1 ]; then
     sleep 1
   done
 
-  echo "▶ Pre-warming ${SECONDARY_M_VAL} and ${PRIMARY_M_VAL} into GPU VRAM (1-token think:false warm-up)..."
-  curl -fsS --max-time 180 http://127.0.0.1:11434/api/chat \
-    -H 'Content-Type: application/json' \
-    -d "{\"model\":\"${SECONDARY_M_VAL}\",\"messages\":[{\"role\":\"user\",\"content\":\"ok\"}],\"think\":false,\"stream\":false,\"keep_alive\":-1,\"options\":{\"num_predict\":1,\"temperature\":0}}" >/dev/null || true
-  curl -fsS --max-time 180 http://127.0.0.1:11434/api/chat \
-    -H 'Content-Type: application/json' \
-    -d "{\"model\":\"${PRIMARY_M_VAL}\",\"messages\":[{\"role\":\"user\",\"content\":\"ok\"}],\"think\":false,\"stream\":false,\"keep_alive\":-1,\"options\":{\"num_predict\":1,\"temperature\":0}}" >/dev/null || true
+  echo "▶ Pre-warming ${SECONDARY_M_VAL} and ${PRIMARY_M_VAL} into GPU VRAM (think:false warm-up)..."
+  for _m in "${SECONDARY_M_VAL}" "${PRIMARY_M_VAL}"; do
+    _t0=$(date +%s)
+    if curl -fsS --max-time 180 http://127.0.0.1:11434/api/chat \
+      -H 'Content-Type: application/json' \
+      -d "{\"model\":\"${_m}\",\"messages\":[{\"role\":\"user\",\"content\":\"Say ready.\"}],\"think\":false,\"stream\":false,\"keep_alive\":-1,\"options\":{\"num_predict\":8,\"temperature\":0}}" >/dev/null; then
+      echo "  ✔ warmed ${_m} in $(( $(date +%s) - _t0 ))s"
+    else
+      echo "  ⚠ warm-up failed for ${_m} after $(( $(date +%s) - _t0 ))s"
+    fi
+  done
 fi
 
 if [ -d /content ]; then

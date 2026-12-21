@@ -74,10 +74,11 @@ describe('traceExport serializers', () => {
     expect(lines[3]).toContain('system aaaaaaaa');
   });
 
-  it('generates a Markdown report with queue-wait share and span table', () => {
-    const md = buildTraceMarkdownReport(sampleTrace, sampleDiagnostic);
+  it('generates a Markdown report with queue-wait share, unexplained gap, and span table', () => {
+    const md = buildTraceMarkdownReport(sampleTrace, { ...sampleDiagnostic, unexplainedMs: 42 });
     expect(md).toContain('# Trace Report: `resp_1_100`');
     expect(md).toContain('**Queue Wait:** 120 ms (15.0%)');
+    expect(md).toContain('**Unexplained Gap:** 42 ms');
     expect(md).toContain('**Diagnostic Signal:** `ok`');
   });
 

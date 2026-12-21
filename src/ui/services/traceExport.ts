@@ -76,6 +76,7 @@ export function buildTraceCsv(trace: RunTrace): string {
     'engine',
     'ttftMs',
     'promptFingerprint',
+    'snapshotChars',
   ];
   const rows = trace.spans.map((span) => {
     const { dur, queueWaitMs, computeMs } = serializeSpanTiming(span);
@@ -96,7 +97,8 @@ export function buildTraceCsv(trace: RunTrace): string {
       attrs.lane ?? '',
       attrs.engine ?? '',
       attrs.ttftMs ?? '',
-      attrs.promptFingerprint ?? '',
+      attrs.promptFingerprint ?? attrs.fingerprint ?? '',
+      attrs.snapshotChars ?? '',
     ].map(csvCell).join(',');
   });
   return [header.join(','), ...rows].join('\n');
@@ -119,7 +121,12 @@ export function buildTraceMarkdownReport(trace: RunTrace, diagnostic?: TraceDiag
     `- **Total Duration:** ${totalMs} ms`,
     `- **Queue Wait:** ${totalQueueMs} ms (${queueShare}%)`,
     `- **Compute Time:** ${totalComputeMs} ms`,
-    ...(diagnostic ? [`- **Diagnostic Signal:** \`${diagnostic.signature}\` — ${diagnostic.reason}`] : []),
+    ...(diagnostic
+      ? [
+          `- **Unexplained Gap:** ${diagnostic.unexplainedMs} ms`,
+          `- **Diagnostic Signal:** \`${diagnostic.signature}\` — ${diagnostic.reason}`,
+        ]
+      : []),
     '',
     '| Kind | Span | Status | Duration (ms) | Queue (ms) | Compute (ms) |',
     '|---|---|---|---:|---:|---:|',

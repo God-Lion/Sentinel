@@ -140,13 +140,17 @@ echo "▶ GPU VRAM detected: ${VRAM_MB} MiB -> Primary SLM: ${PRIMARY_SLM_MODEL}
 ollama pull "${SECONDARY_SLM_MODEL}"
 ollama pull "${PRIMARY_SLM_MODEL}"
 
-echo "▶ Pre-loading ${SECONDARY_SLM_MODEL} and ${PRIMARY_SLM_MODEL} into GPU VRAM (1-token think:false warm-up)..."
-curl -fsS --max-time 180 http://127.0.0.1:11434/api/chat \
-  -H 'Content-Type: application/json' \
-  -d "{\"model\":\"${SECONDARY_SLM_MODEL}\",\"messages\":[{\"role\":\"user\",\"content\":\"ok\"}],\"think\":false,\"stream\":false,\"keep_alive\":-1,\"options\":{\"num_predict\":1,\"temperature\":0}}" >/dev/null || true
-curl -fsS --max-time 180 http://127.0.0.1:11434/api/chat \
-  -H 'Content-Type: application/json' \
-  -d "{\"model\":\"${PRIMARY_SLM_MODEL}\",\"messages\":[{\"role\":\"user\",\"content\":\"ok\"}],\"think\":false,\"stream\":false,\"keep_alive\":-1,\"options\":{\"num_predict\":1,\"temperature\":0}}" >/dev/null || true
+echo "▶ Pre-loading ${SECONDARY_SLM_MODEL} and ${PRIMARY_SLM_MODEL} into GPU VRAM (think:false warm-up)..."
+for _m in "${SECONDARY_SLM_MODEL}" "${PRIMARY_SLM_MODEL}"; do
+  _t0=$(date +%s)
+  if curl -fsS --max-time 180 http://127.0.0.1:11434/api/chat \
+    -H 'Content-Type: application/json' \
+    -d "{\"model\":\"${_m}\",\"messages\":[{\"role\":\"user\",\"content\":\"Say ready.\"}],\"think\":false,\"stream\":false,\"keep_alive\":-1,\"options\":{\"num_predict\":8,\"temperature\":0}}" >/dev/null; then
+    echo "  ✔ warmed ${_m} in $(( $(date +%s) - _t0 ))s"
+  else
+    echo "  ⚠ warm-up failed for ${_m} after $(( $(date +%s) - _t0 ))s"
+  fi
+done
 
 # 9. Write .env
 if [ -f "${REPO_ROOT}/.env" ] && [ "${OVERWRITE_ENV}" != "1" ]; then
