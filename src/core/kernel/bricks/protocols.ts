@@ -5,6 +5,32 @@
 import { z } from 'zod';
 import type { LazyBrickDescriptor, LegoBrick } from '../contracts.js';
 
+export const mcpClientBrick: LazyBrickDescriptor<Record<string, never>> = {
+  id: 'proto:mcp-client',
+  version: '1.0.0',
+  provides: ['proto:mcp-client'],
+  activation: 'lazy',
+  permissions: [],
+  load: async (): Promise<LegoBrick<Record<string, never>>> => {
+    const bridgeMod = await import('../../tools/mcp/bridge.js');
+    return {
+      id: 'proto:mcp-client',
+      version: '1.0.0',
+      provides: ['proto:mcp-client'],
+      activation: 'lazy',
+      permissions: [],
+      configSchema: z.object({}).default({}),
+      async mount() {
+        return {
+          exports: { 'proto:mcp-client': bridgeMod },
+          health: () => ({ status: 'ok', detail: 'mcp-bridge' }),
+          dispose: () => {},
+        };
+      },
+    };
+  },
+};
+
 export const mcpServerBrick: LazyBrickDescriptor<{
   requireCapability: boolean;
   capabilitySecret?: string;
@@ -292,6 +318,7 @@ export const webFetchBrick: LazyBrickDescriptor<{ maxBytes: number; timeoutMs: n
 };
 
 export const PROTOCOL_AND_EDGE_LEAF_BRICKS: readonly LazyBrickDescriptor<any>[] = [
+  mcpClientBrick,
   mcpServerBrick,
   lspBrick,
   acpLedgerBrick,

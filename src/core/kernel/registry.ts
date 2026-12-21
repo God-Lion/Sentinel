@@ -7,10 +7,12 @@ import type {
   BrickContext,
   BrickHandle,
   BrickHealth,
+  BrickStepHandler,
   LazyBrickDescriptor,
   LegoBrick,
 } from './contracts.js';
-import { assertBrickPermission } from './guard.js';
+import { defaultStepRegistry, type StepRegistry } from '../pipelines/step_registry.js';
+import { assertBrickPermission, createScopedFetch, type EgressDenyEvent } from './guard.js';
 import { computeBootPlan } from './topo_boot.js';
 
 export type RegisteredBrick = LegoBrick<any> | LazyBrickDescriptor<any>;
@@ -28,6 +30,14 @@ export interface KernelOptions {
   configs?: Record<string, unknown>;
   bus?: KernelEventBus;
   log?: (brickId: string, level: 'info' | 'warn' | 'error', message: string) => void;
+  /** Optional custom upstream fetch for scoped brick fetch (e.g. testing or egress proxy). */
+  upstreamFetch?: typeof globalThis.fetch;
+  /** Optional DNS resolver override for scoped brick fetch (e.g. testing DNS rebinding). */
+  resolveHost?: (hostname: string) => Promise<string[]>;
+  /** Optional hook invoked on every runtime egress deny (e.g. wired to AuditStore). */
+  onEgressDeny?: (event: EgressDenyEvent) => void;
+  /** Optional workflow step registry for brick-contributed step kinds (defaults to `defaultStepRegistry`). */
+  stepRegistry?: StepRegistry;
 }
 
 export class KernelRegistry {
@@ -37,11 +47,19 @@ export class KernelRegistry {
   private readonly configs: Record<string, unknown>;
   readonly bus: KernelEventBus;
   private readonly logger: (brickId: string, level: 'info' | 'warn' | 'error', message: string) => void;
+  private readonly upstreamFetch?: typeof globalThis.fetch;
+  private readonly resolveHost?: (hostname: string) => Promise<string[]>;
+  private readonly onEgressDeny?: (event: EgressDenyEvent) => void;
+  private readonly stepRegistry: StepRegistry;
   private bootOrder: string[] = [];
 
   constructor(options: KernelOptions = {}) {
     this.configs = { ...(options.configs ?? {}) };
     this.bus = options.bus ?? new KernelEventBus();
+    this.upstreamFetch = options.upstreamFetch;
+    this.resolveHost = options.resolveHost;
+    this.onEgressDeny = options.onEgressDeny;
+    this.stepRegistry = options.stepRegistry ?? defaultStepRegistry;
     this.logger =
       options.log ??
       ((brickId, level, msg) => {
@@ -206,10 +224,23 @@ export class KernelRegistry {
       const controller = new AbortController();
       entry.controller = controller;
 
+      const scopedFetch = createScopedFetch({
+        brickId: id,
+        permissions: brick.permissions,
+        upstreamFetch: this.upstreamFetch,
+        resolveHost: this.resolveHost,
+        onDeny: (ev) => {
+          this.logger(id, 'warn', `Egress denied (${ev.host}): ${ev.reason}`);
+          this.bus.publish('security.egress.denied', ev, { principal: id });
+          this.onEgressDeny?.(ev);
+        },
+      });
+
       const ctx: BrickContext<any> = {
         brickId: id,
         config: parsedConfig,
         signal: controller.signal,
+        fetch: scopedFetch,
         getCapability: async <T = unknown>(name: string) => this.getCapability<T>(name),
         hasCapability: (name: string) => this.hasCapability(name),
         publish: (topic, payload, meta) =>
@@ -228,6 +259,11 @@ export class KernelRegistry {
           const unregister = () => {
             if (this.tools.get(name)?.brickId === id) this.tools.delete(name);
           };
+          entry.unsubscribers.push(unregister);
+          return unregister;
+        },
+        registerStepHandler: (handler: BrickStepHandler) => {
+          const unregister = this.stepRegistry.register(handler);
           entry.unsubscribers.push(unregister);
           return unregister;
         },

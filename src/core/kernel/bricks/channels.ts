@@ -13,7 +13,7 @@ function makeAdapterBrick<TConfig>(spec: {
   egressHosts: string[];
   envKeys: string[];
   configSchema: z.ZodType<TConfig>;
-  create: (config: TConfig) => Promise<ChannelAdapter>;
+  create: (config: TConfig, scopedFetch: typeof globalThis.fetch) => Promise<ChannelAdapter>;
 }): LazyBrickDescriptor<TConfig> {
   return {
     id: spec.id,
@@ -31,7 +31,7 @@ function makeAdapterBrick<TConfig>(spec: {
       envKeys: spec.envKeys,
       configSchema: spec.configSchema,
       async mount(ctx) {
-        const adapter = await spec.create(ctx.config);
+        const adapter = await spec.create(ctx.config, ctx.fetch);
         await adapter.start();
         return {
           exports: { [spec.capability]: adapter },
@@ -63,9 +63,9 @@ export const webhookAdapterBrick = makeAdapterBrick({
   egressHosts: [],
   envKeys: ['CHANNELS_WEBHOOK_SECRET', 'CHANNELS_WEBHOOK_CALLBACK_URL'],
   configSchema: z.object({ secret: z.string().optional(), callbackUrl: z.string().optional() }).default({}),
-  create: async (cfg) => {
+  create: async (cfg, scopedFetch) => {
     const { WebhookAdapter } = await import('../../channels/adapters/webhook.js');
-    return new WebhookAdapter(cfg);
+    return new WebhookAdapter({ ...cfg, fetch: scopedFetch });
   },
 });
 
@@ -77,9 +77,9 @@ export const slackAdapterBrick = makeAdapterBrick({
   configSchema: z
     .object({ botToken: z.string().optional(), signingSecret: z.string().optional(), webhookUrl: z.string().optional() })
     .default({}),
-  create: async (cfg) => {
+  create: async (cfg, scopedFetch) => {
     const { SlackAdapter } = await import('../../channels/adapters/slack.js');
-    return new SlackAdapter(cfg);
+    return new SlackAdapter({ ...cfg, fetch: scopedFetch });
   },
 });
 
@@ -91,9 +91,9 @@ export const teamsAdapterBrick = makeAdapterBrick({
   configSchema: z
     .object({ webhookUrl: z.string().optional(), appId: z.string().optional(), appPassword: z.string().optional() })
     .default({}),
-  create: async (cfg) => {
+  create: async (cfg, scopedFetch) => {
     const { TeamsAdapter } = await import('../../channels/adapters/teams.js');
-    return new TeamsAdapter(cfg);
+    return new TeamsAdapter({ ...cfg, fetch: scopedFetch });
   },
 });
 
@@ -105,9 +105,9 @@ export const telegramAdapterBrick = makeAdapterBrick({
   configSchema: z
     .object({ token: z.string().default(''), webhookSecret: z.string().optional(), alertChatId: z.string().optional() })
     .default({ token: '' }),
-  create: async (cfg) => {
+  create: async (cfg, scopedFetch) => {
     const { TelegramAdapter } = await import('../../channels/adapters/telegram.js');
-    return new TelegramAdapter(cfg);
+    return new TelegramAdapter({ ...cfg, fetch: scopedFetch });
   },
 });
 
@@ -119,9 +119,9 @@ export const discordAdapterBrick = makeAdapterBrick({
   configSchema: z
     .object({ botToken: z.string().optional(), publicKeyHex: z.string().optional(), alertChannelId: z.string().optional() })
     .default({}),
-  create: async (cfg) => {
+  create: async (cfg, scopedFetch) => {
     const { DiscordAdapter } = await import('../../channels/adapters/discord.js');
-    return new DiscordAdapter(cfg);
+    return new DiscordAdapter({ ...cfg, fetch: scopedFetch });
   },
 });
 
@@ -139,9 +139,9 @@ export const whatsappAdapterBrick = makeAdapterBrick({
       defaultToPhone: z.string().optional(),
     })
     .default({}),
-  create: async (cfg) => {
+  create: async (cfg, scopedFetch) => {
     const { WhatsAppAdapter } = await import('../../channels/adapters/whatsapp.js');
-    return new WhatsAppAdapter(cfg);
+    return new WhatsAppAdapter({ ...cfg, fetch: scopedFetch });
   },
 });
 

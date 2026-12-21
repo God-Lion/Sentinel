@@ -5,6 +5,8 @@
  * must resolve, and every expression must compile, so a typo stops startup instead of a run.
  */
 import { checkTree, compileExpression } from './expr.js';
+import { defaultStepRegistry, type StepParseContext } from './step_registry.js';
+import { ensureBuiltinStepsRegistered } from './steps/index.js';
 
 export const STAGE_ACTIONS = [
   'implement',
@@ -111,6 +113,7 @@ export type Step = { when?: string } & (
   | { kind: 'sla'; persona: string; metrics: Record<string, string> }
   | { kind: 'call'; op: string; args: Record<string, unknown>; into?: string; forEach?: string }
   | { kind: 'reroute'; event?: EventDefinition }
+  | { kind: 'media' | 'mcp' | `ext:${string}`; [key: string]: unknown }
 );
 
 export interface ArchetypeDefinition {
@@ -310,177 +313,54 @@ function stateRef(raw: unknown, where: string, cx: FlowContext): string {
   return str;
 }
 
+function isUsableName(raw: unknown): boolean {
+  return typeof raw === 'string' && NAME.test(raw) && !RESERVED.has(raw);
+}
+
 function parseStep(raw: unknown, where: string, cx: FlowContext): Step {
+  ensureBuiltinStepsRegistered();
   const { fail } = cx;
   if (!isMap(raw)) fail(`${where} must be a mapping`);
   const step = raw as Raw;
-  const kinds = STEP_KINDS.filter((k) => k in step);
-  if (kinds.length !== 1) fail(`${where} must have exactly one of: ${STEP_KINDS.join(', ')} (found: ${kinds.join(', ') || 'none'})`);
+  const registeredKinds = defaultStepRegistry.listKinds();
+  const kinds = registeredKinds.filter((k) => k in step);
+  if (kinds.length !== 1) {
+    fail(`${where} must have exactly one of: ${registeredKinds.join(', ')} (found: ${kinds.join(', ') || 'none'})`);
+  }
   const kind = kinds[0];
+  const handler = defaultStepRegistry.get(kind);
+  if (!handler) return fail(`${where} has unregistered step kind "${kind}"`);
+
   const when = step.when === undefined ? undefined : expression(step.when, `${where}.when`, fail);
   const base = { when };
-  const allow = (...keys: string[]) => onlyKeys(step, [kind, 'when', ...keys], where, fail);
+  const parseCtx: StepParseContext = {
+    where,
+    step,
+    base,
+    stageIds: cx.stageIds,
+    stateNames: cx.stateNames,
+    resultNames: cx.resultNames,
+    fail,
+    allow: (...keys: string[]) => onlyKeys(step, [kind, 'when', ...keys], where, fail),
+    expression: (v, w) => expression(v, w, fail),
+    tree: (v, w) => tree(v, w, fail),
+    mapOf: (v, w) => mapOf(v, w, fail),
+    onlyKeys: (r, allowed, w) => onlyKeys(r, allowed, w, fail),
+    event: (v, w) => event(v, w, fail),
+    stageRef: (v, w) => stageRef(v, w, cx),
+    stateRef: (v, w) => stateRef(v, w, cx),
+    parseSteps: (v, w) => parseSteps(v, w, cx),
+    parseBranchStep: (v, w) => parseBranchStep(v, w, cx),
+    parseApproval: (v, w) => parseApproval(v, w, cx),
+    isUsableName,
+  };
 
-  switch (kind) {
-    case 'stage': {
-      allow('record', 'into');
-      if (step.into !== undefined && (typeof step.into !== 'string' || !NAME.test(step.into) || RESERVED.has(step.into))) fail(`${where}.into is not a usable name`);
-      return { ...base, kind, stage: stageRef(step.stage, where, cx), record: step.record !== false, into: step.into };
-    }
-    case 'parallel': {
-      allow('record');
-      if (!Array.isArray(step.parallel) || step.parallel.length === 0) fail(`${where}.parallel must be a non-empty list of stage ids`);
-      return { ...base, kind, stages: step.parallel.map((s: unknown) => stageRef(s, `${where}.parallel`, cx)), record: step.record !== false };
-    }
-    case 'let': {
-      allow();
-      const values = mapOf(step.let, `${where}.let`, fail);
-      for (const name of Object.keys(values)) {
-        if (!NAME.test(name) || RESERVED.has(name)) fail(`${where}.let name "${name}" is not allowed`);
-        tree(values[name], `${where}.let.${name}`, fail);
-      }
-      return { ...base, kind, values };
-    }
-    case 'set': {
-      allow();
-      const values = mapOf(step.set, `${where}.set`, fail);
-      for (const name of Object.keys(values)) {
-        stateRef(name, `${where}.set`, cx);
-        tree(values[name], `${where}.set.${name}`, fail);
-      }
-      return { ...base, kind, values };
-    }
-    case 'if': {
-      allow('then', 'else');
-      return {
-        ...base,
-        kind,
-        cond: expression(step.if, `${where}.if`, fail),
-        then: parseSteps(step.then, `${where}.then`, cx),
-        otherwise: parseSteps(step.else, `${where}.else`, cx),
-      };
-    }
-    case 'branch': {
-      allow();
-      return { ...base, kind, ...parseBranchStep(step.branch, `${where}.branch`, cx) };
-    }
-    case 'finish': {
-      allow();
-      if (typeof step.finish !== 'string' || !cx.resultNames.has(step.finish)) {
-        fail(`${where}.finish names result "${String(step.finish)}", which is not defined under "results" (have: ${[...cx.resultNames].join(', ')})`);
-      }
-      return { ...base, kind, result: step.finish };
-    }
-    case 'approval': {
-      allow();
-      return { ...base, kind, approval: parseApproval(step.approval, `${where}.approval`, cx) };
-    }
-    case 'guard': {
-      allow();
-      const g = mapOf(step.guard, `${where}.guard`, fail);
-      onlyKeys(g, ['session', 'on_error', 'steps'], `${where}.guard`, fail);
-      let session: SessionDefinition | undefined;
-      if (g.session !== undefined) {
-        const s = mapOf(g.session, `${where}.guard.session`, fail);
-        onlyKeys(s, ['id', 'user', 'task', 'scopes', 'ttl_ms'], `${where}.guard.session`, fail);
-        for (const key of ['id', 'user', 'task']) if (typeof s[key] !== 'string') fail(`${where}.guard.session needs "${key}"`);
-        if (!Array.isArray(s.scopes) || s.scopes.some((x: unknown) => typeof x !== 'string')) fail(`${where}.guard.session.scopes must be a list of strings`);
-        if (!Number.isInteger(s.ttl_ms) || s.ttl_ms < 1) fail(`${where}.guard.session.ttl_ms must be a positive integer`);
-        for (const key of ['id', 'user', 'task']) tree(s[key], `${where}.guard.session.${key}`, fail);
-        session = { id: s.id, user: s.user, task: s.task, scopes: s.scopes, ttlMs: s.ttl_ms };
-      }
-      return { ...base, kind, session, onError: parseSteps(g.on_error, `${where}.guard.on_error`, cx), steps: parseSteps(g.steps, `${where}.guard.steps`, cx) };
-    }
-    case 'repeat': {
-      allow();
-      const r = mapOf(step.repeat, `${where}.repeat`, fail);
-      onlyKeys(r, ['max', 'until', 'carry', 'as', 'steps'], `${where}.repeat`, fail);
-      const carry: Record<string, string> = {};
-      for (const [name, expr] of Object.entries(mapOf(r.carry, `${where}.repeat.carry`, fail))) {
-        carry[name] = expression(expr, `${where}.repeat.carry.${name}`, fail);
-      }
-      if (r.as !== undefined && (typeof r.as !== 'string' || !NAME.test(r.as) || RESERVED.has(r.as))) fail(`${where}.repeat.as is not a usable name`);
-      return {
-        ...base,
-        kind,
-        max: expression(r.max, `${where}.repeat.max`, fail),
-        until: r.until === undefined ? undefined : expression(r.until, `${where}.repeat.until`, fail),
-        carry,
-        as: r.as,
-        steps: parseSteps(r.steps, `${where}.repeat.steps`, cx),
-      };
-    }
-    case 'verify': {
-      allow();
-      const v = mapOf(step.verify, `${where}.verify`, fail);
-      onlyKeys(v, ['stage', 'blocked', 'commands', 'sub_directory'], `${where}.verify`, fail);
-      return {
-        ...base,
-        kind,
-        stage: stageRef(v.stage, `${where}.verify`, cx),
-        blocked: expression(v.blocked, `${where}.verify.blocked`, fail),
-        commands: expression(v.commands, `${where}.verify.commands`, fail),
-        subDirectory: v.sub_directory === undefined ? undefined : expression(v.sub_directory, `${where}.verify.sub_directory`, fail),
-      };
-    }
-    case 'track_changes': {
-      allow();
-      const t = mapOf(step.track_changes ?? {}, `${where}.track_changes`, fail);
-      onlyKeys(t, ['from'], `${where}.track_changes`, fail);
-      return { ...base, kind, from: t.from === undefined ? undefined : expression(t.from, `${where}.track_changes.from`, fail) };
-    }
-    case 'rollback': {
-      allow();
-      const r = mapOf(step.rollback ?? {}, `${where}.rollback`, fail);
-      onlyKeys(r, ['states', 'code_agent_note_when'], `${where}.rollback`, fail);
-      const states = mapOf(r.states, `${where}.rollback.states`, fail);
-      onlyKeys(states, ['rolled_back', 'failed'], `${where}.rollback.states`, fail);
-      return {
-        ...base,
-        kind,
-        states: { rolledBack: states.rolled_back ?? 'ROLLED_BACK', failed: states.failed ?? 'FAILED' },
-        codeAgentNote: r.code_agent_note_when === undefined ? undefined : expression(r.code_agent_note_when, `${where}.rollback.code_agent_note_when`, fail),
-      };
-    }
-    case 'discard_changes': {
-      allow();
-      const d = mapOf(step.discard_changes ?? {}, `${where}.discard_changes`, fail);
-      onlyKeys(d, ['event'], `${where}.discard_changes`, fail);
-      return { ...base, kind, event: event(d.event, `${where}.discard_changes.event`, fail) };
-    }
-    case 'sla': {
-      allow();
-      const s = mapOf(step.sla, `${where}.sla`, fail);
-      onlyKeys(s, ['persona', 'metrics'], `${where}.sla`, fail);
-      if (typeof s.persona !== 'string' || !s.persona) fail(`${where}.sla needs a "persona"`);
-      const metrics: Record<string, string> = {};
-      for (const [name, expr] of Object.entries(mapOf(s.metrics, `${where}.sla.metrics`, fail))) {
-        metrics[name] = expression(expr, `${where}.sla.metrics.${name}`, fail);
-      }
-      return { ...base, kind, persona: s.persona, metrics };
-    }
-    case 'reroute': {
-      allow();
-      const r = mapOf(step.reroute ?? {}, `${where}.reroute`, fail);
-      onlyKeys(r, ['event'], `${where}.reroute`, fail);
-      return { ...base, kind, event: event(r.event, `${where}.reroute.event`, fail) };
-    }
-    case 'call': {
-      allow('with', 'into', 'for_each');
-      if (typeof step.call !== 'string' || !step.call) fail(`${where}.call must name an operation`);
-      const args = mapOf(step.with, `${where}.with`, fail);
-      tree(args, `${where}.with`, fail);
-      if (step.into !== undefined && (typeof step.into !== 'string' || !NAME.test(step.into) || RESERVED.has(step.into))) fail(`${where}.into is not a usable name`);
-      return {
-        ...base,
-        kind,
-        op: step.call,
-        args,
-        into: step.into,
-        forEach: step.for_each === undefined ? undefined : expression(step.for_each, `${where}.for_each`, fail),
-      };
-    }
+  const parsed = handler.parse(step, parseCtx);
+  if (handler.validate) {
+    const errs = handler.validate(parsed);
+    if (errs.length > 0) fail(`${where}: ${errs.join('; ')}`);
   }
+  return parsed;
 }
 
 function parseApproval(raw: unknown, where: string, cx: FlowContext): ApprovalDefinition {

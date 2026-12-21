@@ -118,32 +118,72 @@ function checkRule(fromRel, toRel, isTypeOnly) {
     }
   }
 
+  // Rule 4: Plugins & plugin-sdk may never import src/core/* directly (only @agentp/plugin-sdk)
+  if (
+    (fromRel.startsWith('packages/plugin-sdk/') || fromRel.startsWith('plugins/')) &&
+    toRel.startsWith('src/core/')
+  ) {
+    return 'plugin-no-core-import';
+  }
+
   return null;
 }
 
-export function scanBoundaries(cwd = process.cwd()) {
-  const srcRoot = resolve(cwd, 'src');
-  const violations = [];
-  for (const fullPath of collectSourceFiles(srcRoot)) {
-    const rel = toPosix(relative(cwd, fullPath));
-    const code = readFileSync(fullPath, 'utf8');
-    let imports;
-    try {
-      imports = extractImports(code);
-    } catch {
-      continue;
+const RAW_FETCH_GUARDED_PREFIXES = [
+  'src/core/channels/adapters/',
+  'src/core/skills/',
+  'src/core/models/',
+];
+
+function findDirectFetchCalls(code) {
+  const lines = code.split('\n');
+  const hits = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^\s*\/\//.test(line) || /^\s*\*/.test(line)) continue;
+    if (/(?<![.\w])fetch\s*\(/.test(line)) {
+      hits.push(i + 1);
     }
-    for (const imp of imports) {
-      const targetRel = resolveRelativeTarget(rel, imp.specifier);
-      const rule = checkRule(rel, targetRel, imp.isTypeOnly);
-      if (rule) {
-        violations.push({
-          key: `${rel} -> ${targetRel} [${rule}]`,
-          from: rel,
-          to: targetRel,
-          rule,
-          line: imp.line,
-        });
+  }
+  return hits;
+}
+
+export function scanBoundaries(cwd = process.cwd()) {
+  const scanRoots = [resolve(cwd, 'src'), resolve(cwd, 'packages/plugin-sdk'), resolve(cwd, 'plugins')];
+  const violations = [];
+  for (const root of scanRoots) {
+    for (const fullPath of collectSourceFiles(root)) {
+      const rel = toPosix(relative(cwd, fullPath));
+      const code = readFileSync(fullPath, 'utf8');
+      if (RAW_FETCH_GUARDED_PREFIXES.some((p) => rel.startsWith(p))) {
+        for (const line of findDirectFetchCalls(code)) {
+          violations.push({
+            key: `${rel} -> globalThis.fetch [no-raw-fetch-in-brick]`,
+            from: rel,
+            to: 'globalThis.fetch',
+            rule: 'no-raw-fetch-in-brick',
+            line,
+          });
+        }
+      }
+      let imports;
+      try {
+        imports = extractImports(code);
+      } catch {
+        continue;
+      }
+      for (const imp of imports) {
+        const targetRel = resolveRelativeTarget(rel, imp.specifier);
+        const rule = checkRule(rel, targetRel, imp.isTypeOnly);
+        if (rule) {
+          violations.push({
+            key: `${rel} -> ${targetRel} [${rule}]`,
+            from: rel,
+            to: targetRel,
+            rule,
+            line: imp.line,
+          });
+        }
       }
     }
   }

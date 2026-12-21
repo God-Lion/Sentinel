@@ -24,6 +24,8 @@ import type { StageDefinition, Step, ApprovalDefinition, EventDefinition, Workfl
 import type { WorkflowDefinition } from './workflows.js';
 import { askStructured, StructuredReplyError } from './structured.js';
 import { canReuseStageCheckpoint, readCheckpoint, saveStageCheckpoint } from './checkpoint.js';
+import { defaultStepRegistry, type StepExecContext } from './step_registry.js';
+import { ensureBuiltinStepsRegistered } from './steps/index.js';
 import {
   DEFAULT_MAX_HOPS,
   HopCapExceededError,
@@ -549,225 +551,35 @@ function requireJournal(rs: RunState, step: Step): JournalHandle {
   return rs.journal;
 }
 
+function buildExecContext(rs: RunState): StepExecContext {
+  return {
+    ctx: rs.ctx,
+    definition: rs.definition,
+    spec: rs.spec,
+    host: rs.host,
+    plan: rs.plan,
+    journal: rs.journal,
+    scope: rs.scope,
+    stageMs: rs.stageMs,
+    gates: rs.gates,
+    execSteps: (steps) => execSteps(steps, rs),
+    runStage: (stageId, record, extra, force) => runStage(rs, stageId, record, extra, force),
+    finish: (name) => finish(rs, name),
+    emit: (event) => emit(rs, event),
+    recordHop: (label) => recordHop(rs, label),
+    reroute: (event) => reroute(rs, event),
+    requireJournal: (step) => requireJournal(rs, step),
+    stageActive: (stage) => stageActive(rs, stage),
+  };
+}
+
 async function execStep(step: Step, rs: RunState): Promise<Finished | undefined> {
-  const { scope, ctx, host, spec } = rs;
-
-  switch (step.kind) {
-    case 'stage': {
-      const output = await runStage(rs, step.stage, step.record);
-      if (step.into) scope[step.into] = output;
-      return undefined;
-    }
-
-    case 'parallel':
-      await Promise.all(step.stages.map((id) => runStage(rs, id, step.record)));
-      return undefined;
-
-    case 'let':
-      for (const [name, value] of Object.entries(step.values)) scope[name] = renderTree(value, scope);
-      return undefined;
-
-    case 'set':
-      for (const [name, value] of Object.entries(step.values)) {
-        await ctx.state.set((scope.keys as Record<string, string>)[name], renderTree(value, scope));
-      }
-      return undefined;
-
-    case 'if':
-      return execSteps(isTrue(step.cond, scope) ? step.then : step.otherwise, rs);
-
-    case 'branch': {
-      const matched = step.cases.find((c) => isTrue(c.when, scope));
-      recordHop(rs, matched?.label ? `branch "${matched.label}"` : 'branch');
-      return execSteps(matched ? matched.steps : step.defaultSteps, rs);
-    }
-
-    case 'finish':
-      return finish(rs, step.result);
-
-    case 'approval': {
-      const approval = step.approval;
-      const runId = textOf((scope.run as { id: string }).id);
-      let verdict: { status: string };
-      if (approval.node) {
-        let gate = rs.gates.get(approval);
-        if (!gate) {
-          gate = createApprovalGateNode(rs.definition, host, (def) => findApproval(def, approval.node!));
-          rs.gates.set(approval, gate);
-        }
-        verdict = (await ctx.runNode(gate)).output as { status: string };
-      } else {
-        verdict = await evaluateApproval(ctx, rs.definition, host, approval, runId, scope);
-      }
-
-      if (verdict.status === approval.statuses.suspended || verdict.status === approval.statuses.rejected) {
-        const branch = verdict.status === approval.statuses.suspended ? approval.onSuspended : approval.onRejected;
-        const outcome = await execSteps(branch, rs);
-        // A run that was not approved never continues, whether or not the branch produced a result
-        return outcome ?? { done: true, value: undefined };
-      }
-      return undefined;
-    }
-
-    case 'guard': {
-      let session: SessionRecord | undefined;
-      if (step.session) {
-        const s = step.session;
-        const now = Date.now();
-        session = {
-          sessionId: String(compileTemplate(s.id).render(scope)),
-          userId: String(compileTemplate(s.user).render(scope)),
-          taskId: String(compileTemplate(s.task).render(scope)),
-          scopes: s.scopes,
-          expiresAt: now + s.ttlMs,
-          revoked: false,
-          createdAt: now,
-        };
-        await host.session.create(session);
-      }
-      try {
-        return await execSteps(step.steps, rs);
-      } catch (err) {
-        // An unexpected error mid-run must not leave half-applied changes behind
-        if (rs.journal) await rollbackAndReport(rs.journal, err);
-        try {
-          await execSteps(step.onError, rs);
-        } catch {
-          // The original error is the one worth surfacing
-        }
-        throw err;
-      } finally {
-        // Zero Standing Privilege: revoke elevated credentials on BOTH success and failure
-        if (session) await host.session.revoke({ taskId: session.taskId, sessionId: session.sessionId });
-      }
-    }
-
-    case 'repeat': {
-      const max = Number(evaluateIn(step.max, scope));
-      const carried: Record<string, unknown> = {};
-      scope.loop = { iteration: 0 };
-      for (let iteration = 1; iteration <= max; iteration++) {
-        recordHop(rs, `repeat iteration ${iteration}`);
-        scope.loop = { ...carried, iteration };
-        if (step.as) scope[step.as] = iteration;
-        const outcome = await execSteps(step.steps, rs);
-        if (outcome) return outcome;
-        if (step.until !== undefined && isTrue(step.until, scope)) break;
-        const next: Record<string, unknown> = {};
-        for (const [name, expr] of Object.entries(step.carry)) next[name] = evaluateIn(expr, scope);
-        Object.assign(carried, next);
-      }
-      return undefined;
-    }
-
-    case 'verify': {
-      const stage = rs.definition.stage(step.stage);
-      const stages = scope.stages as Record<string, unknown>;
-      const blocked = listOf(evaluateIn(step.blocked, scope));
-      if (blocked.length > 0) {
-        // Mutations were refused before any write, so there is nothing to verify
-        stages[stage.id] = null;
-        return undefined;
-      }
-
-      let commands = listOf(evaluateIn(step.commands, scope)).map(String);
-      const subDirectory = step.subDirectory === undefined ? undefined : evaluateIn(step.subDirectory, scope);
-      const touched = listOf(scope.changes);
-      let detected = false;
-      if (commands.length === 0 && host.verification.enabled() && touched.length > 0) {
-        const auto = await host.verification.detect(host.workspace.root(), typeof subDirectory === 'string' ? subDirectory : undefined);
-        if (auto.length > 0) {
-          commands = auto;
-          detected = true;
-        }
-      }
-
-      const active = stageActive(rs, stage);
-      if (active || detected) {
-        await runStage(rs, stage.id, true, { commands, commandsOnly: !active, subDirectory }, true);
-      } else {
-        stages[stage.id] = stage.bypass === undefined ? undefined : renderTree(stage.bypass, scope);
-        rs.stageMs[stage.id] = 0;
-      }
-      return undefined;
-    }
-
-    case 'track_changes': {
-      const journal = requireJournal(rs, step);
-      const declared = step.from === undefined ? [] : listOf(evaluateIn(step.from, scope)).map(String);
-      scope.changes = [...new Set([...declared, ...(await journal.changedPaths())])];
-      return undefined;
-    }
-
-    case 'rollback': {
-      const journal = requireJournal(rs, step);
-      let files: string[] = [];
-      let state = step.states.rolledBack;
-      let note: string;
-      try {
-        const changed = await journal.changedPaths();
-        await journal.rollback();
-        files = changed;
-        if (files.length === 0) {
-          state = step.states.failed;
-          note = 'No changes had been applied, so there was nothing to roll back.';
-        } else {
-          note = `${files.length} file(s) reverted.`;
-        }
-      } catch (err) {
-        // A partial rollback leaves the workspace dirty, so surface it as a hard failure
-        state = step.states.failed;
-        note = `ROLLBACK FAILED, manual cleanup required: ${messageOf(err)}`;
-      }
-      if (step.codeAgentNote && isTrue(step.codeAgentNote, scope)) {
-        note += ' Rollback covers files inside the Claude Code working directory only; changes its tools made elsewhere are not tracked.';
-      }
-      if (journal.untracked.length > 0) {
-        note += ` ${journal.untracked.length} file(s) over the size limit could not be tracked or restored.`;
-      }
-      scope.rollback = { state, files, note };
-      return undefined;
-    }
-
-    case 'discard_changes': {
-      const journal = requireJournal(rs, step);
-      scope.discarded = [];
-      if (journal.size === 0) return undefined;
-      const changed = await journal.changedPaths();
-      await journal.rollback();
-      scope.discarded = changed;
-      if (changed.length > 0 && step.event) await emit(rs, step.event);
-      return undefined;
-    }
-
-    case 'sla': {
-      const metrics: Record<string, number> = {};
-      for (const [name, expr] of Object.entries(step.metrics)) metrics[name] = Number(evaluateIn(expr, scope));
-      host.sla.verify(step.persona, metrics);
-      return undefined;
-    }
-
-    case 'reroute':
-      recordHop(rs, 'reroute');
-      await reroute(rs, step.event);
-      return undefined;
-
-    case 'call': {
-      const operation = host.operations[step.op];
-      const cx: OperationContext = { ctx, definition: rs.definition, scope, host };
-      const once = async (item?: unknown) =>
-        operation(renderTree(step.args, item === undefined ? scope : { ...scope, item }), cx);
-      let value: unknown;
-      if (step.forEach) {
-        value = [];
-        for (const item of listOf(evaluateIn(step.forEach, scope))) (value as unknown[]).push(await once(item));
-      } else {
-        value = await once();
-      }
-      if (step.into) scope[step.into] = value;
-      return undefined;
-    }
+  ensureBuiltinStepsRegistered();
+  const handler = defaultStepRegistry.get(step.kind);
+  if (!handler) {
+    throw new Error(`Workflow "${rs.definition.id}" encountered unknown step kind "${step.kind}". Fail closed.`);
   }
+  return handler.exec(step, buildExecContext(rs));
 }
 
 // ADK wiring

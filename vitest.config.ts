@@ -28,7 +28,7 @@ export default defineConfig({
     // Runs in every worker before the test file's imports: blanks what the developer's .env would otherwise put in the environment
     setupFiles: ['test/support/env_isolation.ts'],
     testTimeout: 30000,
-    include: ['test/**/*.test.ts'],
+    include: ['test/**/*.test.ts', 'src/**/__tests__/**/*.test.ts'],
     exclude: ['**/node_modules/**', '**/dist/**', '**/archive/**', '**/experimental/**'],
   },
 });

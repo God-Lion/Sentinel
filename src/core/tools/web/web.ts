@@ -176,8 +176,12 @@ export interface SearchHit {
 
 const clip = (value: unknown, max: number): string => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 
-async function getJson(url: URL, headers: Record<string, string>): Promise<unknown> {
-  const res = await fetch(url, { headers: { accept: 'application/json', ...headers }, signal: AbortSignal.timeout(TIMEOUT_MS()) });
+async function getJson(
+  url: URL,
+  headers: Record<string, string>,
+  httpFetch: typeof globalThis.fetch = globalThis.fetch
+): Promise<unknown> {
+  const res = await httpFetch(url, { headers: { accept: 'application/json', ...headers }, signal: AbortSignal.timeout(TIMEOUT_MS()) });
   if (!res.ok) throw new Error(`The search provider answered HTTP ${res.status}`);
   return res.json();
 }

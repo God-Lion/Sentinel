@@ -10,7 +10,7 @@ export type BrickActivation = 'eager' | 'lazy';
 
 export type BrickPermission =
   | { kind: 'fs'; mode: 'read' | 'write'; globs: string[] }
-  | { kind: 'egress'; hosts: string[] }
+  | { kind: 'egress'; hosts: string[]; allowLoopback?: boolean }
   | { kind: 'db'; tables: string[] }
   | { kind: 'capability'; name: string }
   | { kind: 'event'; topics: string[] };
@@ -44,10 +44,19 @@ export type KernelEventListener<TPayload = unknown> = (
   signal: AbortSignal
 ) => Promise<void> | void;
 
+export interface BrickStepHandler {
+  readonly kind: string;
+  parse(raw: unknown, ctx: any): any;
+  exec(step: any, ctx: any): Promise<any>;
+  validate?: (step: any) => string[];
+}
+
 export interface BrickContext<TConfig = unknown> {
   readonly brickId: string;
   readonly config: TConfig;
   readonly signal: AbortSignal;
+  /** Capability-scoped HTTP fetch enforcing manifest egress hosts, SSRF CIDR blocks, and redirect hops. */
+  readonly fetch: typeof globalThis.fetch;
   /** Resolves a capability provided by an already-mounted brick (enforcing declared permissions). */
   getCapability<T = unknown>(name: string): Promise<T>;
   /** Checks whether a capability is registered (without activating lazy bricks). */
@@ -60,6 +69,8 @@ export interface BrickContext<TConfig = unknown> {
   assertPermission(check: { kind: 'fs'; mode: 'read' | 'write'; path: string } | { kind: 'egress'; host: string } | { kind: 'db'; table: string }): void;
   /** Registers an agent-callable tool owned by this brick (automatically removed on dispose). */
   registerTool(name: string, tool: unknown): () => void;
+  /** Registers a workflow step handler owned by this brick (automatically unregistered on dispose). */
+  registerStepHandler(handler: BrickStepHandler): () => void;
   /** Structured brick-scoped logger. */
   log(level: 'info' | 'warn' | 'error', message: string): void;
 }

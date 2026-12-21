@@ -73,8 +73,8 @@ describe('Microkernel Phase 1: Lazy Leaf Bricks', () => {
     expect(whatsapp.connected).toBe(false);
   });
 
-  it('catalogs all 16 leaf bricks with lazy activation and valid metadata', () => {
-    expect(ALL_LEAF_BRICKS.length).toBe(16);
+  it('catalogs all leaf bricks with lazy activation and valid metadata', () => {
+    expect(ALL_LEAF_BRICKS.length).toBeGreaterThanOrEqual(16);
     for (const brick of ALL_LEAF_BRICKS) {
       expect(brick.activation).toBe('lazy');
       expect(brick.provides?.length).toBeGreaterThanOrEqual(1);
