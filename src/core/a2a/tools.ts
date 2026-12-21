@@ -21,6 +21,7 @@ import { screenAll, stringsIn } from './guard.js';
 import type { A2ARuntime } from './runtime.js';
 import { getA2ARuntime } from './state.js';
 import { appendHistory, createTask, withVariables, type A2AMessage } from './types.js';
+import { queryA2AEvidence } from '../telemetry/evidence_query.js';
 
 const minutes = (seconds: number): string => (seconds < 90 ? `${seconds} seconds` : `${Math.round(seconds / 60)} minutes`);
 
@@ -223,4 +224,35 @@ export const profilesArbitrateTool = new FunctionTool({
     withRuntime(async (runtime) => ({ status: 'SUCCESS', ...(await runtime.arbitrator.resolve({ question: args.question, positions: args.positions, arbiter: args.arbiter, rounds: args.rounds === undefined ? undefined : args.rounds >= 2 ? 2 : 1, context: runtime.contextFor(runKey()) })) }))(),
 });
 
-export const A2A_TOOLS = [profilesListTool, profilesRouteTool, profilesDelegateTool, profilesTaskStatusTool, profilesTaskCancelTool, profilesArbitrateTool];
+export const profilesAuditHistoryTool = new FunctionTool({
+  name: 'profiles_audit_history',
+  description:
+    'Reads recorded A2A communication, delegation, routing, guard-block, and arbitration events from the persistent audit log and task ledger. ' +
+    'Use this to answer questions like "did agent X talk to agent Y?", "what happened in trace T?", or "why was profile Z selected?". ' +
+    'Never claim a handoff completed unless the returned edge has `hasCompletion: true`.',
+  parameters: z.object({
+    trace_id: z.string().optional().describe('Filter to one trace id'),
+    actor: z.string().optional().describe('Sender actor/profile id'),
+    target: z.string().optional().describe('Recipient profile/agent id'),
+    limit: z.number().int().min(1).max(100).optional().describe('Maximum events/edges to return (default 20)'),
+  }),
+  execute: async (args: { trace_id?: string; actor?: string; target?: string; limit?: number }) =>
+    withRuntime((runtime) => {
+      const evidence = queryA2AEvidence({
+        traceId: args.trace_id,
+        actor: args.actor,
+        target: args.target,
+        limit: args.limit ?? 20,
+        runtime,
+      });
+      return {
+        status: 'SUCCESS',
+        audit_readable: evidence.auditReadable,
+        edge_count: evidence.edges.length,
+        edges: evidence.edges,
+        ...(evidence.edges.length === 0 && { note: 'No matching A2A communication or delegation events were recorded.' }),
+      };
+    })(),
+});
+
+export const A2A_TOOLS = [profilesListTool, profilesRouteTool, profilesDelegateTool, profilesTaskStatusTool, profilesTaskCancelTool, profilesArbitrateTool, profilesAuditHistoryTool];

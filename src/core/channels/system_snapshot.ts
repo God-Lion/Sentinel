@@ -22,6 +22,7 @@ import type { Alerts } from '../board/alerts.js';
 import type { Scheduler } from '../scheduler/scheduler.js';
 import type { AppDirectory } from '../server/app_directory.js';
 import { getA2ARuntime } from '../a2a/state.js';
+import { queryA2AEvidence, queryTraceEvidence } from '../telemetry/evidence_query.js';
 import { getImprovementStore } from '../improvement/store.js';
 import { getLessonStore } from '../memory/lessons.js';
 import { getNoteStore } from '../assistant/notes.js';
@@ -72,6 +73,7 @@ export type SectionKey =
   | 'alerts'
   | 'house'
   | 'delegations'
+  | 'traces'
   | 'runs'
   | 'lessons'
   | 'notes'
@@ -126,14 +128,15 @@ const TOPIC_PATTERNS: Array<[SectionKey[], RegExp]> = [
   [['recent'], /\b(what'?s new|whats new|anything new|news|did i miss|i missed|miss(?:ed)? anything|since (?:i|we|my|last)|while i was|lately|any updates?|update me|catch me up|what happened|just happened|latest)\b/i],
   [['running', 'approvals', 'queue'], /\b(running|runs?|working|doing|process(?:es|ing)?|current(?:ly)?|right now|happening|going on|active|progress|status|busy|executing|in flight|what'?s up|whats up|what up|sup)\b/i],
   [['finished', 'failures', 'runs'], /\b(done|what did|did (?:you|we|the team) do|finished|completed?|history|recent(?:ly)?|happened|so far|results?|achieved|accomplished|shipped|delivered|outcome|report|summary|summari[sz]e|catch me up|what have)\b/i],
-  [['failures', 'alerts', 'runs', 'lessons'], /\b(fail(?:ed|ing|ures?)?|errors?|broken|wrong|problems?|issues?|crash(?:ed)?|bugs?|stuck|why)\b/i],
+  [['failures', 'alerts', 'runs', 'traces', 'lessons'], /\b(fail(?:ed|ing|ures?)?|errors?|broken|wrong|problems?|issues?|crash(?:ed)?|bugs?|stuck|why)\b/i],
   [['queue', 'approvals'], /\b(to-?do|queue[d]?|backlog|next|pending|waiting|upcoming|planned|scheduled for)\b/i],
   [['approvals'], /\b(approv\w*|gate|sign-?off|reviews?|human|permission|reject\w*)\b/i],
   [['goals'], /\b(goals?|objectives?|milestones?|mission)\b/i],
   [['schedules'], /\b(schedul\w*|cron|recurring|routines?|daily|weekly|hourly|every (?:day|hour|week|night|morning))\b/i],
   [['house'], /\b(house|apartment|flat|doors?|windows?|garage|alarm|locks?|locked|unlocked|lights?|lamps?|thermostat|heating|heater|temperature|humidity|warm|cold|hot|chilly|blinds|shutters|porch|camera|anyone (?:home|in)|who'?s (?:home|in)|at home|home assistant|(?:my|the) home)\b/i],
   [['alerts'], /\b(alerts?|warnings?|incidents?|notifications?|webhook)\b/i],
-  [['delegations', 'profiles'], /\b(delegat\w*|a2a|profiles?|teams?|agents?|specialists?|handed|assigned|assignees?)\b/i],
+  [['delegations', 'profiles'], /\b(delegat\w*|a2a|profiles?|teams?|agents?|specialists?|handed|assigned|assignees?|communicat\w*|handoffs?)\b/i],
+  [['traces', 'runs'], /\b(traces?|latency|slow|stalls?|ttft|bottlenecks?|diagnos\w*|vram|cache\s*miss|delay\w*|transcrib\w*)\b/i],
   [['lessons'], /\b(lessons?|learn(?:ed|t|ing)?|mistakes?|heuristics?|directives?)\b/i],
   [['notes', 'memory'], /\b(remember|memor(?:y|ies)|notes?|prefer\w*|knows?|recall|told you)\b/i],
   [['proposals', 'runs'], /\b(improv\w*|proposals?|self-?|evolv\w*|upgrade[sd]?|optimi[sz]\w*)\b/i],
@@ -157,6 +160,7 @@ const ORDER: SectionKey[] = [
   'goals',
   'schedules',
   'delegations',
+  'traces',
   'runs',
   'proposals',
   'lessons',
@@ -180,6 +184,7 @@ const TITLES: Record<SectionKey, string> = {
   alerts: 'Alerts',
   house: 'The house',
   delegations: 'Delegated tasks (A2A)',
+  traces: 'Execution traces & diagnostics',
   runs: 'Pipeline run history',
   lessons: 'Lessons learned',
   notes: 'Your notes and preferences',
@@ -526,21 +531,76 @@ function buildBuilders(options: SnapshotOptions, now: number, topics: readonly S
     house: (detail) => guarded(() => sources.house?.lines(detail)),
 
     delegations: (detail) => {
+      const evidence = guarded(() => queryA2AEvidence({ limit: cap(detail, 4, 12) }));
+      if (!evidence?.available) return undefined;
       const runtime = getA2ARuntime();
-      if (!runtime) return undefined;
-      const open = guarded(() => runtime.ledger.open()) ?? [];
-      const recent = guarded(() => runtime.ledger.recent(cap(detail, 3, 10))) ?? [];
-      if (!open.length && !recent.length) return ['No tasks have been delegated to other profiles.'];
+      const open = guarded(() => runtime?.ledger.open()) ?? [];
+      const edges = evidence.edges.slice(0, cap(detail, 4, 12));
+      if (!open.length && !edges.length) return ['No A2A delegations or communication events are recorded.'];
       return [
         open.length ? `${open.length} delegated task(s) still open.` : 'No delegated task is open.',
         ...tableOf(
           'delegations',
-          recent.map((r) => ({
-            line: `- ${r.task_id} → ${r.recipient}: ${r.state.toUpperCase()}${r.background ? ' (background)' : ''}, ${ago(r.updated_at, now)}`,
-            cells: { task: r.task_id, to: r.recipient, state: r.state, background: r.background ? true : undefined, updated: ago(r.updated_at, now) },
-          }))
+          edges.map((e) => {
+            const completion =
+              e.kind === 'handoff'
+                ? e.hasCompletion
+                  ? e.outcome.toUpperCase()
+                  : `${e.outcome.toUpperCase()}, no completion recorded`
+                : e.outcome.toUpperCase();
+            const extra =
+              detail === 'full'
+                ? e.errorMessage
+                  ? `; error: ${clean(e.errorMessage, 120)}`
+                  : e.replySummary
+                    ? `; reply: ${clean(e.replySummary, 120)}`
+                    : e.reason
+                      ? `; ${clean(e.reason, 120)}`
+                      : ''
+                : '';
+            const idPart = e.taskId ? `${e.taskId} ` : '';
+            return {
+              line: `- ${idPart}${e.sender} → ${e.recipient} (${e.kind}): ${completion}${extra} [${e.traceId.slice(0, 8)}], ${ago(e.at, now)}`,
+              cells: {
+                task: e.taskId,
+                from: e.sender,
+                to: e.recipient,
+                kind: e.kind,
+                outcome: e.hasCompletion ? e.outcome : `${e.outcome} (no completion)`,
+                trace: e.traceId.slice(0, 8),
+                updated: ago(e.at, now),
+                detail: detail === 'full' ? clean(e.errorMessage ?? e.replySummary ?? e.reason ?? '', 120) || undefined : undefined,
+              },
+            };
+          })
         ),
       ];
+    },
+
+    traces: (detail) => {
+      const items = guarded(() => queryTraceEvidence({ limit: cap(detail, 3, 8) })) ?? [];
+      if (!items.length) return undefined;
+      return tableOf(
+        'traces',
+        items.map((t) => {
+          const dur = t.durationMs !== undefined ? `${Math.round(t.durationMs / 1000)}s` : 'running';
+          const failed = t.failedSpans.length > 0 ? `; failed spans: ${t.failedSpans.slice(0, 3).map((s) => s.name).join(', ')}` : '';
+          const diag = detail === 'full' || t.diagnostic.signature !== 'ok' ? `; diag=${t.diagnostic.signature} (${clean(t.diagnostic.reason, 110)})` : '';
+          const receiptNote = detail === 'full' && t.receipts.length > 0 ? `; ${t.receipts.length} receipt(s)` : '';
+          return {
+            line: `- [${t.traceId.slice(0, 8)}] ${t.profile} (${t.initiativeId}): ${t.status}, ${dur}${failed}${diag}${receiptNote}, ${ago(t.startedAt, now)}`,
+            cells: {
+              trace: t.traceId.slice(0, 8),
+              profile: t.profile,
+              status: t.status,
+              dur,
+              diag: t.diagnostic.signature,
+              failedSpans: t.failedSpans.length > 0 ? t.failedSpans.slice(0, 3).map((s) => s.name).join(',') : undefined,
+              age: ago(t.startedAt, now),
+            },
+          };
+        })
+      );
     },
 
     runs: (detail) => {

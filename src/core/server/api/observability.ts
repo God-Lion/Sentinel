@@ -1,6 +1,8 @@
 /** Observability API: run execution trace waterfalls, OTLP export, SLM savings, and shadow A/B evals. */
 import { NEXT, type ApiHandler } from './types.js';
 import { diagnoseTraceSignature, runTraceCollector, toOtlpPayload } from '../../telemetry/trace_store.js';
+import { queryA2AEvidence } from '../../telemetry/evidence_query.js';
+import type { AuditEventKind } from '../../a2a/audit.js';
 import { getVramSnapshot } from '../../models/vram_policy.js';
 import { getSlmScheduler } from '../../models/slm_lanes.js';
 import { getDecisionReceiptStore } from '../../telemetry/decision_receipts.js';
@@ -29,6 +31,19 @@ export const observabilityRoutes: ApiHandler = async (rq, deps) => {
 
   if (url.pathname === '/api/observability/receipts') {
     return handleReceiptsRoute(req, res, url, sendJson, sendJsonUnredacted);
+  }
+
+  if (url.pathname === '/api/observability/a2a') {
+    if (req.method !== 'GET') return sendJson(res, 405, { error: 'Use GET' });
+    const traceId = url.searchParams.get('traceId')?.trim() || undefined;
+    const actor = url.searchParams.get('actor')?.trim() || undefined;
+    const target = url.searchParams.get('target')?.trim() || undefined;
+    const kind = (url.searchParams.get('kind')?.trim() || undefined) as AuditEventKind | undefined;
+    const sinceParam = url.searchParams.get('since');
+    const since = sinceParam !== null && sinceParam.trim() !== '' && Number.isFinite(Number(sinceParam)) ? Number(sinceParam) : undefined;
+    const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 50, 200));
+    const evidence = queryA2AEvidence({ traceId, actor, target, kind, since, limit });
+    return sendJsonUnredacted(res, 200, evidence);
   }
 
   if (url.pathname === '/api/observability/snapshot') {
