@@ -97,13 +97,17 @@ export class WhatsAppAdapter implements ChannelAdapter {
       for (const change of changes) {
         const value = change?.value;
         const contacts: any[] = Array.isArray(value?.contacts) ? value.contacts : [];
+        const contactByWaId = new Map<string, any>();
+        for (const c of contacts) {
+          if (c?.wa_id) contactByWaId.set(String(c.wa_id), c);
+        }
         const messages: any[] = Array.isArray(value?.messages) ? value.messages : [];
 
         for (const m of messages) {
           const from = String(m.from ?? '');
           const text = String(m.text?.body ?? '').trim();
           if (!from || !text) continue;
-          const contact = contacts.find((c) => c?.wa_id === from);
+          const contact = contactByWaId.get(from);
           const inbound: InboundMessage = {
             channel: 'whatsapp',
             threadId: from,

@@ -215,8 +215,9 @@ export function loadRegistry(options: LoadRegistryOptions = {}): LoadedRegistry 
   }
 
   // `ignore` lists profiles that are deliberately not routing targets (the assistant itself)
+  const ignored = new Set(envelope.data.ignore);
   for (const id of profiles.keys()) {
-    if (!seen.has(id) && !envelope.data.ignore.includes(id)) problems.push({ id, error: 'has no registry entry; the assistant will not route to it' });
+    if (!seen.has(id) && !ignored.has(id)) problems.push({ id, error: 'has no registry entry; the assistant will not route to it' });
   }
 
   return { registry: new CapabilityRegistry(entries), problems, file };

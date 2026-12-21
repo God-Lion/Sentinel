@@ -32,14 +32,15 @@ const MAX_SCAN_ENTRIES = 250;
 export function extractIntakeKeywords(text: string): string[] {
   const splitCamel = (text || '').replace(/([a-z0-9])([A-Z])/g, '$1 $2');
   const tokens = splitCamel.toLowerCase().match(/[a-z0-9_/-]{3,}/g) ?? [];
-  const out: string[] = [];
+  const seen = new Set<string>();
   for (const raw of tokens) {
     for (const part of raw.split(/[/_-]+/)) {
       if (part.length < 4 || STOPWORDS.has(part)) continue;
-      if (!out.includes(part)) out.push(part);
+      seen.add(part);
+      if (seen.size >= 8) return [...seen];
     }
   }
-  return out.slice(0, 8);
+  return [...seen];
 }
 
 /** Extracts explicit relative file or directory paths mentioned in text. */
@@ -47,12 +48,15 @@ export function extractExplicitPaths(text: string): string[] {
   const matches =
     (text || '').match(/(?:^|[\s`"'(])((?:src|test|profiles|scripts|docs|config|app|packages)\/[\w./-]+|[\w./-]+\.(?:ts|tsx|js|jsx|mjs|cjs|yaml|yml|json|md|sql|py))/gi) ??
     [];
-  const cleaned: string[] = [];
+  const seen = new Set<string>();
   for (const m of matches) {
     const p = m.replace(/^[\s`"'(]+/, '').replace(/[`"',);:]+$/, '').replace(/\\/g, '/');
-    if (p && !p.startsWith('http') && !cleaned.includes(p)) cleaned.push(p);
+    if (p && !p.startsWith('http')) {
+      seen.add(p);
+      if (seen.size >= 8) break;
+    }
   }
-  return cleaned.slice(0, 8);
+  return [...seen];
 }
 
 function isWithinAllowedRoots(targetRoot: string, allowedRoots: readonly string[]): boolean {
@@ -129,16 +133,20 @@ async function scanWorkspaceFiles(
   keywords: readonly string[],
   explicitPaths: readonly string[]
 ): Promise<string[]> {
-  const found: string[] = [];
+  const foundSet = new Set<string>();
   for (const exp of explicitPaths) {
-    if (await existsUnderRoot(root, exp)) found.push(exp);
+    if (await existsUnderRoot(root, exp)) {
+      foundSet.add(exp);
+      if (foundSet.size >= 5) return [...foundSet];
+    }
   }
-  if (keywords.length === 0 || found.length >= 5) return found.slice(0, 5);
+  if (keywords.length === 0) return [...foundSet];
 
+  const kwRegex = new RegExp(keywords.map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'i');
   const queue: Array<{ dir: string; depth: number }> = [{ dir: root, depth: 0 }];
   let visited = 0;
 
-  while (queue.length > 0 && visited < MAX_SCAN_ENTRIES && found.length < 5) {
+  while (queue.length > 0 && visited < MAX_SCAN_ENTRIES && foundSet.size < 5) {
     const next = queue.shift()!;
     let entries;
     try {
@@ -147,7 +155,7 @@ async function scanWorkspaceFiles(
       continue;
     }
     for (const entry of entries) {
-      if (visited >= MAX_SCAN_ENTRIES || found.length >= 5) break;
+      if (visited >= MAX_SCAN_ENTRIES || foundSet.size >= 5) break;
       visited++;
       if (entry.name.startsWith('.') && entry.name !== '.env.example') continue;
       if (SKIP_DIRS.has(entry.name)) continue;
@@ -157,13 +165,12 @@ async function scanWorkspaceFiles(
         continue;
       }
       const rel = path.relative(root, full).replace(/\\/g, '/');
-      const lower = rel.toLowerCase();
-      if (keywords.some((kw) => lower.includes(kw)) && !found.includes(rel)) {
-        found.push(rel);
+      if (kwRegex.test(rel)) {
+        foundSet.add(rel);
       }
     }
   }
-  return found.slice(0, 5);
+  return [...foundSet].slice(0, 5);
 }
 
 /**

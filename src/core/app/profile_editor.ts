@@ -308,9 +308,10 @@ export function createProfile(userRoot: string, profiles: ReadonlyMap<string, Pr
         ...(resolved.ui && { ui: resolved.ui }),
       };
       for (const folder of ['agents', 'workflows', 'nodes', 'personas']) mkdirSync(join(staging, folder), { recursive: true });
+      const chainById = new Map(chain.map((s) => [s.id, s]));
       for (const entry of listProfileFiles(chain)) {
         if (entry.kind === 'presets') continue; // the presets are inline in the new manifest
-        const from = chain.find((s) => s.id === entry.source)!;
+        const from = chainById.get(entry.source)!;
         writeAtomic(join(staging, ...entry.path.split('/')), readFileSync(join(from.dir, ...entry.path.split('/')), 'utf8'));
       }
     }

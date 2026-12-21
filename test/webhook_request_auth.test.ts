@@ -36,14 +36,19 @@ describe('webhook request authentication', () => {
     expect(authenticateWebhookRequest(a, 'telegram', {}, {})).toEqual({ ok: true });
   });
 
-  it('accepts an adapter that verified the request itself', () => {
+  it('accepts an adapter that verified the request itself with rawBody', () => {
     const a = adapter({ verifyRequest: () => true, signingSecret: 's' });
-    expect(authenticateWebhookRequest(a, 'slack', {}, {})).toEqual({ ok: true });
+    expect(authenticateWebhookRequest(a, 'slack', {}, {}, '{}')).toEqual({ ok: true });
+  });
+
+  it('refuses a verifiable adapter when rawBody is omitted (never falls back to JSON.stringify)', () => {
+    const a = adapter({ verifyRequest: () => true, signingSecret: 's' });
+    expect(authenticateWebhookRequest(a, 'slack', {}, {})).toMatchObject({ ok: false, status: 401 });
   });
 
   it('refuses an adapter whose own verification failed', () => {
     const a = adapter({ verifyRequest: () => false, signingSecret: 's' });
-    expect(authenticateWebhookRequest(a, 'slack', {}, {})).toMatchObject({ ok: false, status: 401 });
+    expect(authenticateWebhookRequest(a, 'slack', {}, {}, '{}')).toMatchObject({ ok: false, status: 401 });
   });
 
   it('refuses a verifier with no signing secret, because there is nothing to check against', () => {

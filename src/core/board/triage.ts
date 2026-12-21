@@ -63,24 +63,45 @@ export function triageBacklog(tasks: BoardTask[], goals: BoardGoal[], options: T
   const protectedFromStale = (t: BoardTask) => t.highImpact || t.priority >= 2 || Boolean(t.goalId) || hasChildren.has(t.id);
   const wordsByTask = new Map(backlog.map((t) => [t.id, wordsOf(`${t.title} ${t.title} ${t.description}`)]));
 
-  // Repeats: the newer one is flagged, the older is the one kept
+  // Repeats: the newer one is flagged, the older is the one kept.
+  // Inverted token index per app avoids O(B^2) all-pairs comparison on large backlogs.
   const oldestFirst = [...backlog].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id.localeCompare(b.id));
-  for (let i = 0; i < oldestFirst.length; i++) {
-    for (let j = i + 1; j < oldestFirst.length; j++) {
-      const kept = oldestFirst[i];
-      const repeat = oldestFirst[j];
-      if (kept.app !== repeat.app || flags.has(repeat.id) || repeat.highImpact || repeat.goalId || hasChildren.has(repeat.id)) continue;
-      const score = overlap(wordsByTask.get(kept.id)!, wordsByTask.get(repeat.id)!);
-      if (score < duplicateAt) continue;
-      flags.set(repeat.id, {
-        taskId: repeat.id,
-        title: repeat.title,
-        app: repeat.app,
-        kind: 'duplicate',
-        reason: `Reads like a repeat of ${kept.id} "${kept.title.slice(0, 80)}" (${Math.round(score * 100)}% of the same words), which is older.`,
-        duplicateOf: kept.id,
-        score: Math.round(score * 100) / 100,
-      });
+  const tokenIndexByApp = new Map<string, Map<string, number[]>>();
+  for (let idx = 0; idx < oldestFirst.length; idx++) {
+    const task = oldestFirst[idx];
+    let appIdx = tokenIndexByApp.get(task.app);
+    if (!appIdx) tokenIndexByApp.set(task.app, (appIdx = new Map()));
+    const words = wordsByTask.get(task.id)!;
+
+    // Only check earlier tasks in the same app that share at least one token
+    if (!flags.has(task.id) && !task.highImpact && !task.goalId && !hasChildren.has(task.id)) {
+      const candidateIndices = new Set<number>();
+      for (const w of words) {
+        const list = appIdx.get(w);
+        if (list) for (const prevIdx of list) candidateIndices.add(prevIdx);
+      }
+      const sortedCandidates = [...candidateIndices].sort((a, b) => a - b);
+      for (const prevIdx of sortedCandidates) {
+        const kept = oldestFirst[prevIdx];
+        const score = overlap(wordsByTask.get(kept.id)!, words);
+        if (score < duplicateAt) continue;
+        flags.set(task.id, {
+          taskId: task.id,
+          title: task.title,
+          app: task.app,
+          kind: 'duplicate',
+          reason: `Reads like a repeat of ${kept.id} "${kept.title.slice(0, 80)}" (${Math.round(score * 100)}% of the same words), which is older.`,
+          duplicateOf: kept.id,
+          score: Math.round(score * 100) / 100,
+        });
+        break;
+      }
+    }
+
+    for (const w of words) {
+      let list = appIdx.get(w);
+      if (!list) appIdx.set(w, (list = []));
+      list.push(idx);
     }
   }
 

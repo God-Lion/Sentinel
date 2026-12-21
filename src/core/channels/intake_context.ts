@@ -191,21 +191,22 @@ function toArtifactRef(a: MnemoryArtifact): IntakeArtifactRef {
 }
 
 function collectThreadArtifactIds(msg?: Pick<InboundMessage, 'threadId'>, explicitIds?: readonly string[]): string[] {
-  const ids = cleanReferenceIds(explicitIds);
-  if (!msg?.threadId) return ids;
+  const seen = new Set(cleanReferenceIds(explicitIds));
+  if (!msg?.threadId || seen.size >= 6) return [...seen].slice(0, 6);
   try {
     const store = getChatStore();
-    if (!store) return ids;
+    if (!store) return [...seen];
     const msgs = store.allMessages(msg.threadId);
-    for (let i = msgs.length - 1; i >= 0 && ids.length < 6; i--) {
+    for (let i = msgs.length - 1; i >= 0 && seen.size < 6; i--) {
       for (const refId of msgs[i].referenceArtifactIds ?? []) {
-        if (refId && !ids.includes(refId)) ids.push(refId);
+        if (refId) seen.add(refId);
+        if (seen.size >= 6) break;
       }
     }
   } catch {
     // Optional ChatStore lookup
   }
-  return ids.slice(0, 6);
+  return [...seen].slice(0, 6);
 }
 
 function rankRecentArtifacts(
