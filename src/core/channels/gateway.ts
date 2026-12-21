@@ -205,8 +205,8 @@ export class ChannelGateway {
     }
   }
 
-  private dispatchInboundSafe(msg: InboundMessage): void {
-    void this.handleInbound(msg).catch(async (err) => {
+  private dispatchInboundSafe(msg: InboundMessage): Promise<void> {
+    return this.handleInbound(msg).catch(async (err) => {
       if (err?.name === 'AbortError' || err?.message === 'The turn was stopped') {
         this.log('info', `Inbound turn from ${msg.channel} was stopped`);
         return;
@@ -225,9 +225,9 @@ export class ChannelGateway {
     adapter.onMessage = (msg) => {
       if (this.debouncer) {
         this.debouncer.push(msg);
-      } else {
-        this.dispatchInboundSafe(msg);
+        return;
       }
+      return this.dispatchInboundSafe(msg);
     };
     this.adapters.set(adapter.id, adapter);
     this.log('info', `Registered adapter for channel "${adapter.id}" (${adapter.name})`);

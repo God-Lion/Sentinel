@@ -118,6 +118,12 @@ describe('WebChannelAdapter & ChannelGateway Integration', () => {
     });
 
     it('executes /status returning server vitals, active run IDs, and Autopilot state without LLM', async () => {
+      mockBoard.snapshot.mockReturnValue({
+        tasks: [
+          { id: 'task-101', title: 'Refactor Core Gateway', status: 'running' },
+          { id: 'task-102', title: 'Add SLM Probe Tests', status: 'todo' },
+        ],
+      });
       await gateway.start();
       const dispatchPromptSpy = vi.spyOn(slmDispatcher, 'dispatchPrompt');
 

@@ -56,7 +56,7 @@ describe('verification rules published by the backend', () => {
   it('offer suggestions and an error message built from the same rules', () => {
     expect(verifySuggestions(policy)).toEqual(expect.arrayContaining(['test', 'run build', 'run lint', 'run typecheck']));
     expect(verifySuggestions(policy)).not.toContain('run run');
-    expect(describeVerificationPolicy(policy)).toBe('<npm|pnpm|yarn> test | build | lint | typecheck | run <script>');
+    expect(describeVerificationPolicy(policy)).toBe('<npm|pnpm|yarn|vitest> test | build | lint | typecheck | run <script>');
     expect(verifySuggestions(undefined)).toEqual([]);
   });
 });

@@ -28,7 +28,7 @@ export class WebhookAdapter implements ChannelAdapter {
   readonly id = 'webhook' as const;
   readonly name = 'Inbound / Outbound Webhook';
   private _connected = false;
-  onMessage: (msg: InboundMessage) => void = () => {};
+  onMessage: (msg: InboundMessage) => void | Promise<void> = () => {};
 
   readonly secret?: string;
   readonly callbackUrl?: string;
@@ -181,7 +181,7 @@ export class WebhookAdapter implements ChannelAdapter {
           ? 'command'
           : 'text';
 
-    this.onMessage({
+    await this.onMessage({
       channel: 'webhook',
       threadId: String(b.threadId ?? b.chatId ?? b.channel ?? 'default'),
       userId: String(b.userId ?? b.user ?? b.sender ?? 'webhook'),

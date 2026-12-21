@@ -174,7 +174,7 @@ export interface ChannelAdapter {
   /** Whether the adapter is connected and receiving messages. */
   readonly connected: boolean;
   /** Set by the gateway before `start()`. */
-  onMessage: (msg: InboundMessage) => void;
+  onMessage: (msg: InboundMessage) => void | Promise<void>;
   /** Connects to the platform and begins receiving messages. Resolves when the connection is up. */
   start(): Promise<void>;
   /** Disconnects cleanly. Resolves when done. */

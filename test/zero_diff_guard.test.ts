@@ -159,7 +159,8 @@ describe('a run that changed nothing cannot be reported as done', () => {
   it('fails an engineering task whose report shows no files, even if its status says success', () => {
     const outcome = outcomeOf(task(), { events: [], report: report({ mutatedFiles: [] }) } as any, 0, 1, false);
     expect(outcome.status).toBe('failed');
-    expect(outcome.label).toBe('failed');
+    expect(outcome.label).toBe('empty_diff');
+    expect(outcome.emptyDiff).toBe(true);
     expect(outcome.note).toMatch(/scope needs a person/);
   });
 
