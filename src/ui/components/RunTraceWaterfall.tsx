@@ -12,7 +12,20 @@ const KIND_COLOR: Record<TraceSpanKind, string> = {
   agent: '#22c55e',
   tool: '#f59e0b',
   approval: '#ec4899',
+  queue: '#fb923c',
+  voice: '#06b6d4',
 };
+
+const QUEUE_WAIT_COLOR = '#fb923c';
+
+function spanTiming(span: RunTrace['spans'][number]) {
+  const dur = Math.max(1, span.durationMs ?? ((span.endMs ?? Date.now()) - span.startMs));
+  const rawQueue = span.queueWaitMs ?? (typeof span.attributes?.queueWaitMs === 'number' ? span.attributes.queueWaitMs : 0);
+  const queueWaitMs = Math.max(0, rawQueue);
+  const rawCompute = span.computeMs ?? (typeof span.attributes?.computeMs === 'number' ? span.attributes.computeMs : undefined);
+  const computeMs = rawCompute !== undefined ? Math.max(0, rawCompute) : span.kind === 'queue' ? 0 : Math.max(0, dur - queueWaitMs);
+  return { dur, queueWaitMs, computeMs };
+}
 
 const fmtUsd = (n: number) => `$${n.toFixed(n < 0.01 && n > 0 ? 4 : 3)}`;
 
@@ -41,6 +54,12 @@ export const RunTraceWaterfall: React.FC<{ initiativeId: string }> = ({ initiati
 
   const startBase = trace.startedAt;
   const totalDuration = Math.max(1, trace.durationMs ?? (Date.now() - startBase));
+  const timings = trace.spans.map((span) => ({ span, ...spanTiming(span) }));
+  const totalQueueWaitMs = timings.reduce((sum, t) => sum + (t.span.kind === 'queue' ? t.queueWaitMs : 0), 0);
+  const totalComputeMs = timings.reduce(
+    (sum, t) => sum + (t.span.kind === 'run' || t.span.kind === 'queue' ? 0 : t.computeMs),
+    0
+  );
 
   const downloadOtlp = async () => {
     const payload = await apiJson<OtlpTracePayload>(`/observability/traces/${encodeURIComponent(initiativeId)}/otlp`, undefined, 'GET');
@@ -66,24 +85,40 @@ export const RunTraceWaterfall: React.FC<{ initiativeId: string }> = ({ initiati
         </Button>
       </Box>
 
-      {trace.cost && (
+      {(trace.cost || totalQueueWaitMs > 0 || totalComputeMs > 0) && (
         <Stack direction='row' spacing={0.75} useFlexGap flexWrap='wrap' sx={{ mb: 1.25 }}>
-          <Chip size='small' label={`Actual ${fmtUsd(trace.cost.actualUsd)}`} color='primary' variant='outlined' />
-          {trace.cost.slmSavingsUsd > 0 && (
+          {trace.cost && (
+            <Chip size='small' label={`Actual ${fmtUsd(trace.cost.actualUsd)}`} color='primary' variant='outlined' />
+          )}
+          {trace.cost && trace.cost.slmSavingsUsd > 0 && (
             <Chip size='small' color='success' variant='outlined' label={`SLM Saved ${fmtUsd(trace.cost.slmSavingsUsd)}`} />
           )}
-          {trace.cost.cachedSavingsUsd > 0 && (
+          {trace.cost && trace.cost.cachedSavingsUsd > 0 && (
             <Chip size='small' color='info' variant='outlined' label={`Cache Saved ${fmtUsd(trace.cost.cachedSavingsUsd)}`} />
+          )}
+          {totalQueueWaitMs > 0 && (
+            <Chip size='small' variant='outlined' sx={{ borderColor: QUEUE_WAIT_COLOR, color: QUEUE_WAIT_COLOR }} label={`Queue Wait ${totalQueueWaitMs}ms`} />
+          )}
+          {totalComputeMs > 0 && (
+            <Chip size='small' variant='outlined' color='success' label={`Compute ${totalComputeMs}ms`} />
           )}
           <Chip size='small' variant='outlined' label={`${(totalDuration / 1000).toFixed(2)}s`} />
         </Stack>
       )}
 
       <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}>
-        {trace.spans.slice(0, 30).map((span) => {
+        {timings.slice(0, 30).map(({ span, dur, queueWaitMs, computeMs }) => {
           const offsetPct = Math.max(0, Math.min(98, ((span.startMs - startBase) / totalDuration) * 100));
-          const dur = Math.max(1, span.durationMs ?? ((span.endMs ?? Date.now()) - span.startMs));
-          const widthPct = Math.max(2, Math.min(100 - offsetPct, (dur / totalDuration) * 100));
+          const spanTotalMs = span.kind !== 'queue' && queueWaitMs > 0 ? queueWaitMs + computeMs : dur;
+          const totalWidthPct = Math.max(2, Math.min(100 - offsetPct, (spanTotalMs / totalDuration) * 100));
+          const queuePctOfBar = span.kind !== 'queue' && queueWaitMs > 0 ? Math.min(100, (queueWaitMs / Math.max(1, spanTotalMs)) * 100) : 0;
+          const computeWidthPct = Math.max(0, 100 - queuePctOfBar);
+          const timingLabel =
+            span.kind === 'queue'
+              ? `wait ${queueWaitMs || dur}ms`
+              : queueWaitMs > 0
+                ? `${spanTotalMs}ms (q:${queueWaitMs}ms / c:${computeMs}ms)`
+                : `${dur}ms`;
           return (
             <Box key={span.spanId} sx={{ display: 'flex', flexDirection: 'column', gap: 0.25 }}>
               <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1 }}>
@@ -91,7 +126,7 @@ export const RunTraceWaterfall: React.FC<{ initiativeId: string }> = ({ initiati
                   [{span.kind}] {span.name}
                 </Typography>
                 <Typography variant='caption' color='text.secondary' sx={{ fontFamily: 'monospace', flexShrink: 0 }}>
-                  {dur}ms
+                  {timingLabel}
                 </Typography>
               </Box>
               <Box sx={{ position: 'relative', height: 6, borderRadius: 1, bgcolor: 'action.hover', overflow: 'hidden' }}>
@@ -99,13 +134,32 @@ export const RunTraceWaterfall: React.FC<{ initiativeId: string }> = ({ initiati
                   sx={{
                     position: 'absolute',
                     left: `${offsetPct}%`,
-                    width: `${widthPct}%`,
+                    width: `${totalWidthPct}%`,
                     top: 0,
                     bottom: 0,
                     borderRadius: 1,
-                    bgcolor: span.status === 'failed' ? 'error.main' : KIND_COLOR[span.kind],
+                    display: 'flex',
+                    overflow: 'hidden',
                   }}
-                />
+                >
+                  {queuePctOfBar > 0 && (
+                    <Box
+                      sx={{
+                        width: `${queuePctOfBar}%`,
+                        height: '100%',
+                        bgcolor: QUEUE_WAIT_COLOR,
+                        opacity: 0.85,
+                      }}
+                    />
+                  )}
+                  <Box
+                    sx={{
+                      width: queuePctOfBar > 0 ? `${computeWidthPct}%` : '100%',
+                      height: '100%',
+                      bgcolor: span.status === 'failed' ? 'error.main' : KIND_COLOR[span.kind],
+                    }}
+                  />
+                </Box>
               </Box>
             </Box>
           );

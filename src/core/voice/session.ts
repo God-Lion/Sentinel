@@ -23,6 +23,7 @@ import os from 'node:os';
 import { recordChatStage, recordChatTier } from '../channels/chat_metrics.js';
 import { sensoryResponder } from '../channels/sensory_responder.js';
 import { telemetryPipeline } from '../telemetry/event_stream.js';
+import { newOtlpTraceId, runTraceCollector } from '../telemetry/trace_store.js';
 import { MIC_SAMPLE_RATE, pcmMs } from './audio.js';
 import type { SttEngine, SttResult, TtsEngine } from './engines.js';
 import { correctTranscript } from './lexicon.js';
@@ -296,13 +297,15 @@ export class VoiceSession {
 
   // ---- a turn ----
 
-  private newTurn(): Turn {
+  private newTurn(existingTraceId?: string): Turn {
     this.stopTurn();
     const id = ++this.turnSeq;
     const responseId = `resp_${id}_${this.clock()}`;
+    const traceId = existingTraceId && /^[0-9a-f]{32}$/i.test(existingTraceId) ? existingTraceId.toLowerCase() : newOtlpTraceId();
     const turn: Turn = {
       id,
       responseId,
+      traceId,
       control: new AbortController(),
       dead: false,
       shown: '',
@@ -313,6 +316,7 @@ export class VoiceSession {
     this.lastSpeechEndAt = undefined;
     this.current = turn;
     this.activeResponseId = responseId;
+    runTraceCollector.startTrace(responseId, 'voice', traceId);
     return turn;
   }
 
@@ -361,11 +365,13 @@ export class VoiceSession {
     this.setState('transcribing');
     try {
       const startedAt = this.clock();
+      const traceId = newOtlpTraceId();
       const heard = await this.recognizeAll(stt, audio, transcribeCtrl, startedAt);
       if (transcribeCtrl.signal.aborted) return;
       this.currentTranscribeControl = undefined;
       this.transcriptAccumulator.push(heard.text, false);
-      const ms = this.clock() - startedAt;
+      const sttEndAt = this.clock();
+      const ms = sttEndAt - startedAt;
       recordChatStage('voice:stt', ms);
       // What was said without its "um"s and stumbles, written the way it would have been typed
       const heardText = punctuateTranscript(cleanDisfluencies(correctTranscript(heard.text)));
@@ -383,7 +389,7 @@ export class VoiceSession {
         if (previousTurn && !previousTurn.dead && previousState === 'thinking') return this.setState('thinking');
         return this.setState('listening');
       }
-      await this.runTurn(text, ms, heard.confidence, transcribeCtrl);
+      await this.runTurn(text, ms, heard.confidence, transcribeCtrl, traceId, startedAt);
     } catch (err) {
       if (transcribeCtrl.signal.aborted) return;
       this.currentTranscribeControl = undefined;
@@ -448,12 +454,30 @@ export class VoiceSession {
   }
 
   /** The answer for what was said: the question is shown as heard, then a turn is begun. */
-  private async runTurn(text: string, ms: number, confidence: number | undefined, transcribeCtrl?: AbortController): Promise<void> {
-    this.options.send({ type: 'transcript', text, ...(confidence !== undefined && { confidence }), ms });
+  private async runTurn(
+    text: string,
+    ms: number,
+    confidence: number | undefined,
+    transcribeCtrl?: AbortController,
+    traceId?: string,
+    sttStartedAt?: number
+  ): Promise<void> {
     let turn: Turn | undefined;
     try {
-      turn = this.newTurn();
+      turn = this.newTurn(traceId);
+      turn.sttStartedAt = sttStartedAt ?? Math.max(0, this.clock() - ms);
       turn.transcriptionDoneAt = this.clock();
+      runTraceCollector.recordSpan(turn.traceId, {
+        name: 'voice:stt',
+        kind: 'voice',
+        startMs: turn.sttStartedAt,
+        endMs: turn.transcriptionDoneAt,
+        durationMs: Math.max(0, ms),
+        computeMs: Math.max(0, ms),
+        status: 'completed',
+        attributes: { ...(confidence !== undefined ? { confidence } : {}) },
+      });
+      this.options.send({ type: 'transcript', text, ...(confidence !== undefined && { confidence }), ms, responseId: turn.responseId, traceId: turn.traceId });
       await this.answer(turn, text);
     } catch (err: any) {
       if (transcribeCtrl?.signal.aborted) return;
@@ -461,8 +485,10 @@ export class VoiceSession {
         this.currentTranscribeControl = undefined;
       }
       if (turn?.dead || err?.name === 'AbortError' || err?.message === 'The turn was stopped') {
+        if (turn) runTraceCollector.finishTrace(turn.responseId, 'INTERRUPTED');
         return;
       }
+      if (turn) runTraceCollector.finishTrace(turn.responseId, 'FAILED');
       this.options.send({ type: 'error', message: err?.message ?? String(err), recoverable: true, responseId: turn?.responseId });
       this.stopTurn();
       this.setState('listening');
@@ -539,11 +565,12 @@ export class VoiceSession {
     holding?.unref?.();
 
     const outcome = await this.options.runner.run(text, {
+      traceId: turn.traceId,
       signal: turn.control.signal,
       onOpened: (meta) => {
         if (turn.dead) return;
         opened = true;
-        this.options.send({ type: 'turn', ...meta, responseId: turn.responseId });
+        this.options.send({ type: 'turn', ...meta, responseId: turn.responseId, traceId: turn.traceId });
       },
       onStatus: (status) => !turn.dead && this.options.send({ type: 'status', ...status, responseId: turn.responseId }),
       onToken: (delta) => {
@@ -553,7 +580,7 @@ export class VoiceSession {
         if (!turn.firstTokenAt) {
           turn.firstTokenAt = this.clock();
         }
-        this.options.send({ type: 'reply', delta, responseId: turn.responseId });
+        this.options.send({ type: 'reply', delta, responseId: turn.responseId, traceId: turn.traceId });
         for (const sentence of chunker.push(delta)) {
           if (!turn.firstChunkAt) {
             turn.firstChunkAt = this.clock();
@@ -584,11 +611,11 @@ export class VoiceSession {
         for (const sentence of [...sentences.push(`${spoken} `), ...sentences.flush()]) queue.add(sentence);
       }
     }
-    if (!opened) this.options.send({ type: 'turn', ...(outcome.conversationId && { conversationId: outcome.conversationId }), ...(outcome.userMessageId && { userMessageId: outcome.userMessageId }), ...(outcome.assistantMessageId && { assistantMessageId: outcome.assistantMessageId }), responseId: turn.responseId });
+    if (!opened) this.options.send({ type: 'turn', ...(outcome.conversationId && { conversationId: outcome.conversationId }), ...(outcome.userMessageId && { userMessageId: outcome.userMessageId }), ...(outcome.assistantMessageId && { assistantMessageId: outcome.assistantMessageId }), responseId: turn.responseId, traceId: turn.traceId });
     this.lastAskedQuestion = /\?[\s"')\]]*$/.test(outcome.text.trim());
     await queue.drain();
     if (turn.dead) return;
-    this.options.send({ type: 'reply_done', text: outcome.text, spoken: plainSpeech(spoken), responseId: turn.responseId });
+    this.options.send({ type: 'reply_done', text: outcome.text, spoken: plainSpeech(spoken), responseId: turn.responseId, traceId: turn.traceId });
     this.endOfTurn(turn);
   }
 
@@ -709,14 +736,40 @@ export class VoiceSession {
         // Fallback if cpus() fails
       }
 
+      const trace = runTraceCollector.getTrace(turn.traceId);
+      const intentSpan = trace?.spans.find((s) => s.name === 'intent:classify');
+      const queueSpans = trace?.spans.filter((s) => s.kind === 'queue') ?? [];
+      const laneWaitMs = queueSpans.reduce((sum, s) => sum + (s.queueWaitMs ?? s.durationMs ?? 0), 0);
+      const lane = queueSpans[0]?.attributes?.lane !== undefined ? String(queueSpans[0].attributes.lane) : undefined;
+      const sttMs = turn.transcriptionDoneAt !== undefined && turn.sttStartedAt !== undefined ? Math.max(0, turn.transcriptionDoneAt - turn.sttStartedAt) : undefined;
+      const ttftMs = turn.firstTokenAt !== undefined && turn.transcriptionDoneAt !== undefined ? Math.max(0, turn.firstTokenAt - turn.transcriptionDoneAt) : undefined;
+
+      runTraceCollector.recordSpan(turn.traceId, {
+        name: 'voice:tts_first_chunk',
+        kind: 'voice',
+        startMs: turn.firstChunkAt ?? turn.firstTokenAt ?? turn.firstAudioAt,
+        endMs: turn.firstAudioAt,
+        durationMs: Math.max(0, turn.firstAudioAt - (turn.firstChunkAt ?? turn.firstTokenAt ?? turn.firstAudioAt)),
+        computeMs: Math.max(0, turn.firstAudioAt - (turn.firstChunkAt ?? turn.firstTokenAt ?? turn.firstAudioAt)),
+        status: 'completed',
+        attributes: { ttfaMs: ttfa },
+      });
+
       telemetryPipeline.emitVoiceLatencyMetrics({
+        traceId: turn.traceId,
         responseId: turn.responseId,
         t0_vad_speech_end_ms: turn.speechEndedAt,
         t1_stt_transcription_ms: turn.transcriptionDoneAt ?? turn.speechEndedAt,
+        t2_intent_classification_ms: intentSpan?.endMs,
         t3_first_token_ms: turn.firstTokenAt,
         t4_first_chunk_ms: turn.firstChunkAt,
         t5_first_tts_audio_ms: turn.firstAudioAt,
         t6_ttfa_ms: ttfa,
+        ...(sttMs !== undefined ? { stt_ms: sttMs } : {}),
+        ...(intentSpan?.durationMs !== undefined ? { intent_ms: intentSpan.durationMs } : {}),
+        lane_wait_ms: laneWaitMs,
+        ...(lane ? { lane } : {}),
+        ...(ttftMs !== undefined ? { ttft_ms: ttftMs } : {}),
         buffering_delta_ms: turn.firstChunkAt && turn.firstTokenAt ? turn.firstChunkAt - turn.firstTokenAt : undefined,
         cpu_load: Number(avgCpuLoad.toFixed(3)),
       });
@@ -729,7 +782,8 @@ export class VoiceSession {
   /** The answer is complete and sent; the turn is over once the page has played it. */
   private endOfTurn(turn: Turn): void {
     if (turn.dead) return;
-    this.options.send({ type: 'audio_end', responseId: turn.responseId });
+    runTraceCollector.finishTrace(turn.responseId, 'COMPLETED');
+    this.options.send({ type: 'audio_end', responseId: turn.responseId, traceId: turn.traceId });
     const wait = Math.max(0, this.playbackEndsAt - this.clock());
     clearTimeout(this.playbackTimer);
     this.playbackTimer = setTimeout(() => {

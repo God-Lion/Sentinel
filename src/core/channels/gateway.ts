@@ -37,6 +37,7 @@ import { sensoryResponder } from './sensory_responder.js';
 import { buildVoiceBriefing } from './reply_pipeline.js';
 import { speculativePrefetch } from './prefetch.js';
 import { recordChatTier, timeChatStage } from './chat_metrics.js';
+import { currentTraceId, runTraceCollector, runWithTraceId } from '../telemetry/trace_store.js';
 import { TurnStatus } from './turn_status.js';
 import { getEntity } from '../entity/index.js';
 import { useSnapshotSources, type SnapshotSources } from './system_snapshot.js';
@@ -377,6 +378,16 @@ export class ChannelGateway {
   /** Normalises and routes an incoming chat message */
   async handleInbound(msg: InboundMessage): Promise<void> {
     const turnOpts = msg.channel === 'web' ? this.webAdapter?.turnOf(msg.replyTo) : undefined;
+    if (turnOpts?.traceId) {
+      return runWithTraceId(turnOpts.traceId, () => this.handleInboundWithOptions(msg, turnOpts));
+    }
+    return this.handleInboundWithOptions(msg, turnOpts);
+  }
+
+  private async handleInboundWithOptions(
+    msg: InboundMessage,
+    turnOpts: { signal?: AbortSignal; voice?: boolean; traceId?: string } | undefined
+  ): Promise<void> {
     const signal = turnOpts?.signal;
     if (signal?.aborted) return;
 
@@ -479,9 +490,29 @@ export class ChannelGateway {
     const prefetchPromise = msg.text && !msg.text.trimStart().startsWith('/')
       ? speculativePrefetch(msg.text.trim(), (msg as { deadlineAt?: number }).deadlineAt, isVoice)
       : undefined;
+    const intentStartedAt = this.clock();
     const intent = this.intentClassifier
       ? await resolveIntent(msg, this.defaultApp, this.intentClassifier, signal, isVoice)
       : parseIntent(msg, this.defaultApp);
+    const activeTrace = currentTraceId();
+    if (activeTrace) {
+      const intentEnd = this.clock();
+      const intentMs = Math.max(0, intentEnd - intentStartedAt);
+      runTraceCollector.recordSpan(activeTrace, {
+        name: 'intent:classify',
+        kind: 'routing',
+        startMs: intentStartedAt,
+        endMs: intentEnd,
+        durationMs: intentMs,
+        computeMs: intentMs,
+        status: 'completed',
+        attributes: {
+          action: intent.action.kind,
+          voice: isVoice,
+          classifier: this.intentClassifier ? 'slm' : 'regex',
+        },
+      });
+    }
     if (signal?.aborted) return;
 
     await this.dispatchResolvedAction(msg, intent.action, intent.replyTarget, replyToTarget, status, turnOpts, signal, prefetchPromise);

@@ -9,13 +9,13 @@ export type ServerMessage =
   | { type: 'vad'; speaking: boolean; level: number }
   /** Seraph is about to say something unprompted (a notice, the greeting): the words, for the page to show. */
   | { type: 'announce'; text: string; responseId?: string }
-  | { type: 'transcript'; text: string; confidence?: number; ms: number; partial?: boolean; speculativeIntent?: string; responseId?: string }
+  | { type: 'transcript'; text: string; confidence?: number; ms: number; partial?: boolean; speculativeIntent?: string; responseId?: string; traceId?: string }
   | { type: 'no_speech'; heard?: string; responseId?: string }
   | { type: 'status'; stage: string; text: string; responseId?: string }
-  | { type: 'reply'; delta: string; responseId?: string }
-  | { type: 'reply_done'; text: string; spoken: string; responseId?: string }
-  | { type: 'turn'; conversationId?: string; userMessageId?: string; assistantMessageId?: string; responseId?: string }
-  | { type: 'audio_end'; responseId?: string }
+  | { type: 'reply'; delta: string; responseId?: string; traceId?: string }
+  | { type: 'reply_done'; text: string; spoken: string; responseId?: string; traceId?: string }
+  | { type: 'turn'; conversationId?: string; userMessageId?: string; assistantMessageId?: string; responseId?: string; traceId?: string }
+  | { type: 'audio_end'; responseId?: string; traceId?: string }
   | { type: 'interrupted'; reason: string; action?: 'interrupt'; responseId?: string }
   /** Turn the voice down (a person may be speaking over it) or back up (it was not a person). An `interrupted` also turns it back up. */
   | { type: 'duck'; ducked: boolean }
@@ -24,6 +24,8 @@ export type ServerMessage =
   | { type: 'pong' };
 
 export interface TurnHooks {
+  /** Unified OTLP trace ID spanning STT → intent → lane wait → TTFT → TTS first chunk. */
+  traceId?: string;
   onToken(delta: string): void;
   onStatus(status: { stage: string; text: string }): void;
   /** The chat turn exists (its question is saved): which conversation it is in, so a page can show it at once. */
@@ -34,6 +36,7 @@ export interface TurnHooks {
 
 export interface TurnOutcome {
   text: string;
+  traceId?: string;
   conversationId?: string;
   userMessageId?: string;
   assistantMessageId?: string;
@@ -83,12 +86,14 @@ export interface VoiceSessionOptions {
 export interface Turn {
   id: number;
   responseId: string;
+  traceId: string;
   control: AbortController;
   dead: boolean;
   shown: string;
   synthesized: string;
   /** When the person stopped talking, for how long they waited for the first sound. */
   speechEndedAt: number;
+  sttStartedAt?: number;
   transcriptionDoneAt?: number;
   /** When a filler ("one moment") was first heard, if one was needed. */
   fillerAt?: number;

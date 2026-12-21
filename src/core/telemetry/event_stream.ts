@@ -13,6 +13,7 @@ import { sanitizeLogValue } from './log_sanitizer.js';
 import type { AuditStore } from './audit_store.js';
 
 export interface VoiceLatencyMetricsEvent {
+  traceId?: string;
   responseId: string;
   t0_vad_speech_end_ms: number;
   t1_stt_transcription_ms: number;
@@ -21,6 +22,11 @@ export interface VoiceLatencyMetricsEvent {
   t4_first_chunk_ms?: number;
   t5_first_tts_audio_ms?: number;
   t6_ttfa_ms?: number;
+  stt_ms?: number;
+  intent_ms?: number;
+  lane_wait_ms?: number;
+  lane?: string;
+  ttft_ms?: number;
   buffering_delta_ms?: number;
   cpu_load?: number;
 }

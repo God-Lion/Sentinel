@@ -118,12 +118,12 @@ export class WebAdapter implements ChannelAdapter {
     return messageId ? this.statusSinks.get(messageId) : undefined;
   }
 
-  /** How a turn was asked, by the message it belongs to: a way to stop it, and whether the answer will be spoken. */
-  private readonly turnOptions = new Map<string, { signal?: AbortSignal; voice?: boolean }>();
+  /** How a turn was asked, by the message it belongs to: a way to stop it, whether the answer will be spoken, and an optional unified trace ID. */
+  private readonly turnOptions = new Map<string, { signal?: AbortSignal; voice?: boolean; traceId?: string }>();
   /** Turns stopped on purpose, so the answer the gateway still sends for one is dropped without a warning. */
   private readonly stopped = new Map<string, number>();
 
-  turnOf(messageId: string | undefined): { signal?: AbortSignal; voice?: boolean } {
+  turnOf(messageId: string | undefined): { signal?: AbortSignal; voice?: boolean; traceId?: string } {
     return (messageId && this.turnOptions.get(messageId)) || {};
   }
 
@@ -204,7 +204,7 @@ export class WebAdapter implements ChannelAdapter {
   ): Promise<DetachedReply> {
     // A function in the meta is the listener for the reply as it is written; `onReply` is told the final answer once, even when the
     // request was detached or its caller left. Neither is part of the message
-    const { onToken, onReply, onStatus, signal, voice, ...plainMeta } = meta ?? {};
+    const { onToken, onReply, onStatus, signal, voice, traceId, ...plainMeta } = meta ?? {};
     meta = plainMeta;
     const messageId = String(meta?.messageId || randomUUID());
     const threadId = String(meta?.threadId || messageId);
@@ -212,7 +212,14 @@ export class WebAdapter implements ChannelAdapter {
     if (typeof onToken === 'function') this.tokenSinks.set(messageId, onToken as (delta: string) => void);
     if (typeof onStatus === 'function') this.statusSinks.set(messageId, onStatus as (status: ChatStatus) => void);
     const stopSignal = signal instanceof AbortSignal ? signal : undefined;
-    if (stopSignal || voice === true) this.turnOptions.set(messageId, { ...(stopSignal && { signal: stopSignal }), ...(voice === true && { voice: true }) });
+    const traceIdStr = typeof traceId === 'string' && traceId.trim() ? traceId.trim() : undefined;
+    if (stopSignal || voice === true || traceIdStr) {
+      this.turnOptions.set(messageId, {
+        ...(stopSignal && { signal: stopSignal }),
+        ...(voice === true && { voice: true }),
+        ...(traceIdStr && { traceId: traceIdStr }),
+      });
+    }
     const text = message.trim();
     const isCommand = /^\/([a-z0-9_-]+)(?:\s+(.*))?$/i.test(text);
 

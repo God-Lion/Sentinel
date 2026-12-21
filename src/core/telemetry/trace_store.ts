@@ -3,12 +3,13 @@
  * Captures stage, agent, tool, routing, and approval spans from `ServerEvent` streams
  * alongside detailed model/SLM cost breakdowns.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
 import type { DetailedCostBreakdown } from '../config/model_pricing.js';
 import type { ServerEvent } from '../execution/types.js';
 import { redactCwe532Secrets } from './log_sanitizer.js';
 
-export type TraceSpanKind = 'run' | 'stage' | 'agent' | 'tool' | 'routing' | 'approval';
+export type TraceSpanKind = 'run' | 'stage' | 'agent' | 'tool' | 'routing' | 'approval' | 'queue' | 'voice';
 
 export interface TraceSpan {
   spanId: string;
@@ -18,9 +19,24 @@ export interface TraceSpan {
   startMs: number;
   endMs?: number;
   durationMs?: number;
+  /** Time spent waiting for a lane/slot before compute began (ms). */
+  queueWaitMs?: number;
+  /** Time spent actively computing (ms). Defaults to durationMs - queueWaitMs when known. */
+  computeMs?: number;
   status: 'running' | 'completed' | 'failed';
   attributes?: Record<string, string | number | boolean>;
 }
+
+const traceIdStore = new AsyncLocalStorage<string>();
+
+/** Runs `fn` with an active unified `traceId` available to downstream telemetry, lane, and model hooks. */
+export const runWithTraceId = <T>(traceId: string, fn: () => T): T => traceIdStore.run(traceId, fn);
+
+/** Returns the active unified `traceId` from async context, if any. */
+export const currentTraceId = (): string | undefined => traceIdStore.getStore();
+
+/** Generates a 32-hex OTLP-compatible trace ID. */
+export const newOtlpTraceId = (): string => randomBytes(16).toString('hex');
 
 export interface RunTrace {
   traceId: string;
@@ -106,6 +122,8 @@ export function toOtlpPayload(trace: RunTrace, serviceName = 'agent_pipline'): O
               status: { code: span.status === 'failed' ? 2 : 1 },
               attributes: [
                 toOtlpAttr('span.kind', span.kind),
+                ...(span.queueWaitMs !== undefined ? [toOtlpAttr('queue_wait_ms', span.queueWaitMs)] : []),
+                ...(span.computeMs !== undefined ? [toOtlpAttr('compute_ms', span.computeMs)] : []),
                 ...Object.entries(span.attributes ?? {}).map(([k, v]) => toOtlpAttr(k, v)),
               ],
             })),
@@ -139,13 +157,14 @@ export async function exportOtlpTrace(
 
 export class RunTraceCollector {
   private readonly traces = new Map<string, RunTrace>();
+  private readonly byTraceId = new Map<string, string>();
   private readonly order: string[] = [];
 
   constructor(private readonly clock: () => number = Date.now) {}
 
-  startTrace(initiativeId: string, profile: string): string {
+  startTrace(initiativeId: string, profile: string, existingTraceId?: string): string {
     const now = this.clock();
-    const traceId = hex(16);
+    const traceId = existingTraceId && /^[0-9a-f]{32}$/i.test(existingTraceId) ? existingTraceId.toLowerCase() : hex(16);
     const rootSpan: TraceSpan = {
       spanId: hex(8),
       name: `run:${initiativeId}`,
@@ -163,12 +182,35 @@ export class RunTraceCollector {
       spans: [rootSpan],
     };
     this.traces.set(initiativeId, trace);
+    this.byTraceId.set(traceId, initiativeId);
     this.order.push(initiativeId);
     while (this.order.length > MAX_TRACES) {
       const oldest = this.order.shift()!;
-      if (oldest !== initiativeId) this.traces.delete(oldest);
+      if (oldest !== initiativeId) {
+        const oldTrace = this.traces.get(oldest);
+        if (oldTrace) this.byTraceId.delete(oldTrace.traceId);
+        this.traces.delete(oldest);
+      }
     }
     return traceId;
+  }
+
+  /** Appends an explicit span to a trace identified by either `initiativeId` or unified `traceId`. */
+  recordSpan(
+    key: string | undefined,
+    span: Omit<TraceSpan, 'spanId'> & { spanId?: string }
+  ): TraceSpan | undefined {
+    if (!key) return undefined;
+    const trace = this.getTrace(key);
+    if (!trace) return undefined;
+    const rootId = trace.spans[0]?.spanId;
+    const created: TraceSpan = {
+      ...span,
+      spanId: span.spanId ?? hex(8),
+      parentSpanId: span.parentSpanId ?? rootId,
+    };
+    trace.spans.push(created);
+    return created;
   }
 
   /** Records prompt-cache read tokens onto the currently running agent span so RunScorecard aligns with [PromptCache]. */
@@ -280,8 +322,11 @@ export class RunTraceCollector {
     return trace;
   }
 
-  getTrace(initiativeId: string): RunTrace | undefined {
-    return this.traces.get(initiativeId);
+  getTrace(initiativeIdOrTraceId: string): RunTrace | undefined {
+    const direct = this.traces.get(initiativeIdOrTraceId);
+    if (direct) return direct;
+    const mapped = this.byTraceId.get(initiativeIdOrTraceId);
+    return mapped ? this.traces.get(mapped) : undefined;
   }
 
   listTraces(limit = 30): RunTrace[] {

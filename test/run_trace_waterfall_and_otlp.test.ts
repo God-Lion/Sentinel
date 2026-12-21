@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { RunTraceCollector, toOtlpPayload, exportOtlpTrace } from '../src/core/telemetry/trace_store.js';
+import { RunTraceCollector, currentTraceId, newOtlpTraceId, runWithTraceId, toOtlpPayload, exportOtlpTrace } from '../src/core/telemetry/trace_store.js';
 import { estimateDetailedCost } from '../src/core/config/model_pricing.js';
 
 describe('run_trace_waterfall and OTLP export', () => {
@@ -67,5 +67,45 @@ describe('run_trace_waterfall and OTLP export', () => {
 
     const skipped = await exportOtlpTrace(trace, { endpoint: '' });
     expect(skipped).toBe(false);
+  });
+
+  it('unifies traceId across voice STT, intent, lane queue wait, TTFT, and TTS first-chunk spans with queue/compute OTLP attributes', () => {
+    let t = 10_000;
+    const collector = new RunTraceCollector(() => t);
+    const traceId = newOtlpTraceId();
+    collector.startTrace('resp_1_10000', 'voice', traceId);
+
+    runWithTraceId(traceId, () => {
+      expect(currentTraceId()).toBe(traceId);
+      collector.recordSpan(currentTraceId(), { name: 'voice:stt', kind: 'voice', startMs: t, endMs: t + 120, durationMs: 120, computeMs: 120, status: 'completed' });
+      t += 120;
+      collector.recordSpan(currentTraceId(), { name: 'intent:classify', kind: 'routing', startMs: t, endMs: t + 35, durationMs: 35, computeMs: 35, status: 'completed' });
+      t += 35;
+      collector.recordSpan(currentTraceId(), { name: 'lane:secondary:decision', kind: 'queue', startMs: t, endMs: t + 80, durationMs: 80, queueWaitMs: 80, computeMs: 0, status: 'completed', attributes: { lane: 'decision' } });
+      t += 80;
+      collector.recordSpan(currentTraceId(), { name: 'slm:secondary:ttft', kind: 'agent', startMs: t, endMs: t + 210, durationMs: 210, queueWaitMs: 80, computeMs: 210, status: 'completed' });
+      t += 210;
+      collector.recordSpan(currentTraceId(), { name: 'voice:tts_first_chunk', kind: 'voice', startMs: t, endMs: t + 95, durationMs: 95, computeMs: 95, status: 'completed' });
+      t += 95;
+    });
+
+    const trace = collector.finishTrace('resp_1_10000', 'COMPLETED')!;
+    expect(trace.traceId).toBe(traceId);
+    expect(collector.getTrace(traceId)?.initiativeId).toBe('resp_1_10000');
+    expect(trace.spans.map((s) => s.name)).toEqual([
+      'run:resp_1_10000',
+      'voice:stt',
+      'intent:classify',
+      'lane:secondary:decision',
+      'slm:secondary:ttft',
+      'voice:tts_first_chunk',
+    ]);
+
+    const otlp = toOtlpPayload(trace);
+    const spans = otlp.resourceSpans[0]!.scopeSpans[0]!.spans;
+    expect(spans.every((s) => s.traceId === traceId)).toBe(true);
+    const ttftSpan = spans.find((s) => s.name === 'slm:secondary:ttft')!;
+    expect(ttftSpan.attributes.find((a) => a.key === 'queue_wait_ms')?.value.intValue).toBe('80');
+    expect(ttftSpan.attributes.find((a) => a.key === 'compute_ms')?.value.intValue).toBe('210');
   });
 });

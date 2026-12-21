@@ -64,8 +64,9 @@ export class ChatTurnRunner implements TurnRunner {
         onReply: saved.onReply,
         signal: hooks.signal,
         voice: true,
+        ...(hooks.traceId && { traceId: hooks.traceId }),
       });
-      return { text: reply.text, ...saved.persisted };
+      return { text: reply.text, ...(hooks.traceId && { traceId: hooks.traceId }), ...saved.persisted };
     } catch (err) {
       // Stopped on purpose: `interrupted` says what became of the answer. Anything else failed, and the saved chat says so
       if (!hooks.signal.aborted) saved.fail((err as Error)?.message || 'Server error');

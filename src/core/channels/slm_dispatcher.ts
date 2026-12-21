@@ -23,6 +23,7 @@ import {
 } from '../config/env.js';
 import { getEntity } from '../entity/index.js';
 import { currentLane, getSlmScheduler, resetSlmScheduler, sharesLocalSlmOrigin, type SlmLane, type SlmLease } from '../models/slm_lanes.js';
+import { currentTraceId, runTraceCollector } from '../telemetry/trace_store.js';
 import { getActivitySource, isChannelIdle, pinnedVoiceEngine } from '../models/vram_policy.js';
 import {
   DEFAULT_BUSY_TTL_MS,
@@ -244,8 +245,34 @@ export async function callOllama(
   }
   const { lease } = admission;
   const startedAt = Date.now();
+  const activeTrace = currentTraceId();
+  if (activeTrace) {
+    runTraceCollector.recordSpan(activeTrace, {
+      name: `lane:secondary:${lane}`,
+      kind: 'queue',
+      startMs: startedAt - lease.waitedMs,
+      endMs: startedAt,
+      durationMs: Math.max(0, lease.waitedMs),
+      queueWaitMs: Math.max(0, lease.waitedMs),
+      computeMs: 0,
+      status: 'completed',
+      attributes: { engine: 'secondary', lane, queueWaitMs: Math.max(0, lease.waitedMs), afterCutOff: lease.afterCutOff },
+    });
+  }
+  let ttftMs: number | undefined;
+  const origOnToken = options.onToken;
+  const wrappedOnToken = origOnToken
+    ? (delta: string) => {
+        if (ttftMs === undefined) ttftMs = Math.max(0, Date.now() - startedAt);
+        origOnToken(delta);
+      }
+    : undefined;
   // A background call is cut off when a person needs the slot
-  const call: DispatchOptions = { ...options, signal: options.signal ? AbortSignal.any([options.signal, lease.signal]) : lease.signal };
+  const call: DispatchOptions = {
+    ...options,
+    ...(wrappedOnToken && { onToken: wrappedOnToken }),
+    signal: options.signal ? AbortSignal.any([options.signal, lease.signal]) : lease.signal,
+  };
 
   try {
     // One budget for all candidate names: a name that is merely missing fails fast, but a slow server must not be
@@ -267,6 +294,21 @@ export async function callOllama(
 
     throw lastError || new Error(`Failed to get response from Secondary SLM (Ollama) at ${baseUrl}`);
   } finally {
+    const finishedAt = Date.now();
+    if (activeTrace) {
+      const computeMs = ttftMs ?? Math.max(0, finishedAt - startedAt);
+      runTraceCollector.recordSpan(activeTrace, {
+        name: 'slm:secondary:ttft',
+        kind: 'agent',
+        startMs: startedAt,
+        endMs: startedAt + computeMs,
+        durationMs: computeMs,
+        queueWaitMs: Math.max(0, lease.waitedMs),
+        computeMs,
+        status: 'completed',
+        attributes: { engine: 'secondary', lane, queueWaitMs: Math.max(0, lease.waitedMs), ...(ttftMs !== undefined ? { ttftMs } : {}) },
+      });
+    }
     noteColdStart(lease, 'secondary', startedAt);
     lease.release();
   }
@@ -576,7 +618,24 @@ async function admitToPrimary(prompt: Prompt, options: DispatchOptions, skipSeco
   } else if (!admission.ok && admission.reason === 'spill') {
     admission = await scheduler.acquire('primary', lane, { ...acquireOptions, queue: true });
   }
-  if (admission.ok) return { lease: admission.lease };
+  if (admission.ok) {
+    const activeTrace = currentTraceId();
+    if (activeTrace) {
+      const now = Date.now();
+      runTraceCollector.recordSpan(activeTrace, {
+        name: `lane:primary:${lane}`,
+        kind: 'queue',
+        startMs: now - admission.lease.waitedMs,
+        endMs: now,
+        durationMs: Math.max(0, admission.lease.waitedMs),
+        queueWaitMs: Math.max(0, admission.lease.waitedMs),
+        computeMs: 0,
+        status: 'completed',
+        attributes: { engine: 'primary', lane, queueWaitMs: Math.max(0, admission.lease.waitedMs), afterCutOff: admission.lease.afterCutOff },
+      });
+    }
+    return { lease: admission.lease };
+  }
   if (admission.reason === 'aborted') throw stopped();
   throw new Error(`Primary SLM is saturated for the ${lane} lane (${admission.reason})`);
 }
