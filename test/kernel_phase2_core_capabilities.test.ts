@@ -87,7 +87,7 @@ describe('Microkernel Phase 2: Core Capabilities & Tool Registration Seam', () =
     expect(() => proxy.baseUrl).toThrow(/not started/);
   });
 
-  it('registers all 21 bricks (7 core + 14 leaf) in ALL_BRICKS', () => {
-    expect(ALL_BRICKS.length).toBe(21);
+  it('registers all 23 bricks (7 core + 16 leaf) in ALL_BRICKS', () => {
+    expect(ALL_BRICKS.length).toBe(23);
   });
 });

@@ -220,6 +220,77 @@ export const teachingBrick: LazyBrickDescriptor<Record<string, never>> = {
   },
 };
 
+export const skillsLoaderBrick: LazyBrickDescriptor<{ roots: string[] }> = {
+  id: 'ext:skills',
+  version: '1.0.0',
+  provides: ['skills', 'ext:skills'],
+  activation: 'lazy',
+  permissions: [{ kind: 'fs', mode: 'read', globs: ['**/SKILL.md'] }],
+  load: async (): Promise<LegoBrick<any>> => {
+    const { ProgressiveSkillLoader } = await import('../../skills/loader.js');
+    return {
+      id: 'ext:skills',
+      version: '1.0.0',
+      provides: ['skills', 'ext:skills'],
+      activation: 'lazy',
+      permissions: [{ kind: 'fs', mode: 'read', globs: ['**/SKILL.md'] }],
+      configSchema: z.object({ roots: z.array(z.string()).default([]) }).default({ roots: [] }),
+      async mount(ctx) {
+        const loader = new ProgressiveSkillLoader();
+        if (ctx.config.roots.length > 0) {
+          await loader.indexSkills(ctx.config.roots);
+        }
+        ctx.registerTool('load_skill', {
+          name: 'load_skill',
+          execute: async ({ id }: { id: string }) => loader.hydrateSkill(id),
+        });
+        return {
+          exports: { skills: loader, 'ext:skills': loader },
+          health: () => ({ status: 'ok', detail: `${loader.listIndex().length} indexed skill(s)` }),
+          dispose: () => {},
+        };
+      },
+    };
+  },
+};
+
+export const webFetchBrick: LazyBrickDescriptor<{ maxBytes: number; timeoutMs: number }> = {
+  id: 'web:fetch',
+  version: '1.0.0',
+  provides: ['web:fetch'],
+  activation: 'lazy',
+  permissions: [],
+  load: async (): Promise<LegoBrick<any>> => {
+    const { fetchWebMarkdown } = await import('../../tools/web/fetch_markdown.js');
+    return {
+      id: 'web:fetch',
+      version: '1.0.0',
+      provides: ['web:fetch'],
+      activation: 'lazy',
+      permissions: [],
+      configSchema: z
+        .object({
+          maxBytes: z.number().int().positive().default(512 * 1024),
+          timeoutMs: z.number().int().positive().default(10_000),
+        })
+        .default({ maxBytes: 512 * 1024, timeoutMs: 10_000 }),
+      async mount(ctx) {
+        const fetchFn = (url: string) =>
+          fetchWebMarkdown(url, { maxBytes: ctx.config.maxBytes, timeoutMs: ctx.config.timeoutMs, signal: ctx.signal });
+        ctx.registerTool('web_fetch_markdown', {
+          name: 'web_fetch_markdown',
+          execute: async ({ url }: { url: string }) => fetchFn(url),
+        });
+        return {
+          exports: { 'web:fetch': { fetchWebMarkdown: fetchFn } },
+          health: () => ({ status: 'ok' }),
+          dispose: () => {},
+        };
+      },
+    };
+  },
+};
+
 export const PROTOCOL_AND_EDGE_LEAF_BRICKS: readonly LazyBrickDescriptor<any>[] = [
   mcpServerBrick,
   lspBrick,
@@ -228,4 +299,6 @@ export const PROTOCOL_AND_EDGE_LEAF_BRICKS: readonly LazyBrickDescriptor<any>[] 
   homeActuatorBrick,
   daemonBrick,
   teachingBrick,
+  skillsLoaderBrick,
+  webFetchBrick,
 ];
