@@ -129,6 +129,7 @@ import { getEntity, metaRoutineStore, translateEventToThought } from '../entity/
 import { getDbDir } from '../utils/sqlite_file.js';
 import { ensureServerSubsystemRegistry } from '../subsystems/registry.js';
 import { registerSupportingSubsystems } from '../subsystems/supporting.js';
+import { createBoardLauncher, createBoardSubsystem, createSchedulerSubsystem, type RecordedRunner } from './board_subsystem.js';
 
 /** The port the API listens on (`SERVER_PORT`; a profile's own `<PREFIX>_SERVER_PORT` is honoured when it is unset). */
 export const DEFAULT_PORT = envInt('SERVER_PORT', 8787);
@@ -335,25 +336,12 @@ function createIdleWorkSubsystem(
  * routes are the same either way and act on the application the request names, falling back to the one that owns the
  * initiative in the path (a decision goes to the run it belongs to) and then to the default.
  */
-export function createServer(target: InitiativeService | HostedApps | AppDirectory, services: ServerServices = {}): http.Server {
-  registerDynamicSecretsFromEnv();
-  const knowledge = services.knowledge ?? new KnowledgeService();
-  const logWriter = services.logWriter;
-  const journal = services.journal ?? new RunJournal();
-  const directory = directoryOf(target, services);
-
-  /**
-   * Runs an initiative on behalf of the scheduler or the board the way the HTTP handler runs a submitted one: journalled
-   * (so the UI can attach) and logged. With a decision it resumes the initiative waiting at the gate instead. It never
-   * rejects: a failed run comes back as `error`, with what the run said before it failed.
-   */
-  const runRecorded = (
-    appName: string,
-    initiative: Record<string, unknown>,
-    component: 'Scheduler' | 'Board',
-    decision?: ApprovalDecisionInput,
-    unattended = component === 'Scheduler'
-  ): Promise<BoardLaunchResult> => {
+function createRecordedRunner(
+  directory: AppDirectory,
+  journal: RunJournal,
+  logWriter?: DailyLogWriter
+): RecordedRunner {
+  return (appName, initiative, component, decision, unattended = component === 'Scheduler') => {
     const initiativeId = String(initiative.initiativeId);
     const { service } = (decision ? directory.holding(initiativeId) : undefined) ?? directory.get(appName);
     const runTag = randomUUID().slice(0, 8);
@@ -394,110 +382,25 @@ export function createServer(target: InitiativeService | HostedApps | AppDirecto
       }
     })();
   };
+}
 
-  const launcher: ScheduleLauncher = {
-    defaultApp: () => directory.defaultName(),
-    validate: (app, initiative) => void directory.get(app).service.preflight(initiative),
-    isActive: (initiativeId) => directory.holding(initiativeId) !== undefined,
-    async launch(app, initiative) {
-      // A schedule fires with nobody watching, so it spends from the same daily budget as Autopilot and stops when it is used up
-      const budget = services.board?.store;
-      if (budget) {
-        const now = Date.now();
-        const limit = budget.dailyLimit(now);
-        if (budget.spentToday(now) >= limit) {
-          throw new ServiceError(429, `Today's budget of $${limit} is used up, so this scheduled run did not start. It resets tomorrow, or extend the budget on the board.`);
-        }
-      }
-      const { report, error } = await runRecorded(app, initiative, 'Scheduler');
-      if (error !== undefined) throw error;
-      return { status: report!.status, summary: describeOutcome(report!) };
-    },
-  };
-  const scheduler = services.schedules
-    ? new Scheduler({
-        ...services.schedules,
-        launcher,
-        log: services.schedules.log ?? ((level, message) => logWriter?.write({ level, component: 'Scheduler', message })),
-      })
-    : undefined;
-  const needScheduler = (): Scheduler => {
-    if (!scheduler) throw new ServiceError(404, 'Scheduling is turned off on this server');
-    return scheduler;
-  };
+export function createServer(target: InitiativeService | HostedApps | AppDirectory, services: ServerServices = {}): http.Server {
+  registerDynamicSecretsFromEnv();
+  const knowledge = services.knowledge ?? new KnowledgeService();
+  const logWriter = services.logWriter;
+  const journal = services.journal ?? new RunJournal();
+  const directory = directoryOf(target, services);
+  const runRecorded = createRecordedRunner(directory, journal, logWriter);
 
-  const boardLauncher: BoardLauncher = {
-    defaultApp: () => directory.defaultName(),
-    validate: (app, initiative) => void directory.get(app).service.preflight(initiative),
-    assignableAgents: (app) => directory.get(app).service.assignableAgents(),
-    hasGate: (app) => directory.get(app).service.humanApproval !== 'none',
-    getApprovalDiff: (app, initiativeId) => directory.get(app).service.getApprovalDiff(initiativeId),
-    activeRuns: () => directory.runningCount(),
-    planFollowUps: (app, prompt, workspaceRoot) => directory.get(app).service.planFollowUps({ prompt, workspaceRoot }),
-    planGoal: (app, prompt, workspaceRoot) => directory.get(app).service.planGoal({ prompt, workspaceRoot }),
-    launch: (app, initiative, decision, options) => runRecorded(app, initiative, 'Board', decision, options?.unattended === true),
-    isActive: (initiativeId) => directory.holding(initiativeId) !== undefined,
-    cancel(initiativeId) {
-      const holder = directory.holding(initiativeId);
-      if (!holder) throw new ServiceError(404, `Initiative '${initiativeId}' is not running and not waiting for a decision`);
-      const result = holder.service.cancel(initiativeId);
-      // A schedule's firing that is discarded at the gate is told here, the same as on the initiative's own route
-      if (result.status === 'CANCELLED') scheduler?.recordOutcome(initiativeId, { error: new RunCancelledError() });
-      return result;
-    },
-  };
-  // Where a person hears that unattended work needs them: the log, the board, and a webhook when PIPELINE_ALERT_WEBHOOK is set
-  const alerts = services.board
-    ? (services.board.alerts ?? alertsFromEnv(process.env, (level, message) => logWriter?.write({ level, component: 'Alerts', message })))
-    : undefined;
-  const board = services.board
-    ? new BoardService({
-        store: services.board.store,
-        launcher: boardLauncher,
-        alerts,
-        digestAt: process.env.PIPELINE_DIGEST_AT,
-        // The planner is shown what went wrong before on this kind of work, and what the owner prefers: the run's own artifacts and
-        // the board are already in what it reads, so those lobes are left out
-        recallMemory: async (query, workspace) =>
-          hippocampus.formatReference(await hippocampus.assembleContext({ text: query, workspace, lobes: ['lessons', 'preferences', 'memories'] }), 1500),
-        log: (level, message) => logWriter?.write({ level, component: 'Board', message }),
-      })
-    : undefined;
-  const digestSetting = process.env.PIPELINE_DIGEST_AT?.trim();
-  if (board && digestSetting && !/^(off|0|false)$/i.test(digestSetting)) {
-    if (!parseDigestTime(digestSetting)) logWriter?.write({ level: 'warn', component: 'Board', message: `PIPELINE_DIGEST_AT='${digestSetting}' is not a time like 07:00, so no morning digest is sent` });
-    else if (!board.digestScheduled) logWriter?.write({ level: 'warn', component: 'Board', message: 'PIPELINE_DIGEST_AT is set but PIPELINE_ALERT_WEBHOOK is not, so no morning digest is sent' });
-  }
-  // The agents' board tools talk to the board of the server that was started last, as the lesson and improvement stores do
-  const entity = getEntity();
-  if (board) {
-    useBoardService(board);
-    entity.attachServices({ board, store: services.board?.store, directory, alerts, routineStore: observeRoutines(metaRoutineStore(getImprovementStore)) });
-    entity.startHeartbeat();
-  }
-  // The owner's standing permissions for the approval gate; a budget they approve wakes Autopilot
-  let wakeAutopilot = (): void => undefined;
-  const trust = startServerTrust({ board, store: services.board?.store, profiles: () => directory.names(), directory, wake: () => wakeAutopilot(), log: (level, message) => logWriter?.write({ level, component: 'Trust', message }) });
-  // Seraph's hands in the house, when Home Assistant is set up: what waits for the owner is settled with the rest of what waits
-  const home = startServerHome({ trust, log: (level, message) => logWriter?.write({ level, component: 'Home', message }) });
-  const autopilot =
-    board && services.board
-      ? new Autopilot({
-          ...services.board,
-          board,
-          store: services.board.store,
-          launcher: boardLauncher,
-          alerts,
-          trust,
-          onIdle: async () => {
-            await entity.idle();
-          },
-          log: services.board.log ?? ((level, message) => logWriter?.write({ level, component: 'Autopilot', message })),
-        })
-      : undefined;
-  wakeAutopilot = () => autopilot?.wake();
-  // A workspace that fails its check switches Autopilot off (and says why), so it cannot go on piling work onto a broken tree
-  if (autopilot) entity.attachServices({ suspendAutopilot: (reason) => autopilot.halt(reason) });
+  const { scheduler, needScheduler } = createSchedulerSubsystem(services, directory, runRecorded, logWriter);
+
+  const boardLauncher = createBoardLauncher(directory, runRecorded, () => scheduler);
+  const { alerts, board, entity, trust, home, autopilot } = createBoardSubsystem({
+    services,
+    directory,
+    boardLauncher,
+    logWriter,
+  });
   const needBoard = (): BoardService => {
     if (!board) throw new ServiceError(404, 'The server-side board is turned off on this server');
     return board;

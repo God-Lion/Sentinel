@@ -74,124 +74,8 @@ export class ConsolidationService {
       const producedIds: string[] = [];
       const supersededIds = new Set<string>();
 
-      // 1. Consolidate user memories
-      if (userMemories.length > 0) {
-        const [messages, schema] = buildConsolidationPrompt({
-          summary,
-          rawMemories: userMemories,
-          role: 'user',
-        });
-
-        const resp = await this.llm.createStructuredCompletion(messages, schema);
-        if (resp && Array.isArray(resp.memories)) {
-          for (const item of resp.memories) {
-            const sourceIndices = Array.isArray(item.source_indices) ? item.source_indices : [];
-            const sourceMemories = sourceIndices
-              .map((i: number) => userMemories[i - 1])
-              .filter(Boolean);
-            const derivedFrom = sourceMemories.map((m: MemoryItem) => m.id);
-
-            const userId = sourceMemories[0]?.metadata?.user_id || 'default';
-            const agentId = sourceMemories[0]?.metadata?.agent_id || null;
-
-            const saved = await this.service.addMemory({
-              content: item.text,
-              userId,
-              agentId,
-              role: 'user',
-              memoryType: (item.memory_type as MemoryType) || 'fact',
-              categories: item.categories || ['general'],
-              importance: (item.importance as ImportanceLevel) || 'normal',
-              pinned: false,
-              infer: false,
-              labels: {
-                memory_layer: 'consolidated',
-                derived_from: derivedFrom,
-                source_session_id: sessionId,
-              },
-            });
-
-            if (saved && saved.length > 0) {
-              const newId = saved[0].id;
-              producedIds.push(newId);
-
-              // Mark non-artifact raw memories as superseded
-              for (const src of sourceMemories) {
-                const hasArtifacts =
-                  Array.isArray(src.metadata?.artifacts) && src.metadata.artifacts.length > 0;
-                if (!hasArtifacts && !supersededIds.has(src.id)) {
-                  try {
-                    await this.service.vector.updateMetadata(src.id, {
-                      superseded_by: newId,
-                      revision_state: 'superseded',
-                    });
-                    supersededIds.add(src.id);
-                  } catch (err) { recordMnemoryStorageError('consolidation', 'synthesize', err); }
-                }
-              }
-            }
-          }
-        }
-      }
-
-      // 2. Consolidate assistant memories
-      if (assistantMemories.length > 0) {
-        const [messages, schema] = buildConsolidationPrompt({
-          summary,
-          rawMemories: assistantMemories,
-          role: 'assistant',
-        });
-
-        const resp = await this.llm.createStructuredCompletion(messages, schema);
-        if (resp && Array.isArray(resp.memories)) {
-          for (const item of resp.memories) {
-            const sourceIndices = Array.isArray(item.source_indices) ? item.source_indices : [];
-            const sourceMemories = sourceIndices
-              .map((i: number) => assistantMemories[i - 1])
-              .filter(Boolean);
-            const derivedFrom = sourceMemories.map((m: MemoryItem) => m.id);
-
-            const userId = sourceMemories[0]?.metadata?.user_id || 'default';
-            const agentId = sourceMemories[0]?.metadata?.agent_id || null;
-
-            const saved = await this.service.addMemory({
-              content: item.text,
-              userId,
-              agentId,
-              role: 'assistant',
-              memoryType: (item.memory_type as MemoryType) || 'fact',
-              categories: item.categories || ['general'],
-              importance: (item.importance as ImportanceLevel) || 'normal',
-              pinned: false,
-              infer: false,
-              labels: {
-                memory_layer: 'consolidated',
-                derived_from: derivedFrom,
-                source_session_id: sessionId,
-              },
-            });
-
-            if (saved && saved.length > 0) {
-              const newId = saved[0].id;
-              producedIds.push(newId);
-
-              for (const src of sourceMemories) {
-                const hasArtifacts =
-                  Array.isArray(src.metadata?.artifacts) && src.metadata.artifacts.length > 0;
-                if (!hasArtifacts && !supersededIds.has(src.id)) {
-                  try {
-                    await this.service.vector.updateMetadata(src.id, {
-                      superseded_by: newId,
-                      revision_state: 'superseded',
-                    });
-                    supersededIds.add(src.id);
-                  } catch (err) { recordMnemoryStorageError('consolidation', 'synthesize', err); }
-                }
-              }
-            }
-          }
-        }
-      }
+      await this.consolidateRole(sessionId, summary, 'user', userMemories, producedIds, supersededIds);
+      await this.consolidateRole(sessionId, summary, 'assistant', assistantMemories, producedIds, supersededIds);
 
       result.status = 'consolidated';
       result.memories_produced = producedIds.length;
@@ -203,6 +87,82 @@ export class ConsolidationService {
     }
 
     return result;
+  }
+
+  private async consolidateRole(
+    sessionId: string,
+    summary: string,
+    role: Role,
+    memories: MemoryItem[],
+    producedIds: string[],
+    supersededIds: Set<string>
+  ): Promise<void> {
+    if (memories.length === 0) return;
+
+    const [messages, schema] = buildConsolidationPrompt({
+      summary,
+      rawMemories: memories,
+      role,
+    });
+
+    const resp = await this.llm.createStructuredCompletion(messages, schema);
+    if (!resp || !Array.isArray(resp.memories)) return;
+
+    for (const item of resp.memories) {
+      const sourceIndices = Array.isArray(item.source_indices) ? item.source_indices : [];
+      const sourceMemories = sourceIndices
+        .map((i: number) => memories[i - 1])
+        .filter(Boolean);
+      const derivedFrom = sourceMemories.map((m: MemoryItem) => m.id);
+
+      const userId = sourceMemories[0]?.metadata?.user_id || 'default';
+      const agentId = sourceMemories[0]?.metadata?.agent_id || null;
+
+      const saved = await this.service.addMemory({
+        content: item.text,
+        userId,
+        agentId,
+        role,
+        memoryType: (item.memory_type as MemoryType) || 'fact',
+        categories: item.categories || ['general'],
+        importance: (item.importance as ImportanceLevel) || 'normal',
+        pinned: false,
+        infer: false,
+        labels: {
+          memory_layer: 'consolidated',
+          derived_from: derivedFrom,
+          source_session_id: sessionId,
+        },
+      });
+
+      if (saved && saved.length > 0) {
+        const newId = saved[0].id;
+        producedIds.push(newId);
+        await this.supersedeSources(sourceMemories, newId, supersededIds);
+      }
+    }
+  }
+
+  private async supersedeSources(
+    sourceMemories: MemoryItem[],
+    newId: string,
+    supersededIds: Set<string>
+  ): Promise<void> {
+    for (const src of sourceMemories) {
+      const hasArtifacts =
+        Array.isArray(src.metadata?.artifacts) && src.metadata.artifacts.length > 0;
+      if (!hasArtifacts && !supersededIds.has(src.id)) {
+        try {
+          await this.service.vector.updateMetadata(src.id, {
+            superseded_by: newId,
+            revision_state: 'superseded',
+          });
+          supersededIds.add(src.id);
+        } catch (err) {
+          recordMnemoryStorageError('consolidation', 'synthesize', err);
+        }
+      }
+    }
   }
 }
 

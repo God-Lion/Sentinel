@@ -161,6 +161,26 @@ interface ActiveTurn {
 const errorStatusOf = (err: unknown): number =>
   err instanceof ChatError || err instanceof PayloadBoundsError ? err.status : 500;
 
+function extractSendParams(msg: Extract<ChatWsClientMessage, { type: 'send' }>) {
+  const nonEmpty = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+  const clientTurnId = nonEmpty(msg.clientTurnId) ?? randomUUID();
+  const text = typeof msg.message === 'string' ? msg.message : typeof msg.text === 'string' ? msg.text : '';
+  const senderId = nonEmpty(msg.user) ?? 'web-user';
+  const userName = nonEmpty(msg.userName) ?? senderId;
+  const requestedSession = nonEmpty(msg.conversationId);
+  return { clientTurnId, text, senderId, userName, requestedSession };
+}
+
+function buildTurnDoneAttribution(sessionId: string | undefined) {
+  const attr = sessionId ? getLastModelAttribution(sessionId) : undefined;
+  const recentAttr = attr && Date.now() - attr.at < 15_000 ? attr : undefined;
+  return {
+    recentAttr,
+    provider: (recentAttr ? recentAttr.provider : 'reflex') as 'primary' | 'secondary' | 'reflex',
+    laneFields: recentAttr ? { lane: recentAttr.lane, latencyMs: Math.round(recentAttr.latencyMs) } : {},
+  };
+}
+
 export function attachChatSocket(server: http.Server, options: ChatSocketOptions = {}): ChatSocket {
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE_BYTES });
   const clients = new Set<Client>();
@@ -213,14 +233,71 @@ export function attachChatSocket(server: http.Server, options: ChatSocketOptions
 
   const nextSeq = (): number => ++seq;
 
-  const handleSend = async (client: Client, msg: Extract<ChatWsClientMessage, { type: 'send' }>): Promise<void> => {
-    const clientTurnId = typeof msg.clientTurnId === 'string' && msg.clientTurnId.trim() ? msg.clientTurnId.trim() : randomUUID();
-    client.ownedTurns.add(clientTurnId);
+  const dispatchAdapterTurn = async (params: {
+    webAdapter: WebAdapter;
+    saved: ReturnType<typeof openTurn>;
+    ask: string;
+    senderId: string;
+    userName: string;
+    clientTurnId: string;
+    messageId: string;
+    conversationId: string;
+    signal: AbortSignal;
+  }): Promise<void> => {
+    const { webAdapter, saved, ask, senderId, userName, clientTurnId, messageId, conversationId, signal } = params;
+    try {
+      const outbound = await webAdapter.dispatch(ask, senderId, {
+        messageId,
+        threadId: saved.sessionId,
+        sessionId: saved.sessionId,
+        userName,
+        signal,
+        detach: false,
+        onToken: (delta: string) => {
+          fanOut({ type: 'turn.delta', seq: nextSeq(), clientTurnId, messageId, conversationId, delta });
+          saved.onToken?.(delta);
+        },
+        onStatus: (status: { stage?: string; text?: string }) => {
+          if (typeof status?.text === 'string') {
+            fanOut({
+              type: 'turn.status',
+              seq: nextSeq(),
+              clientTurnId,
+              messageId,
+              conversationId,
+              stage: String(status.stage ?? 'working'),
+              text: status.text,
+            });
+          }
+        },
+        onReply: saved.onReply,
+      });
 
-    const text = typeof msg.message === 'string' ? msg.message : typeof msg.text === 'string' ? msg.text : '';
-    const senderId = typeof msg.user === 'string' && msg.user.trim() ? msg.user.trim() : 'web-user';
-    const userName = typeof msg.userName === 'string' && msg.userName.trim() ? msg.userName.trim() : senderId;
-    const requestedSession = typeof msg.conversationId === 'string' && msg.conversationId.trim() ? msg.conversationId.trim() : undefined;
+      const { recentAttr, provider, laneFields } = buildTurnDoneAttribution(saved.sessionId);
+      fanOut({
+        type: 'turn.done',
+        seq: nextSeq(),
+        clientTurnId,
+        messageId,
+        ...saved.persisted,
+        conversationId: saved.persisted.conversationId || conversationId,
+        reply: outbound.text,
+        ...(outbound.markdown !== undefined ? { markdown: outbound.markdown } : {}),
+        ...(outbound.card !== undefined ? { card: outbound.card } : {}),
+        model: String((outbound as any).model ?? recentAttr?.model ?? 'channel-gateway'),
+        provider,
+        ...laneFields,
+        fallback: Boolean((outbound as any).fallback ?? false),
+      });
+    } catch (err: any) {
+      saved.fail(err?.message || 'Server error');
+      throw err;
+    }
+  };
+
+  const handleSend = async (client: Client, msg: Extract<ChatWsClientMessage, { type: 'send' }>): Promise<void> => {
+    const { clientTurnId, text, senderId, userName, requestedSession } = extractSendParams(msg);
+    client.ownedTurns.add(clientTurnId);
 
     const webAdapter = resolveAdapter();
     const sessions: SessionSync | undefined = webAdapter && {
@@ -271,71 +348,22 @@ export function attachChatSocket(server: http.Server, options: ChatSocketOptions
       const ask = withReferences(references.block, saved.ask);
 
       if (webAdapter) {
-        try {
-          const outbound = await webAdapter.dispatch(ask, senderId, {
-            messageId,
-            threadId: saved.sessionId,
-            sessionId: saved.sessionId,
-            userName,
-            signal: abort.signal,
-            detach: false,
-            onToken: (delta: string) => {
-              fanOut({
-                type: 'turn.delta',
-                seq: nextSeq(),
-                clientTurnId,
-                messageId,
-                conversationId,
-                delta,
-              });
-              saved.onToken?.(delta);
-            },
-            onStatus: (status: { stage?: string; text?: string }) => {
-              if (typeof status?.text === 'string') {
-                fanOut({
-                  type: 'turn.status',
-                  seq: nextSeq(),
-                  clientTurnId,
-                  messageId,
-                  conversationId,
-                  stage: String(status.stage ?? 'working'),
-                  text: status.text,
-                });
-              }
-            },
-            onReply: saved.onReply,
-          });
-
-          const attr = getLastModelAttribution(saved.sessionId);
-          const recentAttr = attr && Date.now() - attr.at < 15_000 ? attr : undefined;
-          fanOut({
-            type: 'turn.done',
-            seq: nextSeq(),
-            clientTurnId,
-            messageId,
-            ...saved.persisted,
-            conversationId: saved.persisted.conversationId || conversationId,
-            reply: outbound.text,
-            ...(outbound.markdown !== undefined ? { markdown: outbound.markdown } : {}),
-            ...(outbound.card !== undefined ? { card: outbound.card } : {}),
-            model: String((outbound as any).model ?? recentAttr?.model ?? 'channel-gateway'),
-            provider: recentAttr ? recentAttr.provider : 'reflex',
-            ...(recentAttr ? { lane: recentAttr.lane, latencyMs: Math.round(recentAttr.latencyMs) } : {}),
-            fallback: Boolean((outbound as any).fallback ?? false),
-          });
-          return;
-        } catch (err: any) {
-          saved.fail(err?.message || 'Server error');
-          throw err;
-        }
+        await dispatchAdapterTurn({
+          webAdapter,
+          saved,
+          ask,
+          senderId,
+          userName,
+          clientTurnId,
+          messageId,
+          conversationId: conversationId ?? '',
+          signal: abort.signal,
+        });
+        return;
       }
 
       const { sensoryResponder } = await import('../channels/sensory_responder.js');
-      const directReply = await sensoryResponder.generateReply({
-        channel: 'web',
-        senderName: senderId,
-        text,
-      });
+      const directReply = await sensoryResponder.generateReply({ channel: 'web', senderName: senderId, text });
       fanOut({
         type: 'turn.done',
         seq: nextSeq(),
@@ -347,16 +375,14 @@ export function attachChatSocket(server: http.Server, options: ChatSocketOptions
         fallback: true,
       });
     } catch (err: any) {
-      const status = errorStatusOf(err);
-      const errorMsg = err?.name === 'AbortError' ? 'Turn cancelled' : err?.message || 'Server error';
       fanOut({
         type: 'turn.error',
         seq: nextSeq(),
         clientTurnId,
         messageId,
         conversationId: active.conversationId,
-        error: errorMsg,
-        status,
+        error: err?.name === 'AbortError' ? 'Turn cancelled' : err?.message || 'Server error',
+        status: errorStatusOf(err),
       });
     } finally {
       activeTurns.delete(clientTurnId);
