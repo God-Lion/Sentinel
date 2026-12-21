@@ -574,13 +574,7 @@ export class DeepSeekLlm extends BaseLlm {
     if (!key) throw new Error(`${label} API key is not set`);
     const cfg: any = req.config ?? {};
 
-    // Context budgeting for local models (respects OLLAMA_CONTEXT_LENGTH; defaults to 16384 matching Colab setup)
-    const envCtx = Number(
-      process.env.LOCAL_LLM_MAX_CONTEXT_TOKENS ||
-        process.env.LOCAL_LLM_CONTEXT_LENGTH ||
-        process.env.OLLAMA_CONTEXT_LENGTH ||
-        16384
-    );
+    const envCtx = resolveLocalContextLength();
     const maxOutputTokens = cfg.maxOutputTokens ?? 2048;
     const promptTokenBudget = Math.max(2048, envCtx - maxOutputTokens - 512);
     const tools = toOpenAiTools(req);
@@ -595,22 +589,20 @@ export class DeepSeekLlm extends BaseLlm {
       messages = pruneMessagesForContext(messages, initialCharBudget);
     }
 
-    const makeBody = (msgs: any[], retry = false, aggressive = false, dropTools = false, model = this.model) => {
-      const b: any = {
+    const makeBody = (msgs: any[], retry = false, aggressive = false, dropTools = false, model = this.model) =>
+      buildOpenAiRequestBody({
         model,
         messages: msgs,
-        ...(dropTools ? {} : { tools: retry && toolsChars > 3000 ? compactToolsForRetry(tools, aggressive) : tools }),
-        temperature: cfg.temperature,
-        max_tokens: retry && cfg.maxOutputTokens ? Math.min(cfg.maxOutputTokens, 1024) : cfg.maxOutputTokens,
-      };
-      if (!local && cfg.responseMimeType === 'application/json') b.response_format = { type: 'json_object' };
-      if (local && Number.isFinite(envCtx) && envCtx > 0) b.options = { num_ctx: envCtx };
-      if (streaming) {
-        b.stream = true;
-        b.stream_options = { include_usage: true };
-      }
-      return b;
-    };
+        tools,
+        toolsChars,
+        cfg,
+        local,
+        envCtx,
+        streaming,
+        retry,
+        aggressive,
+        dropTools,
+      });
 
     const body = makeBody(messages);
 
@@ -731,6 +723,45 @@ export class DeepSeekLlm extends BaseLlm {
   async connect(_req: LlmRequest): Promise<BaseLlmConnection> {
     throw new Error('DeepSeekLlm does not support live connections');
   }
+}
+
+function resolveLocalContextLength(): number {
+  return Number(
+    process.env.LOCAL_LLM_MAX_CONTEXT_TOKENS ||
+      process.env.LOCAL_LLM_CONTEXT_LENGTH ||
+      process.env.OLLAMA_CONTEXT_LENGTH ||
+      16384
+  );
+}
+
+function buildOpenAiRequestBody(params: {
+  model: string;
+  messages: any[];
+  tools: any[] | undefined;
+  toolsChars: number;
+  cfg: any;
+  local: boolean;
+  envCtx: number;
+  streaming: boolean;
+  retry: boolean;
+  aggressive: boolean;
+  dropTools: boolean;
+}): any {
+  const { model, messages, tools, toolsChars, cfg, local, envCtx, streaming, retry, aggressive, dropTools } = params;
+  const b: any = {
+    model,
+    messages,
+    ...(dropTools ? {} : { tools: retry && toolsChars > 3000 ? compactToolsForRetry(tools, aggressive) : tools }),
+    temperature: cfg.temperature,
+    max_tokens: retry && cfg.maxOutputTokens ? Math.min(cfg.maxOutputTokens, 1024) : cfg.maxOutputTokens,
+  };
+  if (!local && cfg.responseMimeType === 'application/json') b.response_format = { type: 'json_object' };
+  if (local && Number.isFinite(envCtx) && envCtx > 0) b.options = { num_ctx: envCtx };
+  if (streaming) {
+    b.stream = true;
+    b.stream_options = { include_usage: true };
+  }
+  return b;
 }
 
 function buildToolSchemaMap(tools?: any[]): Map<string, ToolJsonSchema> {

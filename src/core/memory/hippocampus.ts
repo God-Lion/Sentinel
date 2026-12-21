@@ -12,6 +12,7 @@ import { getBoardService } from '../board/service.js';
 import type { BoardTask } from '../board/types.js';
 import { getLessonStore, type Lesson } from './lessons.js';
 import { mnemoryClient } from './mnemory/client.js';
+import { isAbortError } from './mnemory/abort.js';
 import { localEmbed } from './mnemory/embeddings.js';
 import type { MnemoryArtifact, MnemoryEntry } from './mnemory/types.js';
 import { graphifyClient, graphifyClientFor, type GraphNode } from '../tools/graphify/index.js';
@@ -281,7 +282,10 @@ export class HippocampusService {
               if (cached && Date.now() < cached.expiresAt) {
                 add(cached.artifact);
               } else {
-                const art = await mnemoryClient.getArtifact(artId).catch(() => null);
+                const art = await mnemoryClient.getArtifact(artId, { signal }).catch((err) => {
+                  if (isAbortError(err, signal)) throw err;
+                  return null;
+                });
                 if (signal.aborted) return found;
                 if (art) {
                   if (this.artifactIdCache.size > 150) {
@@ -303,7 +307,7 @@ export class HippocampusService {
           if (!signal.aborted) this.recordMnemorySuccess();
           return found;
         } catch (err) {
-          if (!signal.aborted) this.recordMnemoryFailure();
+          if (!isAbortError(err, signal)) this.recordMnemoryFailure();
           throw err;
         }
       }),
@@ -320,7 +324,7 @@ export class HippocampusService {
           return cached.memories;
         }
         try {
-          const res = await mnemoryClient.recall({ query: text, limit });
+          const res = await mnemoryClient.recall({ query: text, limit }, { signal });
           if (signal.aborted) return [];
           const entries = res.memories || [];
           if (this.recallCache.size > 100) {
@@ -333,7 +337,7 @@ export class HippocampusService {
           this.recordMnemorySuccess();
           return entries;
         } catch (err) {
-          if (!signal.aborted) this.recordMnemoryFailure();
+          if (!isAbortError(err, signal)) this.recordMnemoryFailure();
           throw err;
         }
       }),
@@ -389,11 +393,14 @@ export class HippocampusService {
     }
 
     const keywords = [...new Set(query.toLowerCase().split(/[^a-z0-9_-]+/).filter((w) => w.length > 3 && !KEYWORD_STOPWORDS.has(w)))].slice(0, 3);
-    const none = () => [] as MnemoryArtifact[];
+    const none = (err: unknown) => {
+      if (isAbortError(err, signal)) throw err;
+      return [] as MnemoryArtifact[];
+    };
     // The whole query and every keyword are asked at once: the whole query is the better match when it hits at all
     const [whole, ...perWord] = await Promise.all([
-      mnemoryClient.listArtifacts({ search: query }).catch(none),
-      ...keywords.map((word) => mnemoryClient.listArtifacts({ search: word }).catch(none)),
+      mnemoryClient.listArtifacts({ search: query, signal }).catch(none),
+      ...keywords.map((word) => mnemoryClient.listArtifacts({ search: word, signal }).catch(none)),
     ]);
     if (signal?.aborted) return [];
 

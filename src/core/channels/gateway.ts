@@ -659,20 +659,20 @@ export class ChannelGateway {
     ['help', (g, m, c, a, r) => g.cmdPlain(m, c, a, r)],
     ['slm', (g, m, c, a, r) => g.cmdPlain(m, c, a, r)],
     ['clear', (g, m, c, a, r) => g.cmdClear(m, c, a, r)],
-    ['status', (g, m, c, a, r) => g.cmdStatus(m, c, a, r)],
+    ['status', (g, _m, _c, a, r) => runStatusSlashCommand({ board: g.board, launcher: g.launcher }, a, r)],
     ['task', (g, m, c, a, r) => g.cmdTask(m, c, a, r)],
     ['tasks', (g, m, c, a, r) => g.cmdTask(m, c, a, r)],
     ['board', (g, m, c, a, r) => g.cmdTask(m, c, a, r)],
-    ['schedule', (g, m, c, a, r) => g.cmdSchedule(m, c, a, r)],
-    ['run', (g, m, c, a, r) => g.cmdRun(m, c, a, r)],
-    ['stop', (g, m, c, a, r) => g.cmdStop(m, c, a, r)],
-    ['cancel', (g, m, c, a, r) => g.cmdStop(m, c, a, r)],
-    ['approve', (g, m, c, a, r) => g.cmdDecision(m, c, a, r)],
-    ['reject', (g, m, c, a, r) => g.cmdDecision(m, c, a, r)],
-    ['revise', (g, m, _c, a, r) => g.cmdRevise(m, a, r)],
-    ['goal', (g, m, c, a, r) => g.cmdGoal(m, c, a, r)],
-    ['extend', (g, m, c, a, r) => g.cmdTrust(m, c, a, r)],
-    ['trust', (g, m, c, a, r) => g.cmdTrust(m, c, a, r)],
+    ['schedule', (g, _m, _c, _a, r) => runScheduleCommand(g.commandDeps(), r)],
+    ['run', (g, _m, _c, a, r) => runExecuteCommand(g.commandDeps(), a, r)],
+    ['stop', (g, _m, _c, a, r) => runStopCommand(g.commandDeps(), a, r)],
+    ['cancel', (g, _m, _c, a, r) => runStopCommand(g.commandDeps(), a, r)],
+    ['approve', async (g, m, c, a, r) => r(decisionReply(g.board, m, c, a, g.isVoice(m)))],
+    ['reject', async (g, m, c, a, r) => r(decisionReply(g.board, m, c, a, g.isVoice(m)))],
+    ['revise', async (g, m, _c, a, r) => r(revisionReply(g.board, m, a))],
+    ['goal', (g, _m, _c, a, r) => runGoalCommand(g.commandDeps(), a, r)],
+    ['extend', async (g, m, c, a, r) => r(trustCommand(m, c, a, g.isVoice(m)))],
+    ['trust', async (g, m, c, a, r) => r(trustCommand(m, c, a, g.isVoice(m)))],
   ]);
 
   private async handleCommand(msg: InboundMessage, command: string, args: Record<string, unknown>, reply: Reply): Promise<void> {
@@ -703,10 +703,6 @@ export class ChannelGateway {
     await reply(text, text);
   }
 
-  private async cmdStatus(_msg: InboundMessage, _command: string, args: Record<string, unknown>, reply: Reply): Promise<void> {
-    await runStatusSlashCommand({ board: this.board, launcher: this.launcher }, args, reply);
-  }
-
   /** `/task`, `/tasks`, `/board`: list the board, or with text after `/task`, put a new task on it. */
   private async cmdTask(msg: InboundMessage, command: string, args: Record<string, unknown>, reply: Reply): Promise<void> {
     await runTaskSlashCommand(
@@ -727,20 +723,6 @@ export class ChannelGateway {
     return { board: this.board, launcher: this.launcher, scheduler: this.scheduler, defaultApp: this.defaultApp, log: this.log };
   }
 
-  private async cmdSchedule(_msg: InboundMessage, _command: string, _args: Record<string, unknown>, reply: Reply): Promise<void> {
-    await runScheduleCommand(this.commandDeps(), reply);
-  }
-
-  /** `/run <id>`: a board task if there is one with that id, otherwise a schedule. */
-  private async cmdRun(_msg: InboundMessage, _command: string, args: Record<string, unknown>, reply: Reply): Promise<void> {
-    await runExecuteCommand(this.commandDeps(), args, reply);
-  }
-
-  /** `/stop <id>` and `/cancel <id>`. */
-  private async cmdStop(_msg: InboundMessage, _command: string, args: Record<string, unknown>, reply: Reply): Promise<void> {
-    await runStopCommand(this.commandDeps(), args, reply);
-  }
-
   /** The account a task is filed on when the sender is not the owner (nothing to say for the owner: the operator's, as always). */
   private guest(msg: InboundMessage): [] | [NonNullable<ReturnType<typeof guestOf>>] {
     const guest = guestOf(msg);
@@ -755,24 +737,6 @@ export class ChannelGateway {
   /** Whether a message was spoken (the voice channel sends its turns through the web chat). */
   private isVoice(msg: InboundMessage): boolean {
     return msg.channel === 'web' && this.webAdapter?.turnOf(msg.replyTo).voice === true;
-  }
-
-  /** `/extend [usd]` adds to today's budget and `/trust` says what waits: the owner's, by word. */
-  private async cmdTrust(msg: InboundMessage, command: string, args: Record<string, unknown>, reply: Reply): Promise<void> {
-    await reply(trustCommand(msg, command, args, this.isVoice(msg)));
-  }
-
-  /** `/approve <id> [reason]` and `/reject <id> [reason]`: the decision at a run's gate. Without an id, the one thing that waits. */
-  private async cmdDecision(msg: InboundMessage, command: string, args: Record<string, unknown>, reply: Reply): Promise<void> {
-    await reply(decisionReply(this.board, msg, command, args, this.isVoice(msg)));
-  }
-
-  private async cmdRevise(msg: InboundMessage, args: Record<string, unknown>, reply: Reply): Promise<void> {
-    await reply(revisionReply(this.board, msg, args));
-  }
-
-  private async cmdGoal(_msg: InboundMessage, _command: string, args: Record<string, unknown>, reply: Reply): Promise<void> {
-    await runGoalCommand(this.commandDeps(), args, reply);
   }
 
   /** Sends an interactive approval card with quick Approve and Reject action buttons */

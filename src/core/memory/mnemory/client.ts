@@ -15,6 +15,9 @@ import { sanitizeLogValue } from '../../telemetry/log_sanitizer.js';
 import { getMnemoryEngine, peekMnemoryEngine, MNEMORY_ENGINE_USER } from './engine.js';
 import { normalizeStoreArtifactInput, findDedupeArtifact, buildArtifactRecord } from './artifact_helpers.js';
 import { MemoryTokenIndex, findCompactionMergePairs } from './token_index.js';
+import { isAbortError, throwIfAborted, type AbortOptions } from './abort.js';
+
+export type { AbortOptions } from './abort.js';
 
 /** Share of words two texts have in common (the proxy `remember` uses to treat two entries as the same fact). */
 export function wordOverlap(a: string, b: string): number {
@@ -258,7 +261,9 @@ export class MnemoryClient {
   /**
    * Recalls memories semantically matching the query.
    */
-  public async recall(queryInput: MnemoryRecallQuery | string): Promise<MnemoryRecallResult> {
+  public async recall(queryInput: MnemoryRecallQuery | string, options?: AbortOptions): Promise<MnemoryRecallResult> {
+    const signal = options?.signal;
+    throwIfAborted(signal);
     const start = performance.now();
     const query = typeof queryInput === 'string' ? queryInput : queryInput.query;
     const agentId = typeof queryInput === 'object' ? queryInput.agentId : undefined;
@@ -271,6 +276,7 @@ export class MnemoryClient {
     const candidates: Array<{ entry: MnemoryEntry; score: number }> = [];
 
     for (const entry of this.localStore.values()) {
+      throwIfAborted(signal);
       if (agentId && entry.agentId !== agentId && entry.memoryLayer !== 'consolidated') {
         continue;
       }
@@ -295,12 +301,14 @@ export class MnemoryClient {
       }
     }
 
+    throwIfAborted(signal);
     candidates.sort((a, b) => b.score - a.score);
     let results = candidates.slice(0, limit).map((c) => c.entry);
     let totalFound = candidates.length;
 
     // Semantic hits from the in-process engine (when configured) fill in what the keyword match missed
-    const semantic = query.trim() ? await this.engineSearch(query, { agentId, category, layer, limit }) : [];
+    const semantic = query.trim() ? await this.engineSearch(query, { agentId, category, layer, limit, signal }) : [];
+    throwIfAborted(signal);
     if (semantic.length > 0) {
       const have = new Set(results.map((e) => e.id));
       const extra = semantic.filter((e) => !have.has(e.id));
@@ -383,8 +391,9 @@ export class MnemoryClient {
   /** Semantic search in the in-process vector engine, mapped back to the entries it was written from. */
   private async engineSearch(
     query: string,
-    opts: { agentId?: string; category?: MemoryCategory; layer?: string; limit: number }
+    opts: { agentId?: string; category?: MemoryCategory; layer?: string; limit: number; signal?: AbortSignal }
   ): Promise<MnemoryEntry[]> {
+    throwIfAborted(opts.signal);
     try {
       const engine = peekMnemoryEngine();
       if (!engine) return [];
@@ -394,6 +403,7 @@ export class MnemoryClient {
         limit: opts.limit,
         ...(opts.category && { categories: [opts.category] }),
       });
+      throwIfAborted(opts.signal);
       const out: MnemoryEntry[] = [];
       for (const item of res.results) {
         const entry = this.localStore.get(item.metadata?.labels?.entryId);
@@ -403,7 +413,8 @@ export class MnemoryClient {
         out.push(entry);
       }
       return out;
-    } catch {
+    } catch (err) {
+      if (isAbortError(err, opts.signal)) throw err;
       return [];
     }
   }
@@ -615,14 +626,18 @@ export class MnemoryClient {
   /**
    * Retrieves an artifact by ID.
    */
-  public async getArtifact(artifactId: string): Promise<MnemoryArtifact | null> {
+  public async getArtifact(artifactId: string, options?: AbortOptions): Promise<MnemoryArtifact | null> {
+    throwIfAborted(options?.signal);
     return this.artifactStore.get(artifactId) || null;
   }
 
   /**
    * Lists stored artifacts with optional filters by agentId (matches creator or editor), tag, or search string.
    */
-  public async listArtifacts(filter?: { agentId?: string; tag?: string; search?: string }): Promise<MnemoryArtifact[]> {
+  public async listArtifacts(
+    filter?: { agentId?: string; tag?: string; search?: string } & AbortOptions
+  ): Promise<MnemoryArtifact[]> {
+    throwIfAborted(filter?.signal);
     let list = Array.from(this.artifactStore.values());
 
     if (filter?.agentId && filter.agentId !== 'all') {
@@ -650,6 +665,7 @@ export class MnemoryClient {
       );
     }
 
+    throwIfAborted(filter?.signal);
     return list.sort(
       (a, b) => new Date(b.updatedAt || b.createdAt).getTime() - new Date(a.updatedAt || a.createdAt).getTime()
     );
