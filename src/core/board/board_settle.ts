@@ -9,6 +9,16 @@ import type { BoardStore } from './store.js';
 import type { TaskRecord } from './store_types.js';
 import { runCostUsd } from './views.js';
 
+export function raiseBoardDeadlineAlert(alerts: Alerts | undefined, task: TaskRecord, minutes: number): void {
+  alerts?.raise({
+    key: `run-deadline:${task.id}`,
+    kind: 'run_deadline',
+    severity: 'warning',
+    title: `'${task.title}' (${task.id}) was stopped: it ran past ${minutes} min`,
+    detail: 'Its changes were rolled back. Look at what it was doing before running it again.',
+  });
+}
+
 export interface BoardSettleDeps {
   store: BoardStore;
   stopping: Set<string>;

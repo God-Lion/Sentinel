@@ -1,54 +1,39 @@
-/**
- * The operator's side of the Task Board, and the thing that turns a board task into a run.
- *
- * A board task is not a run: each run of it is an ordinary `InitiativeService.submit()` with the task's id as the
- * initiative id, so the approval gate, change policy, sandbox, journal and quality gate apply to it unchanged. The board
- * adds what a run does not have: a place to queue work, who it is for, and a durable record of how it ended.
- *
- * Nothing here lifts a gate. `autonomousDelegation` is honoured only for a task a person made (or imported from their own
- * earlier board): a task an agent made never carries it.
- */
+/** Task Board service: queues tasks, enforces concurrency/leases, and dispatches runs through InitiativeService. */
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
-import { ServiceError, runUsageDetailOf, type ApprovalDecisionInput } from '../server/initiative_service.js';
+import { ServiceError } from '../server/initiative_service.js';
 import type { ApprovalDiffSnapshot } from '../execution/approval_diff.js';
 import type { RunReport } from '../server/app.js';
 import { mnemoryClient } from '../memory/mnemory/client.js';
-import { BoardStore, CLAIMABLE, type NewTaskRecord, type TaskPatch, type TaskRecord } from './store.js';
-import { checkCreate, DraftError, sanitizeDraft, type DraftRecord, type TaskDraft } from './guards.js';
+import { BoardStore, CLAIMABLE, type NewTaskRecord, type TaskRecord } from './store.js';
+import type { DraftRecord, TaskDraft } from './guards.js';
 import { setPrimarySlmBusy } from '../models/slm_busy.js';
 import { importBoardTasks } from './board_import.js';
 import { deriveBoardFollowUps } from './board_followups.js';
 import { flushBoardProposals, listBoardTasksForAgent, proposeBoardTask } from './board_proposals.js';
 import { reconcileBoardTasks, sweepBoardApprovals } from './board_housekeeping.js';
-import { settleBoardRun } from './board_settle.js';
+import { raiseBoardDeadlineAlert, settleBoardRun } from './board_settle.js';
 import { buildBoardDigestBetween, digestMessage, sendBoardDigestIfDue, type BoardDigestState } from './board_digest.js';
 import type { Alerts } from './alerts.js';
 import { parseDigestTime, type Digest, type DigestTime } from './digest.js';
-import { buildPlannerInput, type PlannerArtifact } from './planner.js';
-import { DEFAULT_BOARD_SETTINGS, type Assignee, type BoardGoal, type BoardSettings, type BoardSnapshot, type BoardTask, type TaskResult, type TaskStatus } from './types.js';
-import { MAX_BUDGET_EXTENSION_USD, STOPPED_NOTE, DISCARDED_NOTE, LOST_NOTE, RESTART_NOTE, NO_DECISION_NOTE, MAX_RESTART_RETRIES, RESTART_AGAIN_NOTE, MS_PER_MINUTE, DEADLINE_GRACE_MS, deadlineNote, MS_PER_HOUR, STOP_GRACE_MS, MAX_TITLE_CHARS, MAX_DESCRIPTION_CHARS } from './limits.js';
-import { claimantAlive, messageOf, asRecord, clip, titleFrom, newTaskId } from './helpers.js';
+import type { Assignee, BoardGoal, BoardSettings, BoardSnapshot, BoardTask, TaskStatus } from './types.js';
+import { MAX_BUDGET_EXTENSION_USD, STOPPED_NOTE, DISCARDED_NOTE, LOST_NOTE, MS_PER_MINUTE, DEADLINE_GRACE_MS, deadlineNote, STOP_GRACE_MS, MAX_TITLE_CHARS, MAX_DESCRIPTION_CHARS } from './limits.js';
+import { messageOf, asRecord, clip, titleFrom, newTaskId } from './helpers.js';
 import type { BoardLaunchResult, BoardLauncher, BoardServiceOptions, SettledEvent, AgentTaskView } from './contracts.js';
-import { openStatusOf, priorityOf, budgetOf, textOf, listOf, costLimitOf } from './input.js';
-import { toView, toInitiative, runCostUsd } from './views.js';
-import { isZeroDiffFailure } from './defaults.js';
+import { openStatusOf, priorityOf, budgetOf, textOf, listOf } from './input.js';
+import { toView, toInitiative } from './views.js';
+import { outcomeOf } from './outcome.js';
 import { GoalDirector } from './goals.js';
 import { BacklogGrooming } from './grooming.js';
-import { outcomeOf } from './outcome.js';
 import { getWorkspaceRoot } from '../runtime/tools.js';
 import { canRunConcurrently, normalizeScopePath } from './concurrency.js';
 import { resolveFastPathAssignee } from './fast_path.js';
 import { parseEnvProbes, sweepBlockedTasks, type EnvProbeResult } from './env_probe.js';
-import { buildTaskUpdatePatch, parseApprovalDecision, raiseApprovalWaitingAlert, raiseEnvBlockedAlert, runPreFlightEnvProbes, validateBoardSettingsPatch } from './service_ops.js';
+import { buildTaskUpdatePatch, parseApprovalDecision, runPreFlightEnvProbes, validateBoardSettingsPatch } from './service_ops.js';
 
-// What the rest of the code base imports from here, though it now lives in a module of its own
 export { toView, toInitiative, runCostUsd } from './views.js';
 export { STOPPED_NOTE } from './limits.js';
 export type { BoardLaunchResult, BoardLauncher, BoardServiceOptions, SettledEvent, AgentTaskView } from './contracts.js';
-
-/** `board_meta` key: when the last scheduled digest went out. */
-const DIGEST_SENT_META = 'digest_sent_at';
 
 const PATH_LEASE_TTL_MS = 5 * 60_000;
 const PATH_LEASE_HEARTBEAT_MS = 60_000;
@@ -81,9 +66,6 @@ export class BoardService {
   private readonly proposals = new Map<string, DraftRecord[]>();
   private readonly alerts: Alerts | undefined;
   private readonly digestAt: DigestTime | undefined;
-  private digestInFlight = false;
-  /** After a send that did not arrive: not again before this, so a down webhook is not tried at every tick. */
-  private digestRetryAt = 0;
 
   constructor(options: BoardServiceOptions) {
     this.store = options.store;
@@ -330,6 +312,31 @@ export class BoardService {
    * Starts a task now. The run goes on in the background: the caller gets the initiative id and follows the run through
    * `GET /api/initiatives/:id/events`. Throws 409 when the task cannot run from where it is, or another task is running.
    */
+  private claimTaskWithLease(task: TaskRecord, allowedStatuses: readonly TaskStatus[]): void {
+    const maxConcurrent = this.store.settings().maxConcurrentTasks;
+    const now = this.clock();
+    const concurrency = canRunConcurrently(this.store.running(), task, maxConcurrent, getWorkspaceRoot());
+    if (!concurrency.ok) throw new ServiceError(409, concurrency.reason);
+    const leaseResult = this.store.acquirePathLease(
+      task.id,
+      task.workspaceRoot ?? getWorkspaceRoot(),
+      task.targetDirectory,
+      this.owner,
+      now,
+      PATH_LEASE_TTL_MS
+    );
+    if (!leaseResult.ok) {
+      throw new ServiceError(
+        409,
+        `Path lease conflict: scope '${normalizeScopePath(task.targetDirectory)}' overlaps active task '${leaseResult.conflict.taskId}' ('${leaseResult.conflict.scopePath}')`
+      );
+    }
+    if (!this.store.claim(task.id, this.owner, now, allowedStatuses, maxConcurrent)) {
+      this.store.releasePathLease(task.id, this.owner);
+      throw new ServiceError(409, 'Another task is running; the team does one at a time');
+    }
+  }
+
   run(id: string, trigger: 'human' | 'autopilot' = 'human'): { initiativeId: string } {
     const task = this.require(id);
     if (!CLAIMABLE.includes(task.status)) throw new ServiceError(409, `A task that is ${task.status} cannot be started`);
@@ -344,28 +351,7 @@ export class BoardService {
     if (fastPath.eligible && fastPath.agentId) {
       this.log('info', `fast-path: '${task.title}' (${id}) -> ${fastPath.agentId} (${fastPath.reason})`);
     }
-    const maxConcurrent = this.store.settings().maxConcurrentTasks;
-    const now = this.clock();
-    const concurrency = canRunConcurrently(this.store.running(), task, maxConcurrent, getWorkspaceRoot());
-    if (!concurrency.ok) throw new ServiceError(409, concurrency.reason);
-    const leaseResult = this.store.acquirePathLease(
-      id,
-      task.workspaceRoot ?? getWorkspaceRoot(),
-      task.targetDirectory,
-      this.owner,
-      now,
-      PATH_LEASE_TTL_MS
-    );
-    if (!leaseResult.ok) {
-      throw new ServiceError(
-        409,
-        `Path lease conflict: scope '${normalizeScopePath(task.targetDirectory)}' overlaps active task '${leaseResult.conflict.taskId}' ('${leaseResult.conflict.scopePath}')`
-      );
-    }
-    if (!this.store.claim(id, this.owner, now, CLAIMABLE, maxConcurrent)) {
-      this.store.releasePathLease(id, this.owner);
-      throw new ServiceError(409, 'Another task is running; the team does one at a time');
-    }
+    this.claimTaskWithLease(task, CLAIMABLE);
     this.begin(this.require(id), trigger, () => this.launcher.launch(task.app, initiative, undefined, { unattended: trigger === 'autopilot' }));
     return { initiativeId: id };
   }
@@ -381,28 +367,7 @@ export class BoardService {
     const decision = parseApprovalDecision(raw, this.store.settings().usdPerMillionTokens);
     const task = this.require(id);
     if (task.status !== 'awaiting_approval') throw new ServiceError(409, `Task '${id}' is not awaiting a decision`);
-    const maxConcurrent = this.store.settings().maxConcurrentTasks;
-    const now = this.clock();
-    const concurrency = canRunConcurrently(this.store.running(), task, maxConcurrent, getWorkspaceRoot());
-    if (!concurrency.ok) throw new ServiceError(409, concurrency.reason);
-    const leaseResult = this.store.acquirePathLease(
-      id,
-      task.workspaceRoot ?? getWorkspaceRoot(),
-      task.targetDirectory,
-      this.owner,
-      now,
-      PATH_LEASE_TTL_MS
-    );
-    if (!leaseResult.ok) {
-      throw new ServiceError(
-        409,
-        `Path lease conflict: scope '${normalizeScopePath(task.targetDirectory)}' overlaps active task '${leaseResult.conflict.taskId}' ('${leaseResult.conflict.scopePath}')`
-      );
-    }
-    if (!this.store.claim(id, this.owner, now, ['awaiting_approval'], maxConcurrent)) {
-      this.store.releasePathLease(id, this.owner);
-      throw new ServiceError(409, 'Another task is running; the team does one at a time');
-    }
+    this.claimTaskWithLease(task, ['awaiting_approval']);
     this.alerts?.resolve(`approval:${id}`);
     this.begin(this.require(id), 'human', () => this.launcher.launch(task.app, { initiativeId: id }, decision));
     return { initiativeId: id };
@@ -672,18 +637,8 @@ export class BoardService {
     this.proposals.delete(task.id);
     this.closeRun(task.id, 'failed', note, now);
     this.store.update(task.id, { status: 'failed', note, finishedAt: now }, now);
-    this.raiseDeadlineAlert(task, minutes);
+    raiseBoardDeadlineAlert(this.alerts, task, minutes);
     this.notifySettled({ taskId: task.id, outcome: 'failed', trigger: 'autopilot', transient: false });
-  }
-
-  private raiseDeadlineAlert(task: TaskRecord, minutes: number): void {
-    this.alerts?.raise({
-      key: `run-deadline:${task.id}`,
-      kind: 'run_deadline',
-      severity: 'warning',
-      title: `'${task.title}' (${task.id}) was stopped: it ran past ${minutes} min`,
-      detail: 'Its changes were rolled back. Look at what it was doing before running it again.',
-    });
   }
 
   private notifyQueueChanged(): void {
@@ -718,7 +673,7 @@ export class BoardService {
         clock: this.clock,
         artifactsOf: this.artifactsOf,
         retryAfterProviderTrouble: (tid, reason) => this.retryAfterProviderTrouble(tid, reason),
-        raiseDeadlineAlert: (task, minutes) => this.raiseDeadlineAlert(task, minutes),
+        raiseDeadlineAlert: (task, minutes) => raiseBoardDeadlineAlert(this.alerts, task, minutes),
         safeReleasePathLease: (tid) => this.safeReleasePathLease(tid),
         notifySettled: (ev) => this.notifySettled(ev),
         flushProposals: (pid, rid, keep) => this.flushProposals(pid, rid, keep),

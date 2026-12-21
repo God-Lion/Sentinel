@@ -498,7 +498,7 @@ export class VectorStore {
         usedHybrid = true;
         searchMode = 'hybrid';
       } catch (err: any) {
-        // Fall back to dense search
+        recordMnemoryStorageError('vector', 'search_hybrid_fallback', err);
       }
     }
 
