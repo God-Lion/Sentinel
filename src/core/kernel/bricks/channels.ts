@@ -190,6 +190,84 @@ export const emailAdapterBrick = makeAdapterBrick({
   },
 });
 
+export const interactiveChannelBrick: LazyBrickDescriptor<{
+  maxPolls: number;
+  maxCanvases: number;
+  maxBlocksPerCanvas: number;
+}> = {
+  id: 'chan:interactive',
+  version: '1.0.0',
+  provides: ['chan:interactive', 'interactive'],
+  activation: 'lazy',
+  permissions: [],
+  load: async (): Promise<LegoBrick<any>> => {
+    const mod = await import('../../channels/interactive/index.js');
+    return {
+      id: 'chan:interactive',
+      version: '1.0.0',
+      provides: ['chan:interactive', 'interactive'],
+      activation: 'lazy',
+      permissions: [],
+      configSchema: z
+        .object({
+          maxPolls: z.number().int().positive().default(200),
+          maxCanvases: z.number().int().positive().default(200),
+          maxBlocksPerCanvas: z.number().int().positive().default(50),
+        })
+        .default({ maxPolls: 200, maxCanvases: 200, maxBlocksPerCanvas: 50 }),
+      async mount(ctx) {
+        const manager = new mod.InteractiveSurfaceManager(ctx.config);
+        ctx.registerTool('chan_poll_create', {
+          name: 'chan_poll_create',
+          execute: async (input: Parameters<typeof manager.createPoll>[0]) => {
+            const poll = manager.createPoll(input);
+            return { pollId: poll.pollId, rendered: mod.renderPollOutbound(poll, input.channel ?? 'web') };
+          },
+        });
+        ctx.registerTool('chan_poll_vote', {
+          name: 'chan_poll_vote',
+          execute: async (args: { pollId: string; userId: string; optionIds: string | string[] }) =>
+            manager.castVote(args.pollId, args.userId, args.optionIds),
+        });
+        ctx.registerTool('chan_poll_results', {
+          name: 'chan_poll_results',
+          execute: async (args: { pollId: string }) => manager.getPollResults(args.pollId),
+        });
+        ctx.registerTool('chan_canvas_create', {
+          name: 'chan_canvas_create',
+          execute: async (input: Parameters<typeof manager.createCanvas>[0]) => {
+            const canvas = manager.createCanvas(input);
+            return { canvasId: canvas.canvasId, version: canvas.version, rendered: mod.renderCanvasOutbound(canvas, input.channel ?? 'web') };
+          },
+        });
+        ctx.registerTool('chan_canvas_update', {
+          name: 'chan_canvas_update',
+          execute: async (args: { canvasId: string; patch: Parameters<typeof manager.updateCanvas>[1]; channel?: string }) => {
+            const canvas = manager.updateCanvas(args.canvasId, args.patch);
+            return { canvasId: canvas.canvasId, version: canvas.version, rendered: mod.renderCanvasOutbound(canvas, args.channel ?? 'web') };
+          },
+        });
+        const api = {
+          manager,
+          renderPollOutbound: mod.renderPollOutbound,
+          renderCanvasOutbound: mod.renderCanvasOutbound,
+          InteractiveSurfaceManager: mod.InteractiveSurfaceManager,
+        };
+        return {
+          exports: { 'chan:interactive': api, interactive: api },
+          health: () => {
+            const s = manager.stats();
+            return { status: 'ok', detail: `${s.polls} poll(s), ${s.canvases} canvas(es)` };
+          },
+          dispose: () => {
+            manager.clear();
+          },
+        };
+      },
+    };
+  },
+};
+
 export const CHANNEL_LEAF_BRICKS: readonly LazyBrickDescriptor<any>[] = [
   webAdapterBrick,
   webhookAdapterBrick,
@@ -199,4 +277,5 @@ export const CHANNEL_LEAF_BRICKS: readonly LazyBrickDescriptor<any>[] = [
   discordAdapterBrick,
   whatsappAdapterBrick,
   emailAdapterBrick,
+  interactiveChannelBrick,
 ];

@@ -244,6 +244,84 @@ export const secPairingBrick: LazyBrickDescriptor<{ dbPath: string }> = {
   },
 };
 
+export const nodeHostBrick: LazyBrickDescriptor<{
+  nodeId?: string;
+  workspaceRoot?: string;
+  requireCapability: boolean;
+  capabilitySecret?: string;
+  allowedTools?: string[];
+  maxOutputBytes: number;
+  defaultTimeoutMs: number;
+}> = {
+  id: 'compute:node-host',
+  version: '1.0.0',
+  requires: ['sec:identity', 'compute:remote'],
+  provides: ['node-host', 'compute:node-host'],
+  activation: 'lazy',
+  permissions: [],
+  envKeys: ['PIPELINE_A2A_CONTEXT_SECRET'],
+  load: async () => {
+    const mod = await import('../../workers/node_host.js');
+    return {
+      id: 'compute:node-host',
+      version: '1.0.0',
+      requires: ['sec:identity', 'compute:remote'],
+      provides: ['node-host', 'compute:node-host'],
+      activation: 'lazy',
+      permissions: [],
+      envKeys: ['PIPELINE_A2A_CONTEXT_SECRET'],
+      configSchema: z
+        .object({
+          nodeId: z.string().optional(),
+          workspaceRoot: z.string().optional(),
+          requireCapability: z.boolean().default(false),
+          capabilitySecret: z.string().optional(),
+          allowedTools: z.array(z.string()).optional(),
+          maxOutputBytes: z.number().int().positive().default(256 * 1024),
+          defaultTimeoutMs: z.number().int().positive().default(15_000),
+        })
+        .default({
+          requireCapability: false,
+          maxOutputBytes: 256 * 1024,
+          defaultTimeoutMs: 15_000,
+        }),
+      async mount(ctx) {
+        const host = new mod.RemoteNodeHost({
+          nodeId: ctx.config.nodeId,
+          workspaceRoot: ctx.config.workspaceRoot,
+          requireCapability: ctx.config.requireCapability,
+          capabilitySecret: ctx.config.capabilitySecret ?? process.env.PIPELINE_A2A_CONTEXT_SECRET,
+          allowedTools: ctx.config.allowedTools,
+          maxOutputBytes: ctx.config.maxOutputBytes,
+          defaultTimeoutMs: ctx.config.defaultTimeoutMs,
+        });
+        ctx.registerTool('node_host_list_tools', {
+          name: 'node_host_list_tools',
+          execute: async () => ({ nodeId: host.nodeId, tools: host.listTools() }),
+        });
+        ctx.registerTool('node_host_call_tool', {
+          name: 'node_host_call_tool',
+          execute: async ({ name, args }: { name: string; args?: Record<string, unknown> }) =>
+            host.invokeTool(name, args ?? {}, { signal: ctx.signal }),
+        });
+        const api = {
+          host,
+          RemoteNodeHost: mod.RemoteNodeHost,
+          RemoteNodeClient: mod.RemoteNodeClient,
+          resolveConfinedWorkspacePath: mod.resolveConfinedWorkspacePath,
+        };
+        return {
+          exports: { 'node-host': api, 'compute:node-host': api },
+          health: () => ({ status: 'ok', detail: `${host.nodeId} (${host.listTools().length} tool(s))` }),
+          dispose: async () => {
+            await host.stop();
+          },
+        };
+      },
+    };
+  },
+};
+
 export const CORE_CAPABILITY_BRICKS = [
   sqliteStoreBrick,
   postgresStoreBrick,
@@ -253,4 +331,5 @@ export const CORE_CAPABILITY_BRICKS = [
   secPairingBrick,
   egressProxyBrick,
   remoteComputeBrick,
+  nodeHostBrick,
 ] as const;
