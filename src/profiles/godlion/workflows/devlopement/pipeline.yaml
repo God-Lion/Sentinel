@@ -66,6 +66,7 @@ routing:
     security: '\b(security|vulnerability|vulnerabilities|cve|cwe|leak|leaks|secret scan|zero-trust|zsp|privilege|break-glass|pam|soc 2|compliance|penetration|hardcoded credential|jwt key)\b'
     securityDir: "^security$"
     uiux: '\b(css|styling|styles|ui|ux|theme|themes|design tokens|theme tokens|css tokens|bento|glass|wcag|accessibility|dark mode|responsive|button style|component design|navbar|typography|tailwind|frontend layout)\b'
+    backendOnly: '\b(cli|test:brief|test runner|test suite|vitest|orchestrator|handoff_bus|backfill|sqlite|redis|webhook|daemon|drain|idempotency|audit_store|src/core/|src/cli/|src/testing/|scripts/)\b'
     uiFile: '\.s?css$|ui/|components/'
     uiDir: "^(ui|components)$"
     devops: '\b(docker|dockerfile|container|containers|ci\/cd|pipeline|github actions|deploy|deployment|kubernetes|k8s|redis setup|nginx|build script)\b'
@@ -95,6 +96,7 @@ routing:
     budget: "request.allocatedBudgetUsd ?? 0"
     isSecurity: "(text =~ patterns.security) || (dirSegments =~ patterns.securityDir)"
     isUiUx: "(text =~ patterns.uiux) || (filePaths =~ patterns.uiFile) || (dirSegments =~ patterns.uiDir)"
+    isBackendOnly: "(text =~ patterns.backendOnly) && !isUiUx"
     isDevOps: "(text =~ patterns.devops) || (filePaths =~ patterns.devopsFile) || (dirSegments =~ patterns.devopsDir)"
     isBugfixOrQuick: "(text =~ patterns.bugfix) || (!isHighImpact && count(request.fileMutations) > 0 && count(request.fileMutations) <= 2 && !hasClaudeCode && budget < 100 && (text =~ patterns.quickEdit))"
     isStrategic: "(isHighImpact && (budget >= 500 || (text =~ patterns.strategic))) || (text =~ patterns.serverRun)"
@@ -141,7 +143,7 @@ routing:
     - when: "plan.stages.software_engineer && (stages.triage.needsArchitecture || stages.triage.risk != 'low' || (stages.triage.assessed != false && stages.triage.confidence < 0.5))"
       stages: [lead_architect]
       reason: "The triage agent asked for a design before code (risk {{ stages.triage.risk }}, confidence {{ stages.triage.confidence }})"
-    - when: "plan.stages.software_engineer && stages.triage.needsDesign"
+    - when: "plan.stages.software_engineer && stages.triage.needsDesign && !isBackendOnly"
       stages: [ux_ui_design]
       reason: The triage agent found that the change affects what users see, so the design stage runs
     - when: "plan.stages.software_engineer && stages.triage.risk != 'low'"
@@ -167,7 +169,7 @@ routing:
         product_management: true
         lead_architect: true
         software_engineer: true
-        ux_ui_design: true
+        ux_ui_design: "!isBackendOnly"
         devops_review: true
         quality_gate: true
     SECURITY_AUDIT:

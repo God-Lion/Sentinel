@@ -29,6 +29,7 @@
     "complexity": "node scripts/complexity_budget.mjs",
     "demo": "tsx scripts/demo.ts",
     "test": "vitest run",
+    "test:brief": "node scripts/test_brief.mjs",
     "test:watch": "vitest",
     "mnemory:status": "node --import tsx -e \"import('./src/core/memory/mnemory/client.ts').then(m => console.log(m.mnemoryClient.status()))\"",
     "graphify:extract": "python -m graphify extract src --code-only",

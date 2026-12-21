@@ -530,6 +530,39 @@ export class MnemoryClient {
   }
 
   /**
+   * Prunes duplicate artifacts sharing `(taskId, agentId, normalizedContent)` or
+   * `(taskId, agentId, normalizedTitle)`, keeping the newest revision.
+   */
+  public dedupeArtifacts(): { removed: number; kept: number; removedIds: string[] } {
+    const byKey = new Map<string, MnemoryArtifact>();
+    const removedIds: string[] = [];
+
+    for (const art of this.artifactStore.values()) {
+      if (!art.taskId) continue;
+      const agent = art.createdBy || art.agentId || 'unknown';
+      const titleKey = `t:${art.taskId}::${agent}::${art.title.trim().toLowerCase()}`;
+      const existing = byKey.get(titleKey);
+      if (!existing) {
+        byKey.set(titleKey, art);
+        continue;
+      }
+      const existingTs = Date.parse(existing.updatedAt || existing.createdAt || '') || 0;
+      const artTs = Date.parse(art.updatedAt || art.createdAt || '') || 0;
+      if (artTs >= existingTs) {
+        removedIds.push(existing.artifactId);
+        byKey.set(titleKey, art);
+      } else {
+        removedIds.push(art.artifactId);
+      }
+    }
+
+    for (const id of removedIds) {
+      this.artifactStore.delete(id);
+    }
+    return { removed: removedIds.length, kept: this.artifactStore.size, removedIds };
+  }
+
+  /**
    * Hard reset: empties both stores and puts nothing back. Returns how many of each were removed.
    */
   public clearAll(): { memories: number; artifacts: number } {
@@ -568,6 +601,7 @@ export class MnemoryClient {
     let finalAgentId: string;
     let finalChangeSummary: string | undefined = changeSummary;
     let finalTaskId: string | undefined;
+    let hasExplicitId = true;
 
     if (typeof artifactOrId === 'string') {
       finalArtifactId = artifactOrId;
@@ -576,6 +610,7 @@ export class MnemoryClient {
       finalTags = tags || [];
       finalAgentId = agentId || this.config.defaultAgentId;
     } else {
+      hasExplicitId = Boolean(artifactOrId.artifactId?.trim());
       finalArtifactId = artifactOrId.artifactId || `art-${Math.random().toString(36).substring(2, 9)}`;
       finalTitle = artifactOrId.title;
       finalContent = artifactOrId.content;
@@ -584,6 +619,26 @@ export class MnemoryClient {
       finalTaskId = artifactOrId.taskId;
       if (!finalChangeSummary && artifactOrId.changeSummary) {
         finalChangeSummary = artifactOrId.changeSummary;
+      }
+    }
+
+    // Dedupe automated artifact saves (no explicit artifactId) for the same task + agent:
+    // - Identical normalized content -> return existing artifact unchanged (no duplicate rows).
+    // - Same normalized title -> update existing artifact in place as a new revision.
+    if (!hasExplicitId && finalTaskId) {
+      const normContent = finalContent.trim();
+      const normTitle = finalTitle.trim().toLowerCase();
+      for (const candidate of this.artifactStore.values()) {
+        if (candidate.taskId !== finalTaskId) continue;
+        const candidateAgent = candidate.createdBy || candidate.agentId;
+        if (candidateAgent !== finalAgentId) continue;
+        if (candidate.content.trim() === normContent) {
+          return candidate;
+        }
+        if (candidate.title.trim().toLowerCase() === normTitle) {
+          finalArtifactId = candidate.artifactId;
+          break;
+        }
       }
     }
 

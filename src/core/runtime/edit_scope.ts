@@ -105,6 +105,34 @@ const TOP_LEVEL_DECL_RE =
 
 const NON_SYMBOL_BOUNDARY_RE = /^(?:import\b|export\s+(?:\*|\{|type\s+\{))/;
 
+function updateBraceDepth(line: string, initialDepth: number): number {
+  let depth = initialDepth;
+  let quote: "'" | '"' | '`' | null = null;
+  let escaped = false;
+
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (quote) {
+      if (ch === '\\') escaped = true;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '/' && line[i + 1] === '/') break;
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+    } else if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}' && depth > 0) {
+      depth -= 1;
+    }
+  }
+  return depth;
+}
+
 /**
  * Extracts top-level TS/JS declared symbols and their normalized source bodies.
  * Uses brace-depth tracking so nested helpers/locals are not mistaken for top-level symbols.
@@ -117,74 +145,34 @@ export function extractTopLevelSymbols(source: string): Map<string, string> {
   let currentLines: string[] = [];
 
   const flush = () => {
-    if (currentName) {
-      symbols.set(currentName, currentLines.join('\n').trim());
-      currentName = null;
-      currentLines = [];
-    }
+    if (!currentName) return;
+    symbols.set(currentName, currentLines.join('\n').trim());
+    currentName = null;
+    currentLines = [];
   };
 
   for (const line of lines) {
     const trimmed = line.trim();
     if (depth === 0) {
-      if (NON_SYMBOL_BOUNDARY_RE.test(trimmed)) {
+      const match = NON_SYMBOL_BOUNDARY_RE.test(trimmed) ? null : TOP_LEVEL_DECL_RE.exec(trimmed);
+      if (match) {
         flush();
-      } else {
-        const match = TOP_LEVEL_DECL_RE.exec(trimmed);
-        if (match) {
-          flush();
-          currentName = match[1];
-          currentLines = [line];
-        } else if (currentName && trimmed.length > 0 && !trimmed.startsWith('//') && !trimmed.startsWith('/*')) {
-          // Multi-line statement continuation at depth 0 (e.g. chained type or const arrow)
-          const prev = currentLines[currentLines.length - 1]?.trim() ?? '';
-          if (!prev.endsWith(';') && !prev.endsWith('}')) {
-            currentLines.push(line);
-          } else {
-            flush();
-          }
-        } else if (currentName && trimmed.length === 0) {
-          flush();
-        }
+        currentName = match[1];
+        currentLines = [line];
+      } else if (NON_SYMBOL_BOUNDARY_RE.test(trimmed) || !trimmed) {
+        flush();
+      } else if (currentName && !trimmed.startsWith('//') && !trimmed.startsWith('/*')) {
+        const prev = currentLines[currentLines.length - 1]?.trim() ?? '';
+        if (prev.endsWith(';') || prev.endsWith('}')) flush();
+        else currentLines.push(line);
       }
     } else if (currentName) {
       currentLines.push(line);
     }
 
-    // Update brace depth outside simple string literals and line comments
-    let inSingle = false;
-    let inDouble = false;
-    let inTemplate = false;
-    let escaped = false;
-    for (let i = 0; i < line.length; i++) {
-      const ch = line[i];
-      const next = line[i + 1];
-      if (escaped) {
-        escaped = false;
-        continue;
-      }
-      if ((inSingle || inDouble || inTemplate) && ch === '\\') {
-        escaped = true;
-        continue;
-      }
-      if (!inSingle && !inDouble && !inTemplate && ch === '/' && next === '/') break;
-      if (ch === "'" && !inDouble && !inTemplate) {
-        inSingle = !inSingle;
-      } else if (ch === '"' && !inSingle && !inTemplate) {
-        inDouble = !inDouble;
-      } else if (ch === '`' && !inSingle && !inDouble) {
-        inTemplate = !inTemplate;
-      } else if (!inSingle && !inDouble && !inTemplate) {
-        if (ch === '{') depth += 1;
-        else if (ch === '}' && depth > 0) depth -= 1;
-      }
-    }
-
-    if (depth === 0 && currentName) {
-      const endTrim = trimmed;
-      if (endTrim.endsWith('}') || endTrim.endsWith(';')) {
-        flush();
-      }
+    depth = updateBraceDepth(line, depth);
+    if (depth === 0 && currentName && (trimmed.endsWith('}') || trimmed.endsWith(';'))) {
+      flush();
     }
   }
   flush();
