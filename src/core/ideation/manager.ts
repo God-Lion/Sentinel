@@ -35,13 +35,27 @@ export class IdeationManagerImpl implements IdeationManager {
     status: ProposalStatus,
     userId: string
   ): Promise<Proposal> {
+    const actor = userId?.trim();
+    if (!actor) {
+      throw new Error('Unauthorized: userId is required to update proposal status');
+    }
+
     const proposal = await this.repository.findById(id);
     if (!proposal) {
       throw new Error(`Proposal with ID ${id} not found`);
     }
 
+    if (status === 'APPROVED' && proposal.submittedBy && proposal.submittedBy.trim() === actor) {
+      throw new Error(`Forbidden: submitter "${actor}" cannot self-approve proposal "${id}"`);
+    }
+
     proposal.status = status;
     proposal.updatedAt = new Date();
+    proposal.metadata = {
+      ...(proposal.metadata ?? {}),
+      lastUpdatedBy: actor,
+      statusUpdatedAt: proposal.updatedAt.toISOString(),
+    };
 
     await this.repository.save(proposal);
     return proposal;

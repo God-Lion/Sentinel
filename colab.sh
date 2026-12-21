@@ -3,7 +3,7 @@
 # Google Colab CLI Launcher for agent_pipline (GPU-enabled, CLI-managed)
 #
 # Replaces the old notebook copy-paste playbook with a runnable Bash script
-# synced to agent_pipline_colab.ipynb. Sessions created via `colab new` are
+# synced to agent_pipline_colab.md. Sessions created via `colab new` are
 # tracked locally in ~/.config/colab-cli/sessions.json so they never show
 # `[?]` in `colab sessions`.
 #

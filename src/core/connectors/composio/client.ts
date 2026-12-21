@@ -61,7 +61,7 @@ export class ComposioClient {
     this.baseUrl = (options.baseUrl || process.env.COMPOSIO_BASE_URL || 'https://backend.composio.dev/api/v1').replace(/\/+$/, '');
     this.defaultEntityId = options.defaultEntityId || process.env.COMPOSIO_DEFAULT_ENTITY_ID || 'default';
     this.sendHttp = options.fetch ?? fetch;
-    this.mockMode = options.mockMode ?? (!this.apiKey || process.env.MOCK_COMPOSIO === 'true');
+    this.mockMode = options.mockMode ?? (process.env.MOCK_COMPOSIO === 'true');
     this.log = options.log ?? ((level, msg) => {
       const fn = level === 'error' ? console.error : level === 'warn' ? console.warn : console.log;
       fn(`[ComposioClient] ${msg}`);
@@ -100,6 +100,15 @@ export class ComposioClient {
           values: isSheetsRead ? [['Item', 'Value'], ['Test', '123']] : undefined,
         } as unknown as T,
         simulated: true,
+      };
+    }
+
+    if (!this.apiKey) {
+      return {
+        success: false,
+        action: actionName,
+        appName,
+        error: 'NOT_CONFIGURED: COMPOSIO_API_KEY is not set',
       };
     }
 
@@ -239,6 +248,8 @@ export class ComposioClient {
         },
       ];
     }
+
+    if (!this.apiKey) return [];
 
     try {
       const url = `${this.baseUrl}/connectedAccounts?entityId=${encodeURIComponent(entityId)}`;

@@ -198,98 +198,31 @@ export async function readWorkspaceFile(filePath: string, rootDir?: string): Pro
   return await fs.readFile(target, 'utf-8');
 }
 
-/**
- * Streams a chunk of a file using byte-range offsets, preventing Node.js process OOM crashes
- * when agents read large files (e.g. 5 MB) under concurrent loads.
- */
-function countNewlinesInBuffer(buf: Buffer, end: number): number {
-  let count = 0;
-  for (let i = 0; i < end; i++) {
-    if (buf[i] === 0x0a) count++;
-  }
-  return count;
-}
+import { readFileStreamBounded } from './file_stream.js';
+import {
+  anthropicWorkspaceHeader,
+  sanitizeEnv,
+  type ClaudeCodeExecutionParams,
+  type ClaudeCodeExecutionResult,
+} from './claude_env.js';
+export {
+  anthropicWorkspaceHeader,
+  sanitizeEnv,
+  type ClaudeCodeExecutionParams,
+  type ClaudeCodeExecutionResult,
+} from './claude_env.js';
+export { auditZeroTrustPolicy, auditZeroTrustPolicyTool } from './zero_trust_audit_tool.js';
 
 export async function readWorkspaceFileStream(
   filePath: string,
   options: { offset?: number; length?: number } = {},
   rootDir?: string
-): Promise<{
-  content: string;
-  totalBytes: number;
-  readBytes: number;
-  isTruncated: boolean;
-  startLine: number;
-  endLine: number;
-  totalLines?: number;
-}> {
-  const root = rootDir || getWorkspaceRoot();
-  const target = resolveWorkspacePath(root, filePath);
-  await assertNoSymlinkEscape(root, target);
-
-  const stats = await fs.stat(target);
-  if (stats.isDirectory()) {
-    throw Object.assign(new Error(`EISDIR: illegal operation on a directory, read '${filePath}'`), { code: 'EISDIR' });
-  }
-  if (stats.size > MAX_WORKSPACE_FILE_SIZE) {
-    throw new Error(`File exceeds maximum allowed size (${MAX_WORKSPACE_FILE_SIZE} bytes)`);
-  }
-
-  const start = Math.min(Math.max(0, Math.floor(options.offset ?? 0)), stats.size);
-  const length = Math.min(options.length ?? MAX_READ_CHARS, Math.max(0, stats.size - start));
-  const end = Math.min(start + length, stats.size);
-
-  if (start >= stats.size || length <= 0) {
-    return { content: '', totalBytes: stats.size, readBytes: 0, isTruncated: false, startLine: 1, endLine: 1, totalLines: stats.size === 0 ? 0 : undefined };
-  }
-
-  const buf = Buffer.allocUnsafe(end - start);
-  const handle = await fs.open(target, 'r');
-  let bytesRead = 0;
-  let startLine = 1;
-  let totalLines: number | undefined;
-  try {
-    ({ bytesRead } = await handle.read(buf, 0, end - start, start));
-    // Count lines before `start` and total lines for reasonably sized text files (<= 2 MB)
-    if (stats.size <= 2 * 1024 * 1024 && (start > 0 || end < stats.size)) {
-      const scanChunk = Buffer.allocUnsafe(65536);
-      let pos = 0;
-      let newlinesBeforeStart = 0;
-      let totalNewlines = 0;
-      while (pos < stats.size) {
-        const toRead = Math.min(scanChunk.length, stats.size - pos);
-        const { bytesRead: n } = await handle.read(scanChunk, 0, toRead, pos);
-        if (n <= 0) break;
-        if (pos + n <= start) {
-          newlinesBeforeStart += countNewlinesInBuffer(scanChunk, n);
-        } else if (pos < start) {
-          newlinesBeforeStart += countNewlinesInBuffer(scanChunk, start - pos);
-        }
-        totalNewlines += countNewlinesInBuffer(scanChunk, n);
-        pos += n;
-      }
-      startLine = newlinesBeforeStart + 1;
-      totalLines = totalNewlines + 1;
-    }
-  } finally {
-    await handle.close();
-  }
-
-  const content = buf.subarray(0, bytesRead).toString('utf-8');
-  const chunkNewlines = countNewlinesInBuffer(buf, bytesRead);
-  const endLine = startLine + chunkNewlines;
-  if (totalLines === undefined && start === 0 && end >= stats.size) {
-    totalLines = endLine;
-  }
-  return {
-    content,
-    totalBytes: stats.size,
-    readBytes: Buffer.byteLength(content, 'utf-8'),
-    isTruncated: end < stats.size,
-    startLine,
-    endLine,
-    ...(totalLines !== undefined ? { totalLines } : {}),
-  };
+) {
+  return readFileStreamBounded(rootDir || getWorkspaceRoot(), filePath, {
+    ...options,
+    maxFileSize: MAX_WORKSPACE_FILE_SIZE,
+    maxReadChars: MAX_READ_CHARS,
+  });
 }
 
 export async function writeWorkspaceFile(
@@ -687,67 +620,6 @@ export const listWorkspaceDirTool = makeCallableTool(
 // 3. Sub-AI Delegation Tool: Headless Claude Code Runner (spawn, shell: false)
 // ============================================================================
 
-export interface ClaudeCodeExecutionParams {
-  prompt: string;
-  workspaceRoot?: string;
-  workingDir?: string;
-  allowedTools?: string;
-  maxTurns?: number;
-  timeoutMs?: number;
-  tenantId?: string;
-}
-
-export interface ClaudeCodeExecutionResult {
-  status: 'COMPLETED' | 'FAILED' | 'BLOCKED';
-  output: any;
-  stderr: string | null;
-  simulated?: boolean;
-  error?: string;
-}
-
-export function sanitizeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const allowed = [
-    'PATH',
-    'HOME',
-    'USER',
-    'SHELL',
-    'TMPDIR',
-    'LANG',
-    'LC_ALL',
-    // Windows: without these, spawned CLIs cannot locate the system, their config or a temp dir
-    'SystemRoot',
-    'USERPROFILE',
-    'APPDATA',
-    'LOCALAPPDATA',
-    'TEMP',
-    'TMP',
-    'PATHEXT',
-    'COMSPEC',
-    'HOMEDRIVE',
-    'HOMEPATH',
-    // Claude Code routing (not secrets themselves): endpoint, model and extra request headers
-    'ANTHROPIC_BASE_URL',
-    'ANTHROPIC_MODEL',
-    'ANTHROPIC_CUSTOM_HEADERS',
-  ];
-
-  return omitEnvKeysCaseInsensitive(
-    Object.fromEntries(allowed.filter((k) => env[k] !== undefined).map((k) => [k, env[k]])),
-    { allowlist: ['ANTHROPIC_BASE_URL', 'ANTHROPIC_MODEL', 'ANTHROPIC_CUSTOM_HEADERS'] }
-  );
-}
-
-/**
- * API keys that are not scoped to a workspace must send `anthropic-workspace-id`. Setting
- * ANTHROPIC_WORKSPACE_ID is the short way to do that; explicit ANTHROPIC_CUSTOM_HEADERS wins.
- */
-export function anthropicWorkspaceHeader(env: NodeJS.ProcessEnv): Record<string, string> {
-  const id = env.ANTHROPIC_WORKSPACE_ID?.trim();
-  if (!id || env.ANTHROPIC_CUSTOM_HEADERS) return {};
-  if (!/^[A-Za-z0-9_-]+$/.test(id)) return {};
-  return { ANTHROPIC_CUSTOM_HEADERS: `anthropic-workspace-id: ${id}` };
-}
-
 const fileExists = (p: string) => fs.access(p).then(() => true, () => false);
 
 /**
@@ -1138,45 +1010,6 @@ export const runClaudeCodeEngineerTool = makeCallableTool(
         allowedTools,
         maxTurns,
       });
-    },
-  })
-);
-
-export function auditZeroTrustPolicy(routeOrFile: string, codeSnippet: string) {
-  const findings: string[] = [];
-
-  if (codeSnippet.includes('query(') && !codeSnippet.includes('app.current_tenant_id') && !codeSnippet.includes('withTenantTransaction') && !codeSnippet.includes('withTenantContext')) {
-    findings.push('CRITICAL: Database query lacks scoped tenant context (tenant-scope risk). Must use scoped context to prevent cross-tenant leaks.');
-  }
-
-  if (/role:\s*['"]admin['"]/i.test(codeSnippet) && !codeSnippet.includes('expiresAt')) {
-    findings.push('VIOLATION: Static administrative entitlement detected. Violates Zero Standing Privilege.');
-  }
-
-  if (codeSnippet.includes('revokeSession') && !codeSnippet.includes('redis')) {
-    findings.push('WARNING: Session revocation must sync immediately with Redis 7 token blacklist.');
-  }
-
-  return {
-    passed: findings.length === 0,
-    findings,
-    reviewedTarget: routeOrFile,
-    tenantScopeCompliant: !findings.some((f) => f.includes('tenant-scope risk')),
-    zspEnforced: !findings.some((f) => f.includes('Zero Standing Privilege')),
-    redisRevocationActive: !findings.some((f) => f.includes('Redis 7 token blacklist')),
-  };
-}
-
-export const auditZeroTrustPolicyTool = makeCallableTool(
-  new FunctionTool({
-    name: 'audit_zero_trust_policy',
-    description: 'Verifies continuous risk re-scoring hooks, tenant scoping, and zero standing privilege rules in source code.',
-    parameters: z.object({
-      routeOrFile: z.string().describe('Target route or filename being audited'),
-      codeSnippet: z.string().describe('Code snippet to evaluate for security compliance'),
-    }),
-    execute: async ({ routeOrFile, codeSnippet }: { routeOrFile: string; codeSnippet: string }) => {
-      return auditZeroTrustPolicy(routeOrFile, codeSnippet);
     },
   })
 );

@@ -222,19 +222,42 @@ describe('Phase 2: Composio & SaaS Connectors', () => {
     });
 
     it('executes sheetsReadRangeTool and sheetsAppendRowTool', async () => {
-      const readResult = await (sheetsReadRangeTool as any).execute({
-        spreadsheetId: 'sheet-789',
-        range: 'Q3!A1:D10',
-      });
-      expect(readResult.success).toBe(true);
-      expect(readResult.values).toBeDefined();
+      const prevMock = process.env.MOCK_COMPOSIO;
+      process.env.MOCK_COMPOSIO = 'true';
+      try {
+        const readResult = await (sheetsReadRangeTool as any).execute({
+          spreadsheetId: 'sheet-789',
+          range: 'Q3!A1:D10',
+        });
+        expect(readResult.success).toBe(true);
+        expect(readResult.values).toBeDefined();
 
-      const appendResult = await (sheetsAppendRowTool as any).execute({
-        spreadsheetId: 'sheet-789',
-        sheetName: 'AuditLog',
-        row: ['Task #101', 'Approved', 'godlion'],
-      });
-      expect(appendResult.success).toBe(true);
+        const appendResult = await (sheetsAppendRowTool as any).execute({
+          spreadsheetId: 'sheet-789',
+          sheetName: 'AuditLog',
+          row: ['Task #101', 'Approved', 'godlion'],
+        });
+        expect(appendResult.success).toBe(true);
+      } finally {
+        if (prevMock === undefined) delete process.env.MOCK_COMPOSIO;
+        else process.env.MOCK_COMPOSIO = prevMock;
+      }
+    });
+
+    it('fails loudly with NOT_CONFIGURED when ComposioClient has no API key and mockMode is not enabled', async () => {
+      const prevKey = process.env.COMPOSIO_API_KEY;
+      const prevMock = process.env.MOCK_COMPOSIO;
+      delete process.env.COMPOSIO_API_KEY;
+      delete process.env.MOCK_COMPOSIO;
+      try {
+        const client = new ComposioClient();
+        const res = await client.executeAction('SLACK_SEND_MESSAGE', { channel: '#ops', text: 'hi' });
+        expect(res.success).toBe(false);
+        expect(res.error).toContain('NOT_CONFIGURED');
+      } finally {
+        if (prevKey !== undefined) process.env.COMPOSIO_API_KEY = prevKey;
+        if (prevMock !== undefined) process.env.MOCK_COMPOSIO = prevMock;
+      }
     });
   });
 

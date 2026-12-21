@@ -28,6 +28,7 @@ import { costOfUsage, priceTableFromEnv } from '../config/pricing.js';
 import { runTraceCollector } from '../telemetry/trace_store.js';
 import { getDecisionReceiptStore } from '../telemetry/decision_receipts.js';
 import { formatRunScorecardLog } from '../telemetry/scorecard.js';
+import { pruneExpiredMapEntries } from './store_prune.js';
 import { resolveTrustTier, type TrustTier } from '../security/trust_tiers.js';
 import { runLlmAgent, type AgentRunFn } from './agent_runner.js';
 import { cleanReferenceIds, resolveReferences, withReferences, type ArtifactLookup } from './artifact_references.js';
@@ -806,19 +807,8 @@ export class InitiativeService {
 
   private pruneSuspended(): void {
     const cutoff = Date.now() - this.suspendedTtlMs;
-    for (const [id, store] of this.stores) {
-      if (this.running.has(id)) continue;
-      if (store.createdAt < cutoff) {
-        this.stores.delete(id);
-        this.forget(id);
-      }
-    }
-    for (const [id, store] of this.checkpoints) {
-      if (this.running.has(id)) continue;
-      if (store.createdAt < cutoff) {
-        this.checkpoints.delete(id);
-        this.forget(id);
-      }
-    }
+    const evict = (id: string) => this.forget(id);
+    pruneExpiredMapEntries(this.stores, this.running, cutoff, evict);
+    pruneExpiredMapEntries(this.checkpoints, this.running, cutoff, evict);
   }
 }

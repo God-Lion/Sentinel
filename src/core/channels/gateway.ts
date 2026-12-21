@@ -12,7 +12,9 @@ import { formatChannelSummary, resolveProfilePolicyOverlay } from '../runtime/pr
 import type { BoardLauncher, BoardService } from '../board/service.js';
 import type { Scheduler } from '../scheduler/scheduler.js';
 import { authenticateWebhookRequest } from './webhook_request_auth.js';
-import { admitInboundTurn, extractHeaderValue } from './ingress_admission.js';
+import { admitAndClaimInbound } from './inbound_helpers.js';
+import { dispatchWebhookToAdapter, extractWebhookDeliveryId } from './webhook_dispatch.js';
+import { runExecuteCommand, runGoalCommand, runScheduleCommand, runStopCommand } from './gateway_commands.js';
 import { ChannelIdempotencyLedger } from './idempotency.js';
 import { sensoryReplyOptions } from './reply_options.js';
 import { helpText, isCommandInterpretationSuppressed, parseIntent, resolveIntent, CONVERT_TO_TASK_REGEX } from './normalizer.js';
@@ -447,37 +449,17 @@ export class ChannelGateway {
     const signal = turnOpts?.signal;
     if (signal?.aborted) return;
 
-    const explicitIdemKey = msg.idempotencyKey?.trim();
-    const verdict = admitInboundTurn(msg, { voice: turnOpts?.voice, profile: msg.profile ?? this.defaultApp });
-    if (!verdict.admitted) {
-      this.log('warn', `Rejected inbound message from ${msg.channel}/${msg.threadId}: ${verdict.reason ?? 'not admitted'}`);
-      return;
-    }
-
-    const inboundIdemKey = explicitIdemKey ? `${msg.channel}:${msg.threadId}:${explicitIdemKey}` : undefined;
-    if (inboundIdemKey) {
-      const claim = this.idempotency.claim('inbound', inboundIdemKey);
-      if (!claim.claimed) {
-        this.log('info', `Suppressed duplicate inbound message (${claim.status}) for ${msg.channel}/${msg.threadId} key=${explicitIdemKey}`);
-        return;
-      }
-    }
-
-    const custodyKey = custodyLeaseKey({ channel: msg.channel, accountId: msg.profile, threadId: msg.threadId });
-    const trimmedRaw = (msg.text ?? '').trim();
-    const suppressCommands = isCommandInterpretationSuppressed(msg);
-    const isStopCmd = !suppressCommands && /^\/(?:stop|cancel)\b/i.test(trimmedRaw);
-    const bypassQueue = !suppressCommands && isActiveRunSafeCommand(trimmedRaw);
-
-    if (isStopCmd) {
-      await this.custody.abortLease(custodyKey, {
-        cutoffTimestamp: msg.timestamp || this.clock(),
-        cutoffMessageId: msg.replyTo,
-      });
-    } else if (this.abortCustody.isSuperseded(custodyKey, { timestamp: msg.timestamp, messageId: msg.replyTo })) {
-      return;
-    }
-    const turnEpoch = this.abortCustody.currentEpoch(custodyKey);
+    const admission = await admitAndClaimInbound(msg, {
+      voice: turnOpts?.voice,
+      defaultApp: this.defaultApp,
+      idempotency: this.idempotency,
+      custody: this.custody,
+      abortCustody: this.abortCustody,
+      clock: this.clock,
+      log: this.log,
+    });
+    if (!admission.proceed) return;
+    const { custodyKey, turnEpoch, bypassQueue } = admission;
 
     this.messageCount++;
     this.lastActivityAt = this.clock();
@@ -707,55 +689,18 @@ export class ChannelGateway {
     const auth = authenticateWebhookRequest(adapter, channelId, payload, headers, rawBody);
     if (!auth.ok) return auth;
 
-    const deliveryId =
-      extractHeaderValue(headers, 'idempotency-key') ||
-      extractHeaderValue(headers, 'x-delivery-id') ||
-      extractHeaderValue(headers, 'x-github-delivery') ||
-      extractHeaderValue(headers, 'x-slack-request-id');
-
-    if (deliveryId) {
-      const claim = this.idempotency.claim('webhook', `${channelId}:${deliveryId}`);
-      if (!claim.claimed) {
-        return { ok: true, status: 200 };
-      }
+    const deliveryId = extractWebhookDeliveryId(headers);
+    const claimKey = deliveryId ? `${channelId}:${deliveryId}` : undefined;
+    if (claimKey && !this.idempotency.claim('webhook', claimKey).claimed) {
+      return { ok: true, status: 200 };
     }
 
     try {
-      if (typeof (adapter as any).handleWebhookPayload === 'function') {
-        const secret = typeof headers['x-telegram-bot-api-secret-token'] === 'string'
-          ? headers['x-telegram-bot-api-secret-token']
-          : undefined;
-        const result = await (adapter as any).handleWebhookPayload(payload, secret);
-        if (deliveryId) this.idempotency.complete('webhook', `${channelId}:${deliveryId}`, result);
-        return result;
-      }
-
-      if (typeof (adapter as any).handlePayload === 'function') {
-        const result = await (adapter as any).handlePayload(payload, headers);
-        if (deliveryId) this.idempotency.complete('webhook', `${channelId}:${deliveryId}`, result);
-        return result;
-      }
-
-      // Generic fallback: interpret body as InboundMessage
-      const b = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
-      const text = typeof b.text === 'string' ? b.text : typeof b.message === 'string' ? b.message : '';
-      const inbound: InboundMessage = {
-        channel: channelId,
-        threadId: String(b.threadId ?? b.chatId ?? 'webhook'),
-        userId: String(b.userId ?? 'webhook'),
-        userName: typeof b.userName === 'string' ? b.userName : undefined,
-        text,
-        kind: text.startsWith('/') ? 'command' : 'text',
-        ...(deliveryId && { idempotencyKey: deliveryId }),
-        raw: payload,
-        timestamp: this.clock(),
-      };
-
-      adapter.onMessage(inbound);
-      if (deliveryId) this.idempotency.complete('webhook', `${channelId}:${deliveryId}`);
-      return { ok: true, status: 200 };
+      const result = await dispatchWebhookToAdapter(adapter, channelId, payload, headers, deliveryId, this.clock);
+      if (claimKey) this.idempotency.complete('webhook', claimKey, result);
+      return result;
     } catch (err) {
-      if (deliveryId) this.idempotency.release('webhook', `${channelId}:${deliveryId}`);
+      if (claimKey) this.idempotency.release('webhook', claimKey);
       throw err;
     }
   }
@@ -893,78 +838,22 @@ export class ChannelGateway {
     await reply(listing, `📋 *Tasks*\n\n${listing}`);
   }
 
+  private commandDeps() {
+    return { board: this.board, launcher: this.launcher, scheduler: this.scheduler, defaultApp: this.defaultApp, log: this.log };
+  }
+
   private async cmdSchedule(_msg: InboundMessage, _command: string, _args: Record<string, unknown>, reply: Reply): Promise<void> {
-    if (!this.scheduler) {
-      await reply('Scheduler is not enabled on this server.');
-      return;
-    }
-    const list = this.scheduler.list();
-    if (list.length === 0) {
-      await reply('No schedules configured.');
-      return;
-    }
-    const lines = list.map((s) => `• \`${s.id}\`: ${s.name} (${s.when}) - ${s.enabled ? 'Enabled' : 'Disabled'}`);
-    const md = ['⏰ *Schedules:*', '', ...lines].join('\n');
-    await reply(lines.join('\n'), md);
+    await runScheduleCommand(this.commandDeps(), reply);
   }
 
   /** `/run <id>`: a board task if there is one with that id, otherwise a schedule. */
   private async cmdRun(_msg: InboundMessage, _command: string, args: Record<string, unknown>, reply: Reply): Promise<void> {
-    const id = String(args.id ?? '').trim();
-    if (!id) {
-      await reply('Usage: /run <task-or-schedule-id>');
-      return;
-    }
-
-    // Check if it's a board task
-    if (this.board) {
-      try {
-        const task = this.board.get(id);
-        if (task) {
-          this.board.run(id);
-          await reply(`🚀 Launched task "${task.title}" (${id}). Follow progress or send /status.`);
-          return;
-        }
-      } catch (err: any) {
-        this.log('error', `Run task ${id} failed: ${err?.message ?? err}`);
-      }
-    }
-
-    // Check if it's a schedule
-    if (this.scheduler) {
-      try {
-        await this.scheduler.runNow(id);
-        await reply(`🚀 Fired schedule "${id}" on demand.`);
-      } catch (err: any) {
-        await reply(`Could not run schedule "${id}": ${err?.message ?? err}`);
-      }
-      return;
-    }
-
-    await reply(`Could not find task or schedule with id "${id}".`);
+    await runExecuteCommand(this.commandDeps(), args, reply);
   }
 
   /** `/stop <id>` and `/cancel <id>`. */
   private async cmdStop(_msg: InboundMessage, _command: string, args: Record<string, unknown>, reply: Reply): Promise<void> {
-    const id = String(args.id ?? '').trim();
-    if (!id) {
-      await reply('Usage: /stop <id>');
-      return;
-    }
-    try {
-      if (this.board) {
-        this.board.cancel(id);
-        await reply(`⏹️ Cancelled task "${id}".`);
-        return;
-      }
-      if (this.launcher) {
-        this.launcher.cancel(id);
-        await reply(`⏹️ Cancelled run "${id}".`);
-        return;
-      }
-    } catch (err: any) {
-      await reply(`Could not cancel "${id}": ${err?.message ?? err}`);
-    }
+    await runStopCommand(this.commandDeps(), args, reply);
   }
 
   /** The account a task is filed on when the sender is not the owner (nothing to say for the owner: the operator's, as always). */
@@ -998,24 +887,7 @@ export class ChannelGateway {
   }
 
   private async cmdGoal(_msg: InboundMessage, _command: string, args: Record<string, unknown>, reply: Reply): Promise<void> {
-    const text = String(args.text ?? '').trim();
-    if (!text) {
-      await reply('Usage: /goal <goal title or outcome>');
-      return;
-    }
-    if (this.board && typeof (this.board as any).createGoal === 'function') {
-      const targetApp = this.defaultApp ?? 'assistant';
-      const goal = (this.board as any).createGoal(targetApp, {
-        title: text,
-        description: text,
-        successCriteria: [text],
-      });
-      const replyText = `🎯 Created business goal "${goal.title}" [${goal.id}] on the board.`;
-      const md = `🎯 *Business Goal Queued on Board*\n*Goal*: ${goal.title}\n*ID*: \`${goal.id}\`\n\nThe autonomous engine will decompose and drive milestones toward this goal.`;
-      await reply(replyText, md);
-      return;
-    }
-    await reply('Goal store is not enabled on this server.');
+    await runGoalCommand(this.commandDeps(), args, reply);
   }
 
   /** Sends an interactive approval card with quick Approve and Reject action buttons */

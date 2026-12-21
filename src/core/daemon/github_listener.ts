@@ -27,6 +27,7 @@ export class GitHubListener implements PollerSource {
   }) => Promise<string | undefined>;
   private readonly mockEventQueue: Array<{ event: string; payload: GitHubEventPayload }> = [];
   private readonly processedEventIds = new Set<string>();
+  private hasTestInjection = false;
 
   constructor(
     config: GitHubListenerConfig = {},
@@ -46,6 +47,7 @@ export class GitHubListener implements PollerSource {
    * Enqueues an event for mock mode or testing.
    */
   enqueueMockEvent(event: string, payload: GitHubEventPayload): void {
+    this.hasTestInjection = true;
     this.mockEventQueue.push({ event, payload });
   }
 
@@ -89,6 +91,17 @@ export class GitHubListener implements PollerSource {
    */
   async runPoll(): Promise<PollerResult> {
     const startTime = Date.now();
+    if (!this.hasTestInjection && !this.config.token && !this.config.webhookSecret) {
+      return {
+        sourceId: this.id,
+        itemsFound: 0,
+        tasksCreated: 0,
+        errors: ['NOT_CONFIGURED: GitHubListener requires a GitHub token or webhookSecret'],
+        durationMs: Date.now() - startTime,
+        timestamp: Date.now(),
+      };
+    }
+
     let itemsFound = 0;
     let tasksCreated = 0;
     const errors: string[] = [];

@@ -13,6 +13,7 @@ import type { DurableSink, MnemoryStore } from './store.js';
 import { telemetryPipeline } from '../../telemetry/event_stream.js';
 import { sanitizeLogValue } from '../../telemetry/log_sanitizer.js';
 import { getMnemoryEngine, peekMnemoryEngine, MNEMORY_ENGINE_USER } from './engine.js';
+import { normalizeStoreArtifactInput, findDedupeArtifact, buildArtifactRecord } from './artifact_helpers.js';
 
 /** Share of words two texts have in common (the proxy `remember` uses to treat two entries as the same fact). */
 export function wordOverlap(a: string, b: string): number {
@@ -594,115 +595,25 @@ export class MnemoryClient {
     agentId?: string,
     changeSummary?: string
   ): Promise<MnemoryArtifact> {
-    let finalArtifactId: string;
-    let finalTitle: string;
-    let finalContent: string;
-    let finalTags: string[];
-    let finalAgentId: string;
-    let finalChangeSummary: string | undefined = changeSummary;
-    let finalTaskId: string | undefined;
-    let hasExplicitId = true;
+    const input = normalizeStoreArtifactInput(
+      artifactOrId,
+      this.config.defaultAgentId,
+      title,
+      content,
+      tags,
+      agentId,
+      changeSummary
+    );
 
-    if (typeof artifactOrId === 'string') {
-      finalArtifactId = artifactOrId;
-      finalTitle = title || artifactOrId;
-      finalContent = content || '';
-      finalTags = tags || [];
-      finalAgentId = agentId || this.config.defaultAgentId;
-    } else {
-      hasExplicitId = Boolean(artifactOrId.artifactId?.trim());
-      finalArtifactId = artifactOrId.artifactId || `art-${Math.random().toString(36).substring(2, 9)}`;
-      finalTitle = artifactOrId.title;
-      finalContent = artifactOrId.content;
-      finalTags = artifactOrId.tags || [];
-      finalAgentId = artifactOrId.agentId || artifactOrId.lastEditedBy || this.config.defaultAgentId;
-      finalTaskId = artifactOrId.taskId;
-      if (!finalChangeSummary && artifactOrId.changeSummary) {
-        finalChangeSummary = artifactOrId.changeSummary;
-      }
-    }
-
-    // Dedupe automated artifact saves (no explicit artifactId) for the same task + agent:
-    // - Identical normalized content -> return existing artifact unchanged (no duplicate rows).
-    // - Same normalized title -> update existing artifact in place as a new revision.
-    if (!hasExplicitId && finalTaskId) {
-      const normContent = finalContent.trim();
-      const normTitle = finalTitle.trim().toLowerCase();
-      for (const candidate of this.artifactStore.values()) {
-        if (candidate.taskId !== finalTaskId) continue;
-        const candidateAgent = candidate.createdBy || candidate.agentId;
-        if (candidateAgent !== finalAgentId) continue;
-        if (candidate.content.trim() === normContent) {
-          return candidate;
-        }
-        if (candidate.title.trim().toLowerCase() === normTitle) {
-          finalArtifactId = candidate.artifactId;
-          break;
-        }
-      }
-    }
+    const dedupe = findDedupeArtifact(this.artifactStore.values(), input);
+    if (dedupe.exactMatch) return dedupe.exactMatch;
+    if (dedupe.reviseId) input.artifactId = dedupe.reviseId;
 
     const now = new Date().toISOString();
-    const existing = this.artifactStore.get(finalArtifactId);
+    const existing = this.artifactStore.get(input.artifactId);
+    const record = buildArtifactRecord(input, existing, now);
 
-    let record: MnemoryArtifact;
-
-    if (existing) {
-      // EDIT / UPDATE EXISTING ARTIFACT
-      const newVersion = (existing.version || 1) + 1;
-      const history = existing.editHistory ? [...existing.editHistory] : [
-        {
-          agentId: existing.createdBy || existing.agentId,
-          editedAt: existing.createdAt,
-          changeSummary: 'Initial creation',
-        },
-      ];
-      history.push({
-        agentId: finalAgentId,
-        editedAt: now,
-        changeSummary: finalChangeSummary || `Revision ${newVersion} updated by ${finalAgentId}`,
-      });
-
-      record = {
-        artifactId: finalArtifactId,
-        title: finalTitle,
-        content: finalContent,
-        tags: Array.from(new Set([...(existing.tags || []), ...finalTags])),
-        agentId: existing.agentId || existing.createdBy || finalAgentId,
-        createdBy: existing.createdBy || existing.agentId || finalAgentId,
-        createdAt: existing.createdAt || now,
-        lastEditedBy: finalAgentId,
-        updatedAt: now,
-        version: newVersion,
-        editHistory: history,
-        // The run that made it keeps it, whoever edits it later
-        ...((existing.taskId ?? finalTaskId) && { taskId: existing.taskId ?? finalTaskId }),
-      };
-    } else {
-      // NEW ARTIFACT CREATION
-      record = {
-        artifactId: finalArtifactId,
-        title: finalTitle,
-        content: finalContent,
-        tags: finalTags,
-        agentId: finalAgentId,
-        createdBy: finalAgentId,
-        createdAt: now,
-        lastEditedBy: finalAgentId,
-        updatedAt: now,
-        version: 1,
-        editHistory: [
-          {
-            agentId: finalAgentId,
-            editedAt: now,
-            changeSummary: finalChangeSummary || 'Initial artifact generation',
-          },
-        ],
-        ...(finalTaskId && { taskId: finalTaskId }),
-      };
-    }
-
-    this.artifactStore.set(finalArtifactId, record);
+    this.artifactStore.set(input.artifactId, record);
     return record;
   }
 

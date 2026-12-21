@@ -26,6 +26,7 @@ export class EmailPoller implements PollerSource {
   }) => Promise<string | undefined>;
   private readonly inbox: EmailMessage[] = [];
   private readonly processedIds = new Set<string>();
+  private hasTestInjection = false;
 
   constructor(
     config: EmailPollerConfig = {},
@@ -54,6 +55,7 @@ export class EmailPoller implements PollerSource {
       body: email.body,
       headers: email.headers,
     };
+    this.hasTestInjection = true;
     this.inbox.push(fullEmail);
     return fullEmail;
   }
@@ -63,6 +65,17 @@ export class EmailPoller implements PollerSource {
    */
   async runPoll(): Promise<PollerResult> {
     const startTime = Date.now();
+    if (!this.hasTestInjection && !this.config.host) {
+      return {
+        sourceId: this.id,
+        itemsFound: 0,
+        tasksCreated: 0,
+        errors: ['NOT_CONFIGURED: EmailPoller requires host or an explicit mail source'],
+        durationMs: Date.now() - startTime,
+        timestamp: Date.now(),
+      };
+    }
+
     let itemsFound = 0;
     let tasksCreated = 0;
     const errors: string[] = [];

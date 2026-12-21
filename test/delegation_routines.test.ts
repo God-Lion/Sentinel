@@ -3,6 +3,7 @@ import * as http from 'node:http';
 import {
   ThreadManager,
   DelegationManager,
+  setSharedDelegationManager,
   RoutineExecutor,
   createPeerDelegateTool,
   createPeerAskTool,
@@ -236,7 +237,17 @@ describe('Phase 4: Peer Delegation & Threaded Multi-Agent Routines', () => {
     it('creates and executes peer_delegate tool', async () => {
       const threadManager = new ThreadManager();
       const thread = threadManager.createThread({ participants: ['planner'] });
-      const delegationManager = new DelegationManager({}, threadManager);
+      const delegationManager = new DelegationManager(
+        {
+          agentExecutor: async (agent, task, input) => ({
+            executedBy: agent,
+            task,
+            input,
+            status: 'SUCCESS',
+          }),
+        },
+        threadManager
+      );
 
       const tool = createPeerDelegateTool('planner', delegationManager, thread.threadId);
       expect(tool.name).toBe('peer_delegate');
@@ -398,6 +409,17 @@ describe('Phase 4: Peer Delegation & Threaded Multi-Agent Routines', () => {
     let baseUrl: string;
 
     beforeAll(async () => {
+      setSharedDelegationManager(
+        new DelegationManager({
+          agentExecutor: async (agent, task, input) => ({
+            executedBy: agent,
+            task,
+            input,
+            status: 'SUCCESS',
+          }),
+        })
+      );
+
       const mockService = new InitiativeService({
         workspaceRoot: process.cwd(),
       });
@@ -416,6 +438,7 @@ describe('Phase 4: Peer Delegation & Threaded Multi-Agent Routines', () => {
     });
 
     afterAll(async () => {
+      setSharedDelegationManager(undefined);
       await new Promise<void>((resolve) => server.close(() => resolve()));
     });
 

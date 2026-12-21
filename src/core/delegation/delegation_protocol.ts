@@ -173,19 +173,13 @@ export class DelegationManager {
     input: Record<string, unknown>,
     _callStack: string[]
   ): Promise<unknown> {
-    if (this.executor) {
-      return this.executor(agent, task, input);
+    if (!this.executor) {
+      throw new Error(
+        `NOT_CONFIGURED: No agentExecutor is configured for DelegationManager (cannot delegate "${task}" to "${agent}")`
+      );
     }
 
-    // Default simulation executor for subtasks
-    return {
-      executedBy: agent,
-      task,
-      input,
-      status: 'SUCCESS',
-      summary: `Sub-task "${task}" completed by agent "${agent}"`,
-      timestamp: new Date().toISOString(),
-    };
+    return this.executor(agent, task, input);
   }
 
   getActiveRequests(): DelegationRequest[] {
@@ -201,6 +195,11 @@ export function getSharedDelegationManager(): DelegationManager {
     sharedDelegationManager = new DelegationManager();
   }
   return sharedDelegationManager;
+}
+
+/** Overrides or resets the shared DelegationManager (primarily for tests or custom server wiring). */
+export function setSharedDelegationManager(manager: DelegationManager | undefined): void {
+  sharedDelegationManager = manager;
 }
 
 /**

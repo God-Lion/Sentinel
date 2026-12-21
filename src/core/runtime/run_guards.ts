@@ -16,34 +16,15 @@ import { createHash } from 'node:crypto';
 import * as path from 'path';
 import { getRunScope, type RunScope } from './run_scope.js';
 import { WorkingSetLedger } from './working_set_ledger.js';
-
-interface ReadCursor {
-  nextOffset: number;
-  totalBytes: number;
-  endLine?: number;
-  totalLines?: number;
-}
-
-export interface CachedReadDigest {
-  readonly filePath: string;
-  readonly offset: number;
-  readonly contentHash: string;
-  readonly startOffset: number;
-  readonly endOffset: number;
-  readonly totalBytes: number;
-  readonly startLine?: number;
-  readonly endLine?: number;
-  readonly totalLines?: number;
-  readonly headPreview: string;
-  readonly tailPreview: string;
-  readonly recordedAt: number;
-}
-
-export interface ToolLoopEntry {
-  toolName: string;
-  argsHash: string;
-  outputHash: string;
-}
+import {
+  formatValidationBreakerWarning,
+  formatValidationFailurePrompt,
+  type CachedReadDigest,
+  type ReadCursor,
+  type ToolLoopEntry,
+  type ValidationFailureBreakerResult,
+} from './run_guards_types.js';
+export type { CachedReadDigest, ToolLoopEntry, ValidationFailureBreakerResult } from './run_guards_types.js';
 
 interface GuardState {
   configWrites: Map<string, number>;
@@ -761,14 +742,6 @@ export function recordDeniedWrite(filePath: string): string | null {
   return null;
 }
 
-export interface ValidationFailureBreakerResult {
-  tripped: boolean;
-  count: number;
-  limit: number;
-  failoverRecommended: boolean;
-  message: string;
-}
-
 /**
  * Checks whether a tool's schema-validation circuit breaker has already tripped in this run.
  */
@@ -778,15 +751,8 @@ export function checkToolValidationBreaker(
 ): string | null {
   const max = limit('PIPELINE_TOOL_VALIDATION_FAIL_LIMIT', 2, env);
   if (max === 0 || !toolName) return null;
-  const s = state();
-  const count = s.validationFailures.get(toolName) ?? 0;
-  if (count >= max) {
-    return (
-      `VALIDATION CIRCUIT BREAKER: '${toolName}' failed schema validation ${count} times in this run. ` +
-      `Stop retrying malformed tool calls and fail over to secondary SLM (qwen3:8b) or call escalate_to_frontier.`
-    );
-  }
-  return null;
+  const count = state().validationFailures.get(toolName) ?? 0;
+  return count >= max ? formatValidationBreakerWarning(toolName, count) : null;
 }
 
 /**
@@ -816,22 +782,9 @@ export function recordToolValidationFailure(
   }
 
   const tripped = max > 0 && (next >= max || s.consecutiveValidationFailures >= max);
-  const message = tripped
-    ? recordRefusal(
-        `VALIDATION CIRCUIT BREAKER (${next}/${max} malformed '${toolName}' calls): ${summary}. ` +
-          `Fail over to secondary SLM (qwen3:8b) or escalate_to_frontier instead of retrying truncated JSON.`,
-        env,
-        `validation:${toolName}`
-      )
-    : `Tool '${toolName}' argument validation failed (${next}/${max}): ${summary}. Fix the schema and emit required keys first.`;
-
-  return {
-    tripped,
-    count: next,
-    limit: max,
-    failoverRecommended: tripped,
-    message,
-  };
+  const rawMessage = formatValidationFailurePrompt(toolName, next, max, summary, tripped);
+  const message = tripped ? recordRefusal(rawMessage, env, `validation:${toolName}`) : rawMessage;
+  return { tripped, count: next, limit: max, failoverRecommended: tripped, message };
 }
 
 /** Clears consecutive validation failure counters after a valid tool call succeeds. */
