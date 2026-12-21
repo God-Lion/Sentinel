@@ -7,9 +7,14 @@
   Sessions created via `new` or `up` are tracked in colab-cli so they do not
   show `[?]` in `colab sessions`.
 
+  Supports Option C on A100 80 GB (`-LlmBackend vllm-litellm` or `auto`) with
+  LiteLLM gateway routing + vLLM primary model, while preserving Ollama fallback
+  for L4 / A100_G4 tiers.
+
 .EXAMPLES
   .\colab.ps1 up -Session agent-pipline -Gpu L4
   .\colab.ps1 up -Session agent-pipline -Gpu A100 -HighMem
+  .\colab.ps1 up -Session agent-pipline -Gpu A100 -HighMem -LlmBackend vllm-litellm
   .\colab.ps1 setup -Session agent-pipline
   .\colab.ps1 start -Session agent-pipline
   .\colab.ps1 status -Session agent-pipline
@@ -34,6 +39,9 @@ param(
   [ValidateSet('AUTO', 'L4', 'A100_G4', 'A100_80G')]
   [string]$Profile = 'AUTO',
 
+  [ValidateSet('auto', 'ollama', 'vllm-litellm')]
+  [string]$LlmBackend = 'auto',
+
   [string]$PrimaryModel = '',
   [string]$SecondaryModel = '',
   [string]$ContextLength = '',
@@ -42,6 +50,14 @@ param(
   [string]$NumParallel = '',
   [string]$MaxLoadedModels = '2',
   [string]$KeepAlive = '-1',
+
+  # Option C: vLLM + LiteLLM knobs (used when A100_80G + vllm-litellm)
+  [string]$VllmPrimaryModel = 'Qwen/Qwen3-32B-AWQ',
+  [int]$VllmMaxModelLen = 32768,
+  [double]$VllmGpuUtil = 0.72,
+  [int]$VllmPort = 8001,
+  [int]$LiteLlmPort = 4000,
+
   [string]$OverwriteEnv = '1',
   [string]$InstallVoiceModels = '',
   [string]$GeminiApiKey = '',
@@ -118,6 +134,7 @@ function Cmd-Setup {
   $script = @"
 set -euo pipefail
 export GPU_PROFILE='$Profile'
+export LLM_BACKEND='$LlmBackend'
 export PRIMARY_SLM_MODEL='$PrimaryModel'
 export SECONDARY_SLM_MODEL='$SecondaryModel'
 export OLLAMA_CONTEXT_LENGTH='$ContextLength'
@@ -126,6 +143,11 @@ export OLLAMA_FLASH_ATTENTION='$FlashAttention'
 export OLLAMA_NUM_PARALLEL='$NumParallel'
 export OLLAMA_MAX_LOADED_MODELS='$MaxLoadedModels'
 export OLLAMA_KEEP_ALIVE='$KeepAlive'
+export VLLM_PRIMARY_MODEL='$VllmPrimaryModel'
+export VLLM_MAX_MODEL_LEN='$VllmMaxModelLen'
+export VLLM_GPU_UTIL='$VllmGpuUtil'
+export VLLM_PORT='$VllmPort'
+export LITELLM_PORT='$LiteLlmPort'
 export OVERWRITE_ENV='$OverwriteEnv'
 export INSTALL_VOICE_MODELS='$InstallVoiceModels'
 export GEMINI_API_KEY='$GeminiApiKey'
@@ -152,9 +174,18 @@ if [[ "`$PROFILE" == "AUTO" ]]; then
   fi
 fi
 
+BACKEND="`$LLM_BACKEND"
+if [[ "`$BACKEND" == "auto" ]]; then
+  if [[ "`$PROFILE" == "A100_80G" ]]; then
+    BACKEND="vllm-litellm"
+  else
+    BACKEND="ollama"
+  fi
+fi
+
 if [[ "`$PROFILE" == "A100_80G" ]]; then
-  PRIMARY_SLM_MODEL="`${PRIMARY_SLM_MODEL:-gemma4:12b-it-q8_0}"
-  SECONDARY_SLM_MODEL="`${SECONDARY_SLM_MODEL:-qwen3:8b-q8_0}"
+  PRIMARY_SLM_MODEL="`${PRIMARY_SLM_MODEL:-coder-primary}"
+  SECONDARY_SLM_MODEL="`${SECONDARY_SLM_MODEL:-general-secondary}"
   OLLAMA_CONTEXT_LENGTH="`${OLLAMA_CONTEXT_LENGTH:-65536}"
   OLLAMA_NUM_PARALLEL="`${OLLAMA_NUM_PARALLEL:-4}"
 elif [[ "`$PROFILE" == "A100_G4" ]]; then
@@ -169,12 +200,12 @@ else
   OLLAMA_NUM_PARALLEL="`${OLLAMA_NUM_PARALLEL:-2}"
 fi
 
-export PRIMARY_SLM_MODEL SECONDARY_SLM_MODEL OLLAMA_CONTEXT_LENGTH OLLAMA_KV_CACHE_TYPE OLLAMA_FLASH_ATTENTION OLLAMA_NUM_PARALLEL OLLAMA_MAX_LOADED_MODELS OLLAMA_KEEP_ALIVE
+export PRIMARY_SLM_MODEL SECONDARY_SLM_MODEL OLLAMA_CONTEXT_LENGTH OLLAMA_KV_CACHE_TYPE OLLAMA_FLASH_ATTENTION OLLAMA_NUM_PARALLEL OLLAMA_MAX_LOADED_MODELS OLLAMA_KEEP_ALIVE LLM_BACKEND="`$BACKEND"
 [[ -n "`$OVERWRITE_ENV" ]] && export OVERWRITE_ENV || unset OVERWRITE_ENV
 [[ -n "`$INSTALL_VOICE_MODELS" ]] && export INSTALL_VOICE_MODELS || unset INSTALL_VOICE_MODELS
 [[ -n "`$GEMINI_API_KEY" ]] && export GEMINI_API_KEY || unset GEMINI_API_KEY
 
-echo "Detected VRAM: `${VRAM_GB} GB -> Profile: `$PROFILE"
+echo "Detected VRAM: `${VRAM_GB} GB -> Profile: `$PROFILE | Backend: `$BACKEND"
 echo "Primary: `$PRIMARY_SLM_MODEL | Secondary: `$SECONDARY_SLM_MODEL | Context: `$OLLAMA_CONTEXT_LENGTH | KV: `$OLLAMA_KV_CACHE_TYPE | Parallel: `$OLLAMA_NUM_PARALLEL | KeepAlive: `$OLLAMA_KEEP_ALIVE"
 
 if [[ -d "`$REPO_DIR/.git" ]]; then
@@ -185,6 +216,88 @@ fi
 
 cd "`$REPO_DIR"
 bash deploy/colab/setup.sh
+
+if [[ "`$BACKEND" == "vllm-litellm" ]]; then
+  echo "=== Option C: Writing LiteLLM gateway config ==="
+  cat <<'LITELLM_EOF' > /content/litellm_config.yaml
+model_list:
+  - model_name: coder-primary
+    litellm_params:
+      model: openai/${VllmPrimaryModel}
+      api_base: http://127.0.0.1:${VllmPort}/v1
+      api_key: local
+      timeout: 60
+      rpm: 120
+
+  - model_name: general-secondary
+    litellm_params:
+      model: openai/qwen3:8b
+      api_base: http://127.0.0.1:11434/v1
+      api_key: local
+      timeout: 30
+      rpm: 240
+
+  - model_name: frontier-gemini
+    litellm_params:
+      model: gemini/gemini-3.8-flash
+      api_key: os.environ/GEMINI_API_KEY
+      timeout: 180
+
+  - model_name: frontier-deepseek
+    litellm_params:
+      model: deepseek/deepseek-chat
+      api_key: os.environ/DEEPSEEK_API_KEY
+      api_base: os.environ/DEEPSEEK_BASE_URL
+      timeout: 180
+
+  - model_name: frontier-anthropic
+    litellm_params:
+      model: anthropic/claude-sonnet-5-5
+      api_key: os.environ/ANTHROPIC_API_KEY
+      timeout: 180
+
+router_settings:
+  routing_strategy: simple-shuffle
+  num_retries: 2
+  fallbacks:
+    - coder-primary: [frontier-gemini, frontier-deepseek]
+    - general-secondary: [coder-primary, frontier-gemini]
+LITELLM_EOF
+
+  if ! python3 -c "import vllm, litellm" >/dev/null 2>&1; then
+    echo "Installing vllm and litellm[proxy]..."
+    pip install -q "vllm" "litellm[proxy]"
+  fi
+
+  # Apply Option C env overrides in repo .env
+  ENV_FILE="`$REPO_DIR/.env"
+  if [[ -f "`$ENV_FILE" ]]; then
+    for kv in \
+      "PRIMARY_SLM_MODEL=coder-primary" \
+      "PRIMARY_SLM_BASE_URL=http://127.0.0.1:`$LITELLM_PORT/v1" \
+      "SECONDARY_SLM_MODEL=general-secondary" \
+      "SECONDARY_SLM_BASE_URL=http://127.0.0.1:`$LITELLM_PORT/v1" \
+      "CLASSIFY_SLM_PROVIDER=secondary" \
+      "VOICE_SLM_PROVIDER=primary" \
+      "SLM_LANES=on" \
+      "SLM_PRIMARY_SLOTS=2" \
+      "SLM_SECONDARY_SLOTS=2" \
+      "SLM_SECONDARY_RESERVE=1" \
+      "PIPELINE_VRAM_POLICY=1" \
+      "PIPELINE_VRAM_BUDGET_MB=80000" \
+      "ROUTER_LEARNING_ENABLED=1" \
+      "ROUTER_LEARNING_MIN_SAMPLES=4" \
+      "ROUTER_LEARNING_SUCCESS_FLOOR=0.6" \
+      "ROUTER_LEARNING_EXPLORATION_RATE=0.05"; do
+      k="`${kv%%=*}"
+      if grep -q "^`${k}=" "`$ENV_FILE"; then
+        sed -i "s|^`${k}=.*|`${kv}|" "`$ENV_FILE"
+      else
+        echo "`$kv" >> "`$ENV_FILE"
+      fi
+    done
+  fi
+fi
 "@
   Invoke-RemoteBash -Script $script
 }
@@ -195,6 +308,51 @@ set -euo pipefail
 TUNNEL_LOG="/content/start_tunnel.log"
 pkill -f 'deploy/colab/start.py' || true
 rm -f "`$TUNNEL_LOG"
+
+if [[ '$LlmBackend' == 'vllm-litellm' ]] || [[ -f /content/litellm_config.yaml && '$LlmBackend' == 'auto' ]]; then
+  echo "=== Starting vLLM ($VllmPrimaryModel on :$VllmPort) & LiteLLM (:$LiteLlmPort) ==="
+  pkill -f 'vllm.entrypoints.openai.api_server' || true
+  pkill -f 'litellm --config' || true
+  sleep 1
+
+  setsid nohup python3 -m vllm.entrypoints.openai.api_server \
+    --model '$VllmPrimaryModel' \
+    --port '$VllmPort' \
+    --max-model-len '$VllmMaxModelLen' \
+    --gpu-memory-utilization '$VllmGpuUtil' \
+    --quantization awq \
+    --trust-remote-code \
+    >/content/vllm.log 2>&1 </dev/null &
+  VLLM_PID=`$!
+  disown "`$VLLM_PID" 2>/dev/null || true
+
+  echo "Waiting for vLLM health on :$VllmPort (PID `$VLLM_PID)..."
+  for _ in `$(seq 1 180); do
+    if curl -fsS --max-time 2 "http://127.0.0.1:$VllmPort/health" >/dev/null 2>&1; then
+      echo "vLLM is ready."
+      break
+    fi
+    if ! kill -0 "`$VLLM_PID" 2>/dev/null; then
+      echo "vLLM exited early. Last log lines:"
+      tail -n 40 /content/vllm.log || true
+      exit 1
+    fi
+    sleep 1
+  done
+
+  setsid nohup litellm --config /content/litellm_config.yaml --host 127.0.0.1 --port '$LiteLlmPort' \
+    >/content/litellm.log 2>&1 </dev/null &
+  LITELLM_PID=`$!
+  disown "`$LITELLM_PID" 2>/dev/null || true
+
+  for _ in `$(seq 1 60); do
+    if curl -fsS --max-time 2 "http://127.0.0.1:$LiteLlmPort/health/liveliness" >/dev/null 2>&1; then
+      echo "LiteLLM is ready on :$LiteLlmPort (PID `$LITELLM_PID)."
+      break
+    fi
+    sleep 0.5
+  done
+fi
 
 setsid nohup python3 -u '$RepoDir/deploy/colab/start.py' --tunnel --port '$UiPort' --api-port '$ApiPort' >"`$TUNNEL_LOG" 2>&1 </dev/null &
 START_PID=`$!
@@ -259,6 +417,12 @@ set -euo pipefail
 echo '=== API Health ==='
 $healthCmd || echo '(unreachable)'
 echo ''
+echo '=== LiteLLM / vLLM Health ==='
+curl -fsS --max-time 2 "http://127.0.0.1:$LiteLlmPort/health/liveliness" 2>/dev/null || echo '(litellm down)'
+echo ''
+curl -fsS --max-time 2 "http://127.0.0.1:$VllmPort/health" 2>/dev/null || echo '(vllm down)'
+echo ''
+pgrep -af 'vllm|litellm' || echo '(none)'
 echo '=== pipeline.log (last 30 lines) ==='
 tail -n 30 /content/pipeline.log 2>/dev/null || echo '(missing)'
 echo '=== Active Tunnels ==='
@@ -276,6 +440,12 @@ function Cmd-Logs {
 set -euo pipefail
 echo '=== /content/pipeline.log ==='
 tail -n 60 /content/pipeline.log 2>/dev/null || echo '(missing)'
+echo ''
+echo '=== /content/vllm.log ==='
+tail -n 40 /content/vllm.log 2>/dev/null || echo '(missing)'
+echo ''
+echo '=== /content/litellm.log ==='
+tail -n 40 /content/litellm.log 2>/dev/null || echo '(missing)'
 echo ''
 echo '=== /content/ollama.log ==='
 tail -n 40 /content/ollama.log 2>/dev/null || echo '(missing)'
@@ -324,6 +494,15 @@ function Cmd-Diagnose {
 }
 
 function Cmd-Stop {
+  $prevEap = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    Invoke-RemoteBash -Script "pkill -f 'vllm.entrypoints.openai.api_server' || true; pkill -f 'litellm --config' || true" 2>&1 | Out-Null
+  }
+  catch { }
+  finally {
+    $ErrorActionPreference = $prevEap
+  }
   Require-ColabCli
   & colab stop -s $Session
 }

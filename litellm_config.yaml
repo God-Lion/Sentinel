@@ -1,0 +1,42 @@
+model_list:
+  - model_name: coder-primary
+    litellm_params:
+      model: openai/Qwen/Qwen3-32B-AWQ
+      api_base: http://127.0.0.1:8001/v1
+      api_key: local
+      timeout: 60
+      rpm: 120
+
+  - model_name: general-secondary
+    litellm_params:
+      model: openai/qwen3:8b
+      api_base: http://127.0.0.1:11434/v1
+      api_key: local
+      timeout: 30
+      rpm: 240
+
+  - model_name: frontier-gemini
+    litellm_params:
+      model: gemini/gemini-3.8-flash
+      api_key: os.environ/GEMINI_API_KEY
+      timeout: 180
+
+  - model_name: frontier-deepseek
+    litellm_params:
+      model: deepseek/deepseek-chat
+      api_key: os.environ/DEEPSEEK_API_KEY
+      api_base: os.environ/DEEPSEEK_BASE_URL
+      timeout: 180
+
+  - model_name: frontier-anthropic
+    litellm_params:
+      model: anthropic/claude-sonnet-5-5
+      api_key: os.environ/ANTHROPIC_API_KEY
+      timeout: 180
+
+router_settings:
+  routing_strategy: simple-shuffle
+  num_retries: 2
+  fallbacks:
+    - coder-primary: [frontier-gemini, frontier-deepseek]
+    - general-secondary: [coder-primary, frontier-gemini]
