@@ -18,195 +18,66 @@
  */
 import { node, Workflow, type NodeContext } from '@google/adk';
 import { getRunScope } from '../runtime/run_scope.js';
-import { compileExpression, compileTemplate, isTrue, renderTree, textOf, UnknownVariableError, type Scope } from './expr.js';
+import { compileTemplate, isTrue, renderTree, textOf, UnknownVariableError, type Scope } from './expr.js';
 import { resolveRoute, type RoutePlan } from './router.js';
 import type { StageDefinition, Step, ApprovalDefinition, EventDefinition, WorkflowSpec } from './workflow_spec.js';
 import type { WorkflowDefinition } from './workflows.js';
-import { askStructured, StructuredReplyError, type OutputSchema } from './structured.js';
+import { askStructured, StructuredReplyError } from './structured.js';
 import { canReuseStageCheckpoint, readCheckpoint, saveStageCheckpoint } from './checkpoint.js';
+import {
+  DEFAULT_MAX_HOPS,
+  HopCapExceededError,
+  INPUT_KEYS,
+  RunCancelledError,
+  evaluateIn,
+  listOf,
+  messageOf,
+  renderVars,
+  resolveDefinition,
+  rollbackAndReport,
+  rollbackReportOf,
+  stateKeys,
+  type ActionHandler,
+  type ArtifactDocument,
+  type DefinitionSource,
+  type JournalHandle,
+  type OperationContext,
+  type OperationHandler,
+  type RollbackReport,
+  type SessionRecord,
+  type StageInput,
+  type StageRun,
+  type WorkflowHost,
+} from './engine_types.js';
+import {
+  assertHostCovers,
+  collectSteps,
+  createApprovalGateNode,
+  describeStep,
+  evaluateApproval,
+  findApproval,
+} from './engine_helpers.js';
+
 export { type OutputSchema } from './structured.js';
-// Host contract
-
-/** A run's record of the files it changed, so a failed run can be put back. Paths are workspace-relative. */
-export interface JournalHandle {
-  readonly size: number;
-  /** Files too large to track; they cannot be restored. */
-  readonly untracked: readonly string[];
-  changedPaths(): Promise<string[]>;
-  rollback(): Promise<void>;
-}
-
-export interface SessionRecord {
-  sessionId: string;
-  userId: string;
-  taskId: string;
-  scopes: string[];
-  expiresAt: number;
-  revoked: boolean;
-  createdAt: number;
-}
-
-export interface ArtifactDocument {
-  id: string;
-  title: string;
-  content: string;
-  tags: string[];
-  agent: string;
-  summary: string;
-}
-
-/** Everything a stage `action` handler gets. */
-export interface StageRun {
-  ctx: NodeContext;
-  definition: WorkflowDefinition;
-  stage: StageDefinition;
-  host: WorkflowHost;
-  /** The run's scope when the stage started (`request`, `plan`, `stages`, ...). */
-  scope: Scope;
-  /** The stage's rendered prompt variables. */
-  vars: Record<string, unknown>;
-  /** The stage's rendered `args`, plus anything the step that started it added (`verify` adds `commands`...). */
-  args: Record<string, unknown>;
-  /** One turn of the stage's agent. Without an argument it renders the stage's prompt template from `vars`. */
-  askAgent(prompt?: string): Promise<unknown>;
-}
-
-export type ActionHandler = (run: StageRun) => Promise<unknown> | unknown;
-
-export interface OperationContext {
-  ctx: NodeContext;
-  definition: WorkflowDefinition;
-  scope: Scope;
-  host: WorkflowHost;
-}
-
-/** A `call` step's operation. */
-export type OperationHandler = (args: any, cx?: OperationContext) => Promise<unknown> | unknown;
-
-export interface WorkflowHost {
-  workspace: {
-    /** Binds the run to the folder its request names. */
-    bind(root: string): void;
-    root(): string;
-    /**
-     * A briefing on the bound folder (where it is, what is in it, whether the request's target directory exists),
-     * put in front of every agent turn so an agent never has to guess its surroundings.
-     */
-    brief?(targetDirectory?: string): Promise<string> | string;
-    /** The folder to work in when the request names `targetDirectory`: the host may correct a guess the bound folder contradicts. */
-    resolveTarget?(targetDirectory: string): Promise<string> | string;
-  };
-  /** True once the operator has stopped the run. The engine checks it before every step. */
-  cancelled?(): boolean;
-  journal: {
-    begin(): JournalHandle;
-    end(journal: JournalHandle): void;
-  };
-  session: {
-    create(session: SessionRecord): Promise<unknown> | unknown;
-    revoke(session: { taskId: string; sessionId: string }): Promise<unknown> | unknown;
-  };
-  telemetry: {
-    record(event: { runId: string; tenantId: string; eventType: string; payload: unknown }): Promise<unknown> | unknown;
-    archive(record: {
-      runId: string;
-      tenantId: string;
-      workflowName: string;
-      taskTree: unknown;
-      tokenCount: number;
-      durationMs: number;
-      actorId: string;
-      timestamp: string;
-    }): Promise<unknown> | unknown;
-  };
-  sla: {
-    verify(persona: string, metrics: Record<string, number>): unknown;
-  };
-  verification: {
-    enabled(): boolean;
-    detect(root: string, subDirectory?: string): Promise<string[]>;
-  };
-  usage: {
-    /** Starts counting; the returned function reports the tokens spent since. */
-    begin(): () => number;
-  };
-  artifacts: {
-    store(document: ArtifactDocument): Promise<unknown> | unknown;
-  };
-  /** Shapes a stage's `schema` can name: what its agent must reply with, and how the reply is checked. */
-  schemas?: Record<string, OutputSchema>;
-  /** Built-in stage behaviours, by `action` name. */
-  actions: Partial<Record<NonNullable<StageDefinition['action']>, ActionHandler>>;
-  /** Operations `call` steps may invoke, by name. */
-  operations: Record<string, OperationHandler>;
-}
-
-/** A definition, or a function that finds it when the run starts (so the registry's current copy is always used). */
-export type DefinitionSource = WorkflowDefinition | (() => WorkflowDefinition);
-
-const resolveDefinition = (source: DefinitionSource): WorkflowDefinition => (typeof source === 'function' ? source() : source);
-
-// ============================================================================
-// Rollback report
-// ============================================================================
-
-/** What a failed run's rollback did, so callers can report it (the error itself only says why it failed). */
-export interface RollbackReport {
-  /** Workspace-relative paths that were reverted. */
-  files: string[];
-  /** Set when the rollback itself failed and the workspace may be dirty. */
-  failure?: string;
-}
-
-const rollbackReports = new WeakMap<object, RollbackReport>();
-
-/** The rollback outcome recorded for an error thrown out of `runWorkflow`, if any. */
-export function rollbackReportOf(err: unknown): RollbackReport | undefined {
-  return err && typeof err === 'object' ? rollbackReports.get(err) : undefined;
-}
-
-const rolledBackJournals = new WeakSet<JournalHandle>();
-
-/** Reverts the run's changes and remembers what was reverted against the error being thrown. */
-async function rollbackAndReport(journal: JournalHandle, err: unknown): Promise<void> {
-  if (rolledBackJournals.has(journal)) return;
-  rolledBackJournals.add(journal);
-  const report: RollbackReport = { files: [] };
-  try {
-    report.files = await journal.changedPaths();
-    await journal.rollback();
-  } catch (rollbackErr: any) {
-    // The original error is the one worth surfacing; the rollback failure travels alongside it
-    report.failure = rollbackErr?.message ?? String(rollbackErr);
-  }
-  if (err && typeof err === 'object' && !rollbackReports.has(err)) rollbackReports.set(err, report);
-}
-
-// Scope helpers
-
-const messageOf = (err: unknown): string => (err as { message?: string })?.message ?? String(err);
-
-const listOf = (value: unknown): unknown[] => (Array.isArray(value) ? value : value === undefined || value === null ? [] : [value]);
-
-/** Renders a stage's prompt variables. Unlike `renderTree`, a variable that renders to `undefined` stays (as empty text). */
-export function renderVars(vars: Record<string, unknown>, scope: Scope): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [name, raw] of Object.entries(vars)) {
-    out[name] = typeof raw === 'string' ? (raw.includes('{{') ? compileTemplate(raw).value(scope) : raw) : renderTree(raw, scope);
-  }
-  return out;
-}
-
-const evaluateIn = (source: string, scope: Scope): unknown => compileExpression(source)(scope);
-
-/** Input of a stage node: the stage's `args` at the top level plus the run's scope and prompt variables. */
-export interface StageInput {
-  [arg: string]: unknown;
-  $scope: Scope;
-  $vars: Record<string, unknown>;
-}
-
-const INPUT_KEYS = new Set(['$scope', '$vars']);
+export {
+  DEFAULT_MAX_HOPS,
+  HopCapExceededError,
+  RunCancelledError,
+  renderVars,
+  rollbackReportOf,
+  type ActionHandler,
+  type ArtifactDocument,
+  type DefinitionSource,
+  type JournalHandle,
+  type OperationContext,
+  type OperationHandler,
+  type RollbackReport,
+  type SessionRecord,
+  type StageInput,
+  type StageRun,
+  type WorkflowHost,
+};
+export { collectSteps, createApprovalGateNode, evaluateApproval, findApproval };
 
 // One stage turn (runs inside the stage's ADK node)
 
@@ -305,32 +176,6 @@ ${body}` : body;
   return output;
 }
 
-/** Thrown out of a run the operator stopped. It rolls the run back like any failure, but no stage `fallback` may absorb it. */
-export class RunCancelledError extends Error {
-  constructor(message = 'The run was stopped by the operator.') {
-    super(message);
-    this.name = 'RunCancelledError';
-  }
-}
-
-/** Default maximum number of stage/branch/reroute/repeat hops a single workflow run may take. */
-export const DEFAULT_MAX_HOPS = 100;
-
-/** Thrown when a workflow exceeds its configured hop cap (`max_hops`), preventing runaway branching or loops. */
-export class HopCapExceededError extends Error {
-  constructor(
-    public readonly workflowId: string,
-    public readonly maxHops: number,
-    public readonly hops: number,
-    public readonly lastHop?: string
-  ) {
-    super(
-      `Workflow "${workflowId}" exceeded its hop cap (${hops}/${maxHops})${lastHop ? ` at ${lastHop}` : ''}. Stopping to prevent an infinite loop.`
-    );
-    this.name = 'HopCapExceededError';
-  }
-}
-
 /** The host's briefing on the run's workspace, or nothing when the host gives none or cannot build it. */
 async function workspaceBrief(host: WorkflowHost, scope: Scope): Promise<string> {
   if (!host.workspace?.brief) return '';
@@ -351,121 +196,6 @@ export function createStageNode(definition: DefinitionSource, host: WorkflowHost
       return runStageTurn(ctx, def, host, def.stage(stageId), input);
     },
     { name: stage.node }
-  );
-}
-
-// ============================================================================
-// Approval gate
-// ============================================================================
-
-function stateKeys(spec: WorkflowSpec, scope: Scope): Record<string, string> {
-  const keys: Record<string, string> = {};
-  for (const [name, template] of Object.entries(spec.state)) {
-    try {
-      keys[name] = compileTemplate(template).render(scope);
-    } catch {
-      keys[name] = template;
-    }
-  }
-  return new Proxy(keys, {
-    get(target, prop: string | symbol) {
-      if (typeof prop !== 'string') return undefined;
-      if (prop in target) return target[prop];
-      if (prop.includes(':') || prop.includes('{{')) {
-        try {
-          return compileTemplate(prop).render(scope);
-        } catch {
-          return prop;
-        }
-      }
-      return `temp:${prop}`;
-    },
-  });
-}
-
-/**
- * Reads a human decision from state and reports what it means: suspended (no decision yet), approved or
- * rejected. Anything else fails closed (or pauses, when the approval says `unknown: pause`).
- */
-export async function evaluateApproval(
-  ctx: NodeContext,
-  definition: WorkflowDefinition,
-  host: WorkflowHost,
-  approval: ApprovalDefinition,
-  runId: string,
-  scope?: Scope
-): Promise<{ status: string; brief?: unknown }> {
-  const spec = definition.spec;
-  const mergedScope: Record<string, any> = { run: { id: runId }, ...(scope ?? {}) };
-  const keys = stateKeys(spec, mergedScope);
-  const briefKey = approval.state.brief ? (keys[approval.state.brief] ?? approval.state.brief) : undefined;
-  const brief = approval.state.brief
-    ? (mergedScope[approval.state.brief] ?? (briefKey ? ctx.state.get(briefKey) : undefined))
-    : undefined;
-  if (approval.requireBrief && !brief) throw new Error(`Missing ${approval.label}. Fail closed.`);
-
-  const decisionKey = keys[approval.state.decision] ?? approval.state.decision;
-  const decision = ctx.state.get(decisionKey) as unknown;
-  const tenantId = spec.audit?.tenant ?? definition.id;
-
-  const announce = async (which: 'suspended' | 'approved' | 'rejected', status: string) => {
-    const event = approval.events[which];
-    if (!event) return;
-    await host.telemetry.record({
-      runId: ctx.runId || `approval-gate-${runId}`,
-      tenantId,
-      eventType: event.type,
-      payload: event.payload === undefined ? {} : renderTree(event.payload, { run: { id: runId }, brief, decision, status }),
-    });
-  };
-  const setStatus = async (status: string) => {
-    if (approval.state.status) {
-      const statusKey = keys[approval.state.status] ?? approval.state.status;
-      await ctx.state.set(statusKey, status);
-    }
-  };
-  const suspend = async () => {
-    await setStatus(approval.statuses.suspended);
-    await announce('suspended', approval.statuses.suspended);
-    return approval.state.brief ? { status: approval.statuses.suspended, brief } : { status: approval.statuses.suspended };
-  };
-
-  if (!decision) return suspend();
-  if (approval.approve.includes(decision)) {
-    await setStatus(approval.statuses.approved);
-    await announce('approved', approval.statuses.approved);
-    return { status: approval.statuses.approved };
-  }
-  if (approval.reject.includes(decision)) {
-    await setStatus(approval.statuses.rejected);
-    await announce('rejected', approval.statuses.rejected);
-    return { status: approval.statuses.rejected };
-  }
-  if (approval.unknown === 'pause') return suspend();
-  throw new Error(`Invalid ${approval.name} decision: ${textOf(decision)}. Fail closed.`);
-}
-
-/**
- * The ADK node for an approval gate that names a `node`. It reads the run id from state (the flow stores it
- * under `state.id`), so it can be re-entered on resume without any input. `find` locates the approval in the
- * definition when the gate runs.
- */
-export function createApprovalGateNode(
-  definition: DefinitionSource,
-  host: WorkflowHost,
-  find: (definition: WorkflowDefinition) => ApprovalDefinition
-) {
-  const approval = find(resolveDefinition(definition));
-  if (!approval.node) throw new Error('An approval gate node needs the approval to name a "node"');
-  return node(
-    async (ctx: NodeContext) => {
-      const def = resolveDefinition(definition);
-      const current = find(def);
-      const idKey = current.state.id ? stateKeys(def.spec, { run: { id: undefined } })[current.state.id] : undefined;
-      const runId = idKey ? String(ctx.state.get(idKey) ?? '') : '';
-      return evaluateApproval(ctx, def, host, current, runId);
-    },
-    { name: approval.node, rerunOnResume: true }
   );
 }
 
@@ -501,61 +231,6 @@ function recordHop(rs: RunState, label: string): void {
   rs.hops += 1;
   if (rs.maxHops > 0 && rs.hops > rs.maxHops) {
     throw new HopCapExceededError(rs.definition.id, rs.maxHops, rs.hops, label);
-  }
-}
-
-/** Every step of a flow, including those nested in `if`, `guard`, `repeat` and approval branches. */
-export function collectSteps(steps: Step[], into: Step[] = []): Step[] {
-  for (const step of steps) {
-    into.push(step);
-    switch (step.kind) {
-      case 'if':
-        collectSteps(step.then, into);
-        collectSteps(step.otherwise, into);
-        break;
-      case 'branch':
-        for (const c of step.cases) collectSteps(c.steps, into);
-        collectSteps(step.defaultSteps, into);
-        break;
-      case 'guard':
-        collectSteps(step.steps, into);
-        collectSteps(step.onError, into);
-        break;
-      case 'repeat':
-        collectSteps(step.steps, into);
-        break;
-      case 'approval':
-        collectSteps(step.approval.onSuspended, into);
-        collectSteps(step.approval.onRejected, into);
-        break;
-    }
-  }
-  return into;
-}
-
-/** The approval step of a definition whose gate node is called `nodeName`. */
-export function findApproval(definition: WorkflowDefinition, nodeName: string): ApprovalDefinition {
-  for (const step of collectSteps(definition.spec.flow ?? [])) {
-    if (step.kind === 'approval' && step.approval.node === nodeName) return step.approval;
-  }
-  throw new Error(`Workflow "${definition.id}" has no approval gate node "${nodeName}"`);
-}
-
-/** Everything the flow needs from the host is checked before the first step, so a missing capability fails before any side effect. */
-function assertHostCovers(definition: WorkflowDefinition, host: WorkflowHost): void {
-  const missing: string[] = [];
-  for (const stage of definition.stages.values()) {
-    if (stage.action && !host.actions[stage.action]) missing.push(`action "${stage.action}" (stage "${stage.id}")`);
-    if (stage.schema !== undefined && !host.schemas?.[stage.schema]) missing.push(`schema "${stage.schema}" (stage "${stage.id}")`);
-  }
-  for (const step of collectSteps(definition.spec.flow ?? [])) {
-    if (step.kind === 'call' && !host.operations[step.op]) missing.push(`operation "${step.op}"`);
-  }
-  if (missing.length > 0) {
-    throw new Error(`Workflow "${definition.id}" needs ${missing.join(', ')}, which the host does not provide`);
-  }
-  if (!definition.spec.routing && collectSteps(definition.spec.flow ?? []).some((step) => step.kind === 'reroute')) {
-    throw new Error(`Workflow "${definition.id}" uses a "reroute" step, which needs a "routing" section`);
   }
 }
 
@@ -600,21 +275,6 @@ async function reroute(rs: RunState, eventDef: EventDefinition | undefined): Pro
   plan.bypassedAgents = [...definition.stages.values()].filter((stage) => !plan.stages[stage.id]).map((stage) => stage.label);
   plan.reasoning = `${plan.reasoning}; escalated: ${reasons.join('; ')}`;
   if (eventDef) await emit(rs, eventDef);
-}
-
-function describeStep(step: Step): string {
-  switch (step.kind) {
-    case 'stage':
-      return `stage "${step.stage}"`;
-    case 'parallel':
-      return `parallel [${step.stages.join(', ')}]`;
-    case 'finish':
-      return `finish "${step.result}"`;
-    case 'call':
-      return `call "${step.op}"`;
-    default:
-      return step.kind;
-  }
 }
 
 /**

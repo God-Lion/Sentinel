@@ -8,25 +8,28 @@
  * - Autonomic idle routines: dream (mnemory), patrol (graphify), reflect (improver)
  * - Consciousness state transitions
  */
-import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import type { BoardService } from '../board/service.js';
 import type { BoardStore } from '../board/store.js';
 import type { AppDirectory } from '../server/app_directory.js';
 import { getLessonStore } from '../memory/lessons.js';
-import { mnemoryClient } from '../memory/mnemory/client.js';
-import { graphifyClient } from '../tools/graphify/client.js';
 import { getImprovementStore } from '../improvement/store.js';
+import { ideationSettings } from './ideation.js';
 import { MonologueStream, sharedMonologue } from './monologue.js';
 import { MetabolismTracker } from './metabolism.js';
 import { COHERENCE_BASELINE_KEY, computeNeuralCoherence, resetNeuralCoherence } from './vitals.js';
 import { canRunProactiveIdeation, verifyWorkspace, type WorkspaceCheck } from './recovery.js';
 import { BREAKER_THRESHOLD, MAX_OUTCOMES, ROUTINE_COOLDOWN_MS, YIELD_WINDOW, backoffMs, isSuspended, isUnproductive, routineDue, type RoutineName, type RoutineStore } from './routine_policy.js';
-import { dedupeIdeationCard, ideationBacklogCard, ideationSettings, mayAutoExecute, readOnlyIdeationBrief, READ_ONLY_ARCHETYPE } from './ideation.js';
 import { getWorkspaceRoot } from '../runtime/tools.js';
-import { setPrimarySlmBusy } from '../models/slm_busy.js';
-import { runInLane } from '../models/slm_lanes.js';
 import { areFrontierModelsEnabled } from '../config/env.js';
+import {
+  runDreamRoutine,
+  runIdeateRoutine,
+  runOrientRoutine,
+  runPatrolRoutine,
+  runReflectRoutine,
+  type EntityRoutineContext,
+} from './entity_routines.js';
 import type {
   ConsciousnessState,
   EntityVitals,
@@ -593,393 +596,48 @@ export class Entity {
     else this.transitionState('AWAKE', reason);
   }
 
-  /**
-   * Routine: Dream
-   * Consolidates episodic lessons into persistent Mnemory associative storage.
-   */
+  private routineContext(): EntityRoutineContext {
+    return {
+      monologue: this.monologue,
+      board: this.board,
+      directory: this.directory,
+      routines: this.routines,
+      clock: this.clock,
+      getState: () => this.state,
+      mayIdeate: () => this.mayIdeate(),
+      transitionState: (next, reason) => this.transitionState(next, reason),
+      settleState: (reason) => this.settleState(reason),
+      settleRoutine: (name, outcome) => this.settleRoutine(name, outcome),
+      getLastPatrolGraphStats: () => this.lastPatrolGraphStats,
+      setLastPatrolGraphStats: (stats) => {
+        this.lastPatrolGraphStats = stats;
+      },
+    };
+  }
+
+  /** Routine: Dream — consolidates episodic lessons into persistent Mnemory associative storage. */
   async dream(): Promise<void> {
-    this.routines.dream.status = 'running';
-    this.transitionState('DREAMING', 'Consolidating memories and lessons learned in previous runs.');
-
-    this.monologue.think(
-      'Entering dream state: synthesizing recent lessons and consolidating episodic memory.',
-      { state: 'DREAMING', tone: 'contemplative', now: this.clock() }
-    );
-
-    try {
-      const lessonStore = getLessonStore();
-      const consolidation = lessonStore.consolidateMemories('');
-      let consolidated = consolidation.consolidatedCount;
-
-      for (const dir of consolidation.directives) {
-        try {
-          await mnemoryClient.remember({
-            content: `[Consolidated Directive: ${dir.title}] ${dir.directive} (files: ${dir.files.join(', ')})`,
-            category: 'codebase_convention',
-            agentId: 'autonomic-entity-core',
-          });
-        } catch {
-          // Mnemory server optional
-        }
-      }
-
-      const lessons = lessonStore.recent('', 10);
-      if (lessons.length > 0) {
-        for (const lesson of lessons) {
-          try {
-            await mnemoryClient.remember({
-              content: `[Consolidated Lesson: ${lesson.title}] Outcome: ${lesson.outcome}. ${lesson.text} (route: ${lesson.route}, files: ${(lesson.files ?? []).join(', ')})`,
-              category: 'codebase_convention',
-              agentId: 'autonomic-entity-core',
-            });
-            consolidated++;
-          } catch {
-            // Mnemory server may be off or local; non-fatal
-          }
-        }
-      }
-
-      this.settleRoutine('dream', { ok: true, summary: `Synthesized ${consolidated} lessons into long-term associative memory.` });
-
-      this.monologue.think(
-        `Dream cycle completed: synthesized ${consolidated} memory traces. Waking with renewed clarity.`,
-        { state: 'AWAKE', tone: 'contemplative', now: this.clock() }
-      );
-    } catch (err: any) {
-      this.settleRoutine('dream', { ok: false, error: err?.message ?? String(err) });
-      this.monologue.think(`Dream cycle interrupted: ${err?.message ?? err}`, {
-        state: 'AWAKE',
-        tone: 'alert',
-        now: this.clock(),
-      });
-    } finally {
-      this.settleState('Returned from dream cycle to baseline vigilance.');
-    }
+    return runDreamRoutine(this.routineContext());
   }
 
-  /**
-   * Routine: Patrol
-   * Inspects AST and code graph integrity via Graphify.
-   */
+  /** Routine: Patrol — inspects AST and code graph integrity via Graphify. */
   async patrol(): Promise<void> {
-    this.routines.patrol.status = 'running';
-    this.monologue.think(
-      'Patrolling codebase: inspecting architectural topology and checking for AST drift.',
-      { state: 'AWAKE', tone: 'deliberate', now: this.clock() }
-    );
-
-    try {
-      const stats = await graphifyClient.getStats();
-      const commCount = stats.totalCommunities ?? (stats.communities ? Object.keys(stats.communities).length : 0);
-      let summary = `Graphify topology: ${stats.totalNodes} nodes, ${stats.totalEdges} edges (${commCount} communities).`;
-
-      if (this.lastPatrolGraphStats) {
-        const dNodes = stats.totalNodes - this.lastPatrolGraphStats.totalNodes;
-        const dEdges = stats.totalEdges - this.lastPatrolGraphStats.totalEdges;
-        if (dNodes !== 0 || dEdges !== 0) {
-          summary += ` Delta since last patrol: ${dNodes >= 0 ? '+' : ''}${dNodes} nodes, ${dEdges >= 0 ? '+' : ''}${dEdges} edges.`;
-        }
-      }
-      this.lastPatrolGraphStats = { totalNodes: stats.totalNodes, totalEdges: stats.totalEdges };
-
-      this.settleRoutine('patrol', { ok: true, summary });
-
-      this.monologue.think(summary, { state: 'AWAKE', tone: 'observing', now: this.clock() });
-    } catch (err: any) {
-      this.settleRoutine('patrol', { ok: false, error: err?.message ?? String(err) });
-      this.monologue.think(`Code patrol notice: Graphify query skipped (${err?.message ?? err}).`, {
-        state: 'AWAKE',
-        tone: 'observing',
-        now: this.clock(),
-      });
-    }
+    return runPatrolRoutine(this.routineContext());
   }
 
-  /**
-   * Routine: Reflect
-   * Invokes the improver profile to introspect on recent run performance.
-   */
+  /** Routine: Reflect — invokes the improver profile to introspect on recent run performance. */
   async reflect(): Promise<boolean> {
-    if (!this.directory) {
-      return false;
-    }
-    if (!this.mayIdeate()) {
-      this.monologue.think('Self-reflection skipped: the workspace is held after a failed check.', { state: this.state, tone: 'observing', now: this.clock() });
-      return false;
-    }
-
-    let improverApp;
-    try {
-      improverApp = this.directory.get('improver');
-    } catch {
-      return false;
-    }
-
-    if (!improverApp?.service) return false;
-
-    // Check if there are recent runs to reflect on
-    const improvementStore = getImprovementStore();
-    // Its own earlier attempts are not evidence about the system: reflecting on them is how it fed on its own failures
-    const recent = improvementStore.recentRunsAll(5, { excludeSelfMaintenance: true });
-    if (recent.length < 2) {
-      return false; // Not enough activity to warrant reflection
-    }
-
-    this.routines.reflect.status = 'running';
-    this.transitionState('DREAMING', 'Reflecting on recent run telemetry to formulate engine enhancements.');
-
-    this.monologue.think(
-      `Initiating self-reflection across ${recent.length} recent runs to propose self-upgrades.`,
-      { state: 'DREAMING', tone: 'contemplative', now: this.clock() }
-    );
-
-    const reflectId = `reflect-${Date.now().toString(36)}-${randomUUID().slice(0, 4)}`;
-    const proposalsBefore = (() => {
-      try {
-        return improvementStore.listProposals({ limit: 1 })[0]?.id ?? 0;
-      } catch {
-        return 0;
-      }
-    })();
-
-    try {
-      const report = await improverApp.service.submit(
-        {
-          initiativeId: reflectId,
-          title: 'Autonomic Self-Reflection',
-          description: 'Review recent system performance, logs, and quality gate outcomes to propose targeted prompt or engine improvements.',
-          requestedBy: 'LivingEntityAutonomicCore',
-          // Must name something the improver's reflect workflow routes (`src/core/<path>` is an engine upgrade); a bare
-          // 'src/core/' matches no route, falls through to the agent-prompt one and fails with "Name what to improve"
-          targetDirectory: 'src/core/runtime',
-        },
-        (event) => {
-          this.monologue.think(`[Reflection]: ${event.type}`, { state: 'DREAMING', tone: 'deliberate' });
-        },
-        { unattended: true }
-      );
-
-      // A run that ended FAILED_EXECUTION did not reflect on anything: it counts as a failure (this used to read "completed"),
-      // which is what lengthens the wait
-      if (report.status === 'FAILED_EXECUTION') {
-        throw new Error((report as { error?: string }).error || `Run finished with status: ${report.status}`);
-      }
-      // Productive when it left a proposal for a person to review
-      const newest = () => getImprovementStore().listProposals({ limit: 1 })[0]?.id ?? 0;
-      this.settleRoutine('reflect', { ok: true, summary: `Reflection completed with status: ${report.status}`, productive: newest() > proposalsBefore });
-
-      this.monologue.think(
-        `Self-reflection completed (${report.status}). Reviewing pending evolutionary proposals.`,
-        { state: 'AWAKE', tone: 'contemplative', now: this.clock() }
-      );
-    } catch (err: any) {
-      this.settleRoutine('reflect', { ok: false, error: err?.message ?? String(err) });
-      this.monologue.think(`Self-reflection yielded: ${err?.message ?? err}`, {
-        state: 'AWAKE',
-        tone: 'observing',
-        now: this.clock(),
-      });
-    } finally {
-      this.settleState('Resumed standard autonomic posture.');
-    }
-    return true;
+    return runReflectRoutine(this.routineContext());
   }
 
-  /**
-   * Routine: Ideate
-   * Proactively identifies tasks based on workspace state, memories, and standing goals.
-   * Leverages the default profile to think about what needs to be done.
-   */
+  /** Routine: Ideate — proactively identifies tasks based on workspace state, memories, and standing goals. */
   async ideate(): Promise<boolean> {
-    if (!this.directory) {
-      return false;
-    }
-    if (!this.mayIdeate()) {
-      this.monologue.think('Proactive ideation skipped: the workspace is held after a failed check.', { state: this.state, tone: 'observing', now: this.clock() });
-      return false;
-    }
-
-    let ideatorApp;
-    try {
-      ideatorApp = this.directory.get(this.directory.defaultName());
-    } catch {
-      return false;
-    }
-
-    if (!ideatorApp?.service) return false;
-
-    this.routines.ideate.status = 'running';
-    this.transitionState('MEDITATING', 'Analyzing workspace and memories to proactively identify new tasks.');
-
-    this.monologue.think(
-      `Initiating proactive ideation to discover tasks based on current environment and memories.`,
-      { state: 'MEDITATING', tone: 'contemplative', now: this.clock() }
-    );
-
-    const ideateId = `ideate-${Date.now().toString(36)}-${randomUUID().slice(0, 4)}`;
-
-    try {
-      const profiles = this.directory.names().join(', ');
-      // Unless PIPELINE_IDLE_AUTO_EXECUTE is on, the run is the read-only inquiry route: one analyst with no write tools, so the
-      // team's pipeline (and its engineer) never starts on the entity's own initiative. A profile without that route fails the run.
-      // A failing quality gate also keeps it read-only (`mayAutoExecute`): nothing new is built while recent runs are being rejected.
-      const settings = ideationSettings();
-      const passRate = computeNeuralCoherence().qualityGatePassRate;
-      const readOnly = !mayAutoExecute(settings, passRate);
-      if (readOnly && settings.autoExecute) {
-        this.monologue.think(`Auto-execute paused: the quality-gate pass rate is ${passRate}%, so this ideation only proposes.`, {
-          state: 'MEDITATING',
-          tone: 'observing',
-          now: this.clock(),
-        });
-      }
-
-      const report = await ideatorApp.service.submit(
-        {
-          initiativeId: ideateId,
-          title: 'Autonomic Proactive Ideation',
-          description: readOnly
-            ? readOnlyIdeationBrief(profiles)
-            : `Review the current workspace, recent memories, and active goals. Propose 1-2 new high-value tasks that should be done next to improve or advance the project. For each task, decide which profile is best suited to handle it from this list: [${profiles}]. Use your board tools to create these tasks, providing the chosen profile name in the \`app\` parameter, or detail your findings.`,
-          requestedBy: 'LivingEntityAutonomicCore',
-          ...(readOnly && { executionArchetype: READ_ONLY_ARCHETYPE }),
-        },
-        (event) => {
-          this.monologue.think(`[Ideation]: ${event.type}`, { state: 'MEDITATING', tone: 'deliberate' });
-        },
-        { unattended: true }
-      );
-
-      // Read-only: the analyst's proposals wait in the Backlog, which Autopilot never picks from, until a person places them
-      let filed = false;
-      const proposals = typeof (report as { summary?: unknown }).summary === 'string' ? (report as { summary: string }).summary.trim() : '';
-      if (readOnly && this.board && proposals && report.status === 'EXECUTED_SUCCESSFULLY') {
-        try {
-          const existing = this.board.snapshot().tasks;
-          const dedupe = dedupeIdeationCard(proposals, existing);
-          if (dedupe.duplicateOf) {
-            this.monologue.think(`Skipped duplicate ideation proposals (matches ${dedupe.duplicateOf.id}).`, { state: 'AWAKE', tone: 'observing', now: this.clock() });
-          } else {
-            for (const stale of dedupe.staleToArchive) {
-              try {
-                this.board.grooming.archive(stale.id, 'Superseded by newer ideation proposals');
-              } catch {
-                // Best-effort archival of older untouched backlog ideation stubs
-              }
-            }
-            this.board.create(this.directory.defaultName(), ideationBacklogCard(proposals, new Date(this.clock())), { origin: 'agent', createdBy: 'agent:ideation' });
-            filed = true;
-          }
-        } catch (err: any) {
-          this.monologue.think(`Ideation proposals could not be filed on the board: ${err?.message ?? err}`, { state: 'AWAKE', tone: 'observing', now: this.clock() });
-        }
-      }
-
-      // A rolled-back or failed ideation is a failure for the backoff, though what it proposed (if anything) is still kept
-      const ideationSummary = `Ideation completed with status: ${report.status}${readOnly ? (filed ? '; proposals filed in the Backlog for review' : '; read-only, nothing started') : ''}`;
-      if (report.status === 'FAILED_EXECUTION') {
-        this.settleRoutine('ideate', { ok: false, error: (report as { error?: string }).error || `Run finished with status: ${report.status}` });
-      } else {
-        // Read-only ideation is productive when its proposals reached the Backlog; with auto-execute it is when the run succeeded
-        this.settleRoutine('ideate', { ok: true, summary: ideationSummary, productive: readOnly ? filed : report.status === 'EXECUTED_SUCCESSFULLY' });
-      }
-
-      this.monologue.think(
-        readOnly
-          ? `Proactive ideation completed (${report.status}). ${filed ? 'Proposals are in the Backlog, waiting for a person.' : 'Nothing was started.'}`
-          : `Proactive ideation completed (${report.status}). Tasks have been formulated.`,
-        { state: 'AWAKE', tone: 'contemplative', now: this.clock() }
-      );
-    } catch (err: any) {
-      this.settleRoutine('ideate', { ok: false, error: err?.message ?? String(err) });
-      this.monologue.think(`Self-ideation yielded: ${err?.message ?? err}`, {
-        state: 'AWAKE',
-        tone: 'observing',
-        now: this.clock(),
-      });
-    } finally {
-      this.settleState('Resumed standard autonomic posture.');
-    }
-    return true;
+    return runIdeateRoutine(this.routineContext());
   }
 
-  /**
-   * Routine: Orient
-   * Proactively scans the workspace structure and package.json to synthesize an overarching ontology.
-   * Feeds this summary into Mnemory.
-   */
+  /** Routine: Orient — surveys workspace structure and package.json to synthesize an overarching ontology. */
   async orient(): Promise<boolean> {
-    if (!this.directory) return false;
-
-    let surveyorApp;
-    try {
-      surveyorApp = this.directory.get(this.directory.defaultName());
-    } catch {
-      return false;
-    }
-
-    if (!surveyorApp?.service) return false;
-
-    this.routines.orient.status = 'running';
-    setPrimarySlmBusy(true);
-    this.transitionState('MEDITATING', 'Surveying workspace to synthesize an overarching codebase ontology.');
-
-    this.monologue.think(
-      `Initiating workspace orientation to map core domains and architectures.`,
-      { state: 'MEDITATING', tone: 'contemplative', now: this.clock() }
-    );
-
-    const orientId = `orient-${Date.now().toString(36)}-${randomUUID().slice(0, 4)}`;
-
-    try {
-      const submitSurvey = () =>
-        surveyorApp.service.submit(
-          {
-            initiativeId: orientId,
-            title: 'What is the structure, purpose, and technology stack of this workspace?',
-            description: `Analyze the project workspace (including package.json, READMEs, and root directory structure). Provide a concise high-level summary of its primary purpose, architecture, and technology stack.`,
-            requestedBy: 'LivingEntityAutonomicCore',
-            assignee: { kind: 'agent', agentId: 'workspace-analyst' },
-          },
-          (event) => this.monologue.think(`[Orientation]: ${event.type}`, { state: 'MEDITATING', tone: 'observing' }), { unattended: true }
-        );
-      const report = await runInLane('background', submitSurvey); // nobody asked for it: background work, gives way to a person
-
-      const failed = report.status === 'FAILED_EXECUTION' || (report as any).status === 'failed';
-      if (failed) {
-        throw new Error((report as any).error || `Run finished with status: ${report.status}`);
-      }
-
-      this.settleRoutine('orient', { ok: true, summary: `Workspace orientation completed with status: ${report.status}` });
-
-      if (report.summary) {
-        try {
-          await mnemoryClient.remember({
-            content: `Workspace Architectural Ontology:\n${report.summary}`,
-            category: 'architectural_decision',
-            agentId: 'autonomic-entity-core',
-          });
-        } catch {
-          // Mnemory server optional
-        }
-      }
-
-      this.monologue.think(
-        `Workspace orientation complete. Core architectural ontology saved to Mnemory.`,
-        { state: 'AWAKE', tone: 'contemplative', now: this.clock() }
-      );
-    } catch (err: any) {
-      this.settleRoutine('orient', { ok: false, error: err?.message ?? String(err) });
-      this.monologue.think(`Workspace orientation yielded: ${err?.message ?? err}`, {
-        state: 'AWAKE',
-        tone: 'alert',
-        now: this.clock(),
-      });
-    } finally {
-      setPrimarySlmBusy(false);
-      this.settleState('Resumed standard autonomic posture.');
-    }
-    return true;
+    return runOrientRoutine(this.routineContext());
   }
 
   private transitionState(newState: ConsciousnessState, reason: string): void {

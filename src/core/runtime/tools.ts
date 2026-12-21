@@ -1,27 +1,15 @@
-import { FunctionTool, BaseTool } from '@google/adk';
+import { FunctionTool } from '@google/adk';
 import { z } from 'zod';
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { spawn } from 'child_process';
-import { promisify } from 'util';
-import { exec, execFile } from 'child_process';
-import { telemetryPipeline } from '../telemetry/event_stream.js';
 import { sanitizeLogValue } from '../telemetry/log_sanitizer.js';
-import * as fsSync from 'fs';
 import { getActiveJournal } from './workspace_journal.js';
 import { getRunScope } from './run_scope.js';
 import { checkCapability } from '../security/trust_tiers.js';
 import { parseVerificationCommand, runVerificationCommand } from './verification_commands.js';
-import { getRequestTenant } from '../tenancy/tenant_context.js';
 import { encode, TOON_NOTE, toonIfSmaller, type ToonValue } from '../utils/toon.js';
-import {
-  CLAUDE_DEFAULT_ALLOWED_TOOLS,
-  CLAUDE_DEFAULT_MAX_TURNS,
-  CLAUDE_DEFAULT_TIMEOUT_MS,
-  WORKSPACE_PATH,
-  envInt,
-} from '../config/env_defaults.js';
-import { assertWritable, withProtectedTrees } from './protected_paths.js';
+import { WORKSPACE_PATH, envInt } from '../config/env_defaults.js';
+import { assertWritable } from './protected_paths.js';
 import { assertNotDenied, PolicyViolation } from './change_policy.js';
 import { EditScopeViolation, evaluateEditScope } from './edit_scope.js';
 import {
@@ -47,10 +35,11 @@ import {
   type VerificationGate,
 } from './run_guards.js';
 import { assertNoSymlinkEscape, resolveWorkspacePath } from '../tools/pathSecurity.js';
-import { omitEnvKeysCaseInsensitive } from '../tools/mcp/sanitizer.js';
-
-const execFileAsync = promisify(execFile);
-const execAsync = promisify(exec);
+import {
+  createClaudeCodeTools,
+  executeClaudeCode,
+  resolveClaudeExecutable,
+} from './claude_runner.js';
 
 // ============================================================================
 // Helper: Make ADK FunctionTools callable as direct async functions
@@ -617,223 +606,20 @@ export const listWorkspaceDirTool = makeCallableTool(
 );
 
 // ============================================================================
-// 3. Sub-AI Delegation Tool: Headless Claude Code Runner (spawn, shell: false)
+// 3. Sub-AI Delegation Tool: Headless Claude Code Runner (moved to claude_runner.ts)
 // ============================================================================
 
-const fileExists = (p: string) => fs.access(p).then(() => true, () => false);
-
-/**
- * Finds the Claude Code executable so it can be spawned directly, without a shell (the prompt is
- * arbitrary text, so shell quoting is not an option). On Windows the npm install exposes a
- * `claude.cmd` shim, which Node refuses to spawn without a shell; the shim just forwards to a
- * real `claude.exe`, so that is what gets resolved. `CLAUDE_CLI_PATH` overrides the search.
- */
-export async function resolveClaudeExecutable(
-  env: NodeJS.ProcessEnv = process.env,
-  platform: NodeJS.Platform = process.platform
-): Promise<string | null> {
-  if (env.CLAUDE_CLI_PATH) {
-    return (await fileExists(env.CLAUDE_CLI_PATH)) ? env.CLAUDE_CLI_PATH : null;
-  }
-
-  const win = platform === 'win32';
-  const names = win ? ['claude.exe', 'claude.cmd'] : ['claude'];
-  const dirs = (env.PATH ?? env.Path ?? '').split(win ? ';' : ':').filter(Boolean);
-
-  for (const dir of dirs) {
-    for (const name of names) {
-      const candidate = path.join(dir, name);
-      if (!(await fileExists(candidate))) continue;
-      if (!candidate.toLowerCase().endsWith('.cmd')) return candidate;
-
-      // npm shim: `"%dp0%\node_modules\...\claude.exe" %*`
-      const shim = await fs.readFile(candidate, 'utf-8');
-      const target = shim.match(/"%dp0%[\\/]+([^"]+?\.exe)"/i)?.[1];
-      if (target) {
-        const exe = path.join(dir, target);
-        if (await fileExists(exe)) return exe;
-      }
-    }
-  }
-  return null;
-}
+export { resolveClaudeExecutable };
 
 export async function runClaudeCode(params: ClaudeCodeExecutionParams): Promise<ClaudeCodeExecutionResult> {
-  const {
-    prompt,
-    workingDir = '.',
-    allowedTools = CLAUDE_DEFAULT_ALLOWED_TOOLS,
-    maxTurns = CLAUDE_DEFAULT_MAX_TURNS,
-    timeoutMs = CLAUDE_DEFAULT_TIMEOUT_MS,
-  } = params;
-  const targetRoot =
-    params.workspaceRoot ||
-    (getRepoPath() !== path.resolve('..') ? getRepoPath() : getWorkspaceRoot());
-  const cwd = resolveWorkspacePath(targetRoot, workingDir);
-  await assertNoSymlinkEscape(targetRoot, cwd);
-  assertWritable(cwd);
-  assertNotDenied(path.relative(targetRoot, cwd).split(path.sep).join('/'));
-
-  // Reject prompts targeting policy-denied paths (e.g. src/core/models/types.ts, .git/, .ssh/, node_modules/)
-  const promptPaths = prompt.match(/(?:^|[\s'"`(\[])(?:\.?\/)?(?:[\w.-]+[\\/])+[\w.-]+/g) ?? [];
-  for (const raw of promptPaths) {
-    const cleaned = raw.replace(/^[\s'"`(\[]+/, '').replace(/['"`,;:\])]+$/, '').replace(/\\/g, '/');
-    if (cleaned) assertNotDenied(cleaned);
-  }
-
-  // Security guardrail: Reject prompts attempting workspace escape or shell command injection
-  if (
-    prompt.includes('../') ||
-    prompt.includes('..\\') ||
-    /cd\s+\.\./i.test(prompt) ||
-    /(\/etc\/passwd|C:\\Windows)/i.test(prompt)
-  ) {
-    throw new Error('Security Violation: Prompt contains prohibited workspace escape attempt.');
-  }
-
-  const tenantId = params.tenantId ?? getRunScope()?.tenantId ?? getRequestTenant()?.tenantId;
-  if (!tenantId && process.env.NODE_ENV !== 'test') {
-    throw new Error('Tenant Boundary Violation: Sandbox operation requires an explicit tenant context.');
-  }
-
-  // Audit event for Claude Code invocation
-  await telemetryPipeline.recordEvent({
-    runId: getRunScope()?.initiativeId ?? `claude-${globalThis.crypto.randomUUID()}`,
-    tenantId: tenantId ?? 'test-tenant',
-    eventType: 'CLAUDE_CODE_INVOCATION',
-    payload: {
-      prompt: sanitizeLogValue(prompt),
-      cwd: path.relative(targetRoot, cwd) || '.',
-      maxTurns,
-      allowedTools,
-    },
-  });
-
-  // Simulated fallback in test or mock environments: never pretend delegation happened.
-  // Returning COMPLETED hides the fact that no code was written, which causes agents to
-  // believe work was done when it was not.
-  if (
-    process.env.MOCK_CLAUDE_CODE === 'true' ||
-    process.env.NODE_ENV === 'test' ||
-    !process.env.ANTHROPIC_API_KEY
-  ) {
-    return {
-      status: 'BLOCKED',
-      simulated: true,
-      output: null,
-      error: `Claude Code is unavailable: ANTHROPIC_API_KEY is not set and MOCK_CLAUDE_CODE is not enabled. Install the Claude Code CLI, set CLAUDE_CLI_PATH, or configure ANTHROPIC_API_KEY to enable real delegation.`,
-      stderr: null,
-    };
-  }
-
-  const executable = await resolveClaudeExecutable();
-  if (!executable) {
-    // Never pretend the delegation happened: a "successful" simulated run would hide that no code was written
-    throw new Error(
-      'Claude Code CLI not found on PATH. Install it (npm i -g @anthropic-ai/claude-code), set CLAUDE_CLI_PATH, ' +
-        'or set MOCK_CLAUDE_CODE=true to simulate delegation explicitly.'
-    );
-  }
-
-  // Claude Code edits files from a separate process, so diff the working tree around the run to
-  // journal (and later roll back) whatever it changed. Fails closed if the tree is too large.
-  const watch = (await getActiveJournal()?.watchTree(cwd)) ?? null;
-
-  try {
-    // The CLI cannot be kept out of the profiles folders under cwd, so whatever it changes there is undone and refused
-    return await withProtectedTrees(cwd, () => new Promise<ClaudeCodeExecutionResult>((resolve, reject) => {
-      const child = spawn(
-        executable,
-        [
-          '-p',
-          prompt,
-          '--bare',
-          '--output-format',
-          'json',
-          '--max-turns',
-          String(maxTurns),
-          '--allowed-tools',
-          allowedTools,
-        ],
-        {
-          cwd,
-          env: {
-            ...sanitizeEnv(process.env),
-            ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
-            ...anthropicWorkspaceHeader(process.env),
-          },
-          shell: false,
-          // stdin closed: an open pipe makes the CLI wait for input that never comes
-          stdio: ['ignore', 'pipe', 'pipe'],
-          timeout: timeoutMs,
-          // The operator's stop kills the CLI instead of leaving it editing files
-          signal: getRunScope()?.signal,
-        }
-      );
-
-      let stdout = '';
-      let stderr = '';
-
-      child.stdout.on('data', (d) => (stdout += d.toString()));
-      child.stderr.on('data', (d) => (stderr += d.toString()));
-
-      child.on('error', reject);
-
-      child.on('close', (code) => {
-        if (code !== 0) {
-          // In --output-format json mode the CLI reports failures on stdout, so include both streams
-          let detail = '';
-          try {
-            const parsed = JSON.parse(stdout);
-            if (parsed?.is_error && typeof parsed.result === 'string') detail = parsed.result;
-          } catch {
-            // not JSON: fall through to the raw streams
-          }
-          detail = String(sanitizeLogValue(detail || `${stderr}
-${stdout}`)).trim().slice(-1500);
-          reject(new Error(`Claude Code failed with code ${code}: ${detail}`));
-          return;
-        }
-
-        try {
-          const parsed = JSON.parse(stdout);
-          resolve({
-            status: 'COMPLETED',
-            output: parsed,
-            stderr: stderr || null,
-          });
-        } catch {
-          resolve({
-            status: 'COMPLETED',
-            output: stdout,
-            stderr: stderr || null,
-          });
-        }
-      });
-    }));
-  } finally {
-    await watch?.finish();
-  }
+  return executeClaudeCode(params, () =>
+    getRepoPath() !== path.resolve('..') ? getRepoPath() : getWorkspaceRoot()
+  );
 }
 
-export const runClaudeCodeTool = makeCallableTool(
-  new FunctionTool({
-    name: 'run_claude_code',
-    description: 'Dispatches a software engineering task to Claude Code CLI in headless non-interactive mode with hardened sandbox execution.',
-    parameters: z.object({
-      prompt: z.string().describe('Precise coding task or prompt for Claude Code'),
-      workingDir: z.string().optional().describe('Sub-directory inside workspace to run in'),
-      workspaceRoot: z.string().optional().describe('Target workspace root directory'),
-      allowedTools: z.string().default(CLAUDE_DEFAULT_ALLOWED_TOOLS).describe('Comma-delimited allow-list of Claude tools'),
-      maxTurns: z.number().default(CLAUDE_DEFAULT_MAX_TURNS).describe('Safety cap on agentic turns'),
-      timeoutMs: z.number().default(CLAUDE_DEFAULT_TIMEOUT_MS).describe('Execution timeout in milliseconds'),
-      tenantId: z.string().optional().describe('Explicit tenant boundary identifier for multi-tenant isolation'),
-    }),
-    execute: async (params: ClaudeCodeExecutionParams) => {
-      return await runClaudeCode(params);
-    },
-  })
-);
+const claudeTools = createClaudeCodeTools(runClaudeCode);
+export const runClaudeCodeTool = claudeTools.runClaudeCodeTool;
+export const runClaudeCodeEngineerTool = claudeTools.runClaudeCodeEngineerTool;
 
 // ============================================================================
 // 4. Zero Standing Privilege (ZSP) Session & Policy Store — moved to zsp_policy.ts
@@ -989,27 +775,6 @@ export const runTestOrBuildTool = makeCallableTool(
         };
       }
       return { status: 'FAILED', subDirectory, command, error: result.error, stderr: result.stderr, ...(hint && { hint }) };
-    },
-  })
-);
-
-export const runClaudeCodeEngineerTool = makeCallableTool(
-  new FunctionTool({
-    name: 'run_claude_code_engineer',
-    description: 'Dispatches refactoring, TypeScript coding, or bug fixes to Claude Code CLI in headless mode in the connected codebase.',
-    parameters: z.object({
-      prompt: z.string().describe('Detailed engineering specification for Claude Code'),
-      subDirectory: z.string().default('.').describe('Sub-directory inside the connected project to run in'),
-      allowedTools: z.string().default(CLAUDE_DEFAULT_ALLOWED_TOOLS).describe('Tools allowed for Claude Code'),
-      maxTurns: z.number().default(CLAUDE_DEFAULT_MAX_TURNS),
-    }),
-    execute: async ({ prompt, subDirectory = '.', allowedTools, maxTurns }: { prompt: string; subDirectory?: string; allowedTools?: string; maxTurns?: number }) => {
-      return await runClaudeCode({
-        prompt,
-        workingDir: subDirectory,
-        allowedTools,
-        maxTurns,
-      });
     },
   })
 );
