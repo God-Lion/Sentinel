@@ -158,6 +158,7 @@ export function useActiveRunIndicator(targetTask?: BoardTask | null): ActiveRunI
     cached?.startedAt ??
     now;
 
+  const agentNamesKey = agentNames.join('\0');
   // Persist while active; clear only on confirmed idle (board synced with zero running tasks and pipeline not running)
   useEffect(() => {
     if ((isBoardRunning || isPipelineRunning) && taskId && agentName) {
@@ -165,7 +166,7 @@ export function useActiveRunIndicator(targetTask?: BoardTask | null): ActiveRunI
         taskId,
         taskTitle: taskTitle ?? '',
         agentName,
-        agentNames,
+        agentNames: agentNamesKey ? agentNamesKey.split('\0') : [agentName],
         ...(model ? { model } : {}),
         stageName,
         step,
@@ -176,7 +177,7 @@ export function useActiveRunIndicator(targetTask?: BoardTask | null): ActiveRunI
     } else if (syncState === 'ready' && !isBoardRunning && executionState !== 'running') {
       writePersistedActiveRun(null);
     }
-  }, [isBoardRunning, isPipelineRunning, syncState, executionState, taskId, taskTitle, agentName, agentNames, model, stageName, step, totalSteps, startedAt]);
+  }, [isBoardRunning, isPipelineRunning, syncState, executionState, taskId, taskTitle, agentName, agentNamesKey, model, stageName, step, totalSteps, startedAt]);
 
   return {
     active,

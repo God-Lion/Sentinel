@@ -93,6 +93,7 @@ import type { ServerEvent } from './context.js';
 import type { Catalog } from './catalog.js';
 import type { DailyLogWriter } from './log_writer.js';
 import { closeDecisionReceiptStore } from '../telemetry/decision_receipts.js';
+import { runTraceCollector } from '../telemetry/trace_store.js';
 import { RunJournal } from './run_journal.js';
 import { RunCancelledError } from '../pipelines/engine.js';
 import { triggerAutoHealAfterCrash } from '../improvement/auto_heal.js';
@@ -534,6 +535,7 @@ export function createServer(target: InitiativeService | HostedApps | AppDirecto
     });
     subsystems.registerDisposer('board-external-spend', stopSpend, 'telemetry');
   }
+  runTraceCollector.enablePersistence();
   subsystems.registerDisposer(
     'server-core-resources',
     () => {
@@ -546,6 +548,7 @@ export function createServer(target: InitiativeService | HostedApps | AppDirecto
       home?.stop();
       trust?.close();
       closeDecisionReceiptStore();
+      runTraceCollector.closePersistence();
     },
     'server'
   );

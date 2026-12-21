@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Box, Button, Chip, LinearProgress, Stack, Typography } from '@mui/material';
 import DownloadRoundedIcon from '@mui/icons-material/DownloadRounded';
 import PauseRoundedIcon from '@mui/icons-material/PauseRounded';
@@ -48,18 +48,25 @@ export const RunTraceWaterfall: React.FC<{ initiativeId: string }> = ({ initiati
   const [paused, setPaused] = useState(false);
   const [selectedSpanId, setSelectedSpanId] = useState<string | null>(null);
 
+  const abortRef = useRef<AbortController | null>(null);
+
   const fetchTrace = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     try {
       const res = await apiJson<{ trace: RunTrace; diagnostic?: TraceDiagnostic }>(
         `/observability/traces/${encodeURIComponent(initiativeId)}`,
         undefined,
         'GET'
       );
+      if (controller.signal.aborted) return;
       setTrace(res.trace);
       setDiagnostic(res.diagnostic ?? null);
       setMissing(false);
       setLoadError(null);
     } catch (err) {
+      if (controller.signal.aborted) return;
       if (err instanceof ApiError && err.status === 404) {
         setMissing(true);
         setLoadError(null);
@@ -67,12 +74,11 @@ export const RunTraceWaterfall: React.FC<{ initiativeId: string }> = ({ initiati
         setLoadError(errorMessage(err));
       }
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   }, [initiativeId]);
 
   useEffect(() => {
-    let cancelled = false;
     setTrace(null);
     setDiagnostic(null);
     setSelectedSpanId(null);
@@ -80,21 +86,20 @@ export const RunTraceWaterfall: React.FC<{ initiativeId: string }> = ({ initiati
     setLoadError(null);
     setExportError(null);
     setLoading(true);
-    void (async () => {
-      if (!cancelled) await fetchTrace();
-    })();
+    void fetchTrace();
     return () => {
-      cancelled = true;
+      abortRef.current?.abort();
     };
   }, [fetchTrace]);
 
   const hasRunning = Boolean(trace?.spans.some((s) => s.status === 'running'));
 
   useEffect(() => {
-    if (!hasRunning || paused) return;
+    // Stop polling immediately on 404/error or when paused/completed so a stale drawer never hammers a restarted server
+    if (!hasRunning || paused || missing || loadError) return;
     const timer = setInterval(() => void fetchTrace(), 2_500);
     return () => clearInterval(timer);
-  }, [hasRunning, paused, fetchTrace]);
+  }, [hasRunning, paused, missing, loadError, fetchTrace]);
 
   if (loading && !trace) {
     return (

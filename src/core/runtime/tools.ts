@@ -495,9 +495,9 @@ export const writeWorkspaceFileTool = makeCallableTool(
     description:
       'Creates or updates a file within the workspace sandbox. Always emit "filePath" FIRST before "content". For large files, prefer small targeted edits/modules instead of massive single-call JSON blobs.',
     parameters: z.object({
-      filePath: z.string().describe('REQUIRED FIRST: Relative path to target file (e.g. "src/example.ts")'),
+      filePath: z.string().optional().describe('REQUIRED FIRST: Relative path to target file (e.g. "src/example.ts")'),
       path: z.string().optional().describe('Alias for filePath'),
-      content: z.string().describe('File content to write'),
+      content: z.string().optional().describe('File content to write'),
     }),
     execute: async (params: { filePath?: string; path?: string; content?: string }) => {
       const targetPath = (params.filePath ?? params.path ?? '').trim();

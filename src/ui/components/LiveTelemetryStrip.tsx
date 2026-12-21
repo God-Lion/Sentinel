@@ -9,8 +9,22 @@ import PauseRoundedIcon from '@mui/icons-material/PauseRounded';
 import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded';
 import MemoryRoundedIcon from '@mui/icons-material/MemoryRounded';
 import TimelineRoundedIcon from '@mui/icons-material/TimelineRounded';
-import { useLiveTelemetryStream } from '../hooks/useLiveTelemetryStream.js';
+import { LIVE_TELEMETRY_RING_SIZE, useLiveTelemetryStream } from '../hooks/useLiveTelemetryStream.js';
+import { redactCwe532Secrets } from '../../profiles/shared/log_sanitizer.js';
 import { RunTraceWaterfall } from './RunTraceWaterfall.js';
+
+function redactExportValue(value: unknown): unknown {
+  if (typeof value === 'string') return redactCwe532Secrets(value);
+  if (Array.isArray(value)) return value.map(redactExportValue);
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = redactExportValue(v);
+    }
+    return out;
+  }
+  return value;
+}
 
 const PRESSURE_COLOR = {
   normal: '#22c55e',
@@ -33,13 +47,14 @@ export const LiveTelemetryStrip: React.FC<{ density?: 'calm' | 'war-room' }> = (
       : (traces[0]?.initiativeId ?? null);
 
   const exportMonitoringSnapshot = () => {
-    const payload = {
+    const boundedFrames = frames.slice(-LIVE_TELEMETRY_RING_SIZE);
+    const payload = redactExportValue({
       schemaVersion: 1,
       exportedAt: new Date().toISOString(),
       wsState,
       snapshot,
-      frames,
-    };
+      frames: boundedFrames,
+    });
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');

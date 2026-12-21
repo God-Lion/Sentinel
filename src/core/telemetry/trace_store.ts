@@ -5,8 +5,10 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
+import type Database from 'better-sqlite3';
 import type { DetailedCostBreakdown } from '../config/model_pricing.js';
 import type { ServerEvent } from '../execution/types.js';
+import { getDbDir, openDatabase } from '../utils/sqlite_file.js';
 import { redactCwe532Secrets } from './log_sanitizer.js';
 
 export type TraceSpanKind = 'run' | 'stage' | 'agent' | 'tool' | 'routing' | 'approval' | 'queue' | 'voice';
@@ -159,8 +161,106 @@ export class RunTraceCollector {
   private readonly traces = new Map<string, RunTrace>();
   private readonly byTraceId = new Map<string, string>();
   private readonly order: string[] = [];
+  private db: Database.Database | null = null;
 
   constructor(private readonly clock: () => number = Date.now) {}
+
+  /**
+   * Enables best-effort SQLite persistence (`run_traces` table inside `audit.db` by default)
+   * so completed/failed traces survive server restarts and Colab reconnects.
+   */
+  enablePersistence(dbPath = `${getDbDir()}/audit.db`): void {
+    if (this.db) return;
+    try {
+      const conn = openDatabase(dbPath);
+      conn.exec(`
+        CREATE TABLE IF NOT EXISTS run_traces (
+          initiative_id TEXT PRIMARY KEY,
+          trace_id TEXT NOT NULL,
+          profile TEXT NOT NULL,
+          status TEXT NOT NULL,
+          started_at INTEGER NOT NULL,
+          finished_at INTEGER,
+          duration_ms INTEGER,
+          payload_json TEXT NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS run_traces_by_trace_id ON run_traces (trace_id);
+        CREATE INDEX IF NOT EXISTS run_traces_by_started ON run_traces (started_at DESC);
+      `);
+      this.db = conn;
+      const rows = conn
+        .prepare('SELECT payload_json FROM run_traces ORDER BY started_at DESC LIMIT ?')
+        .all(MAX_TRACES) as Array<{ payload_json: string }>;
+      for (const row of rows.reverse()) {
+        try {
+          const trace = JSON.parse(row.payload_json) as RunTrace;
+          if (!trace?.initiativeId || !trace?.traceId) continue;
+          if (!this.traces.has(trace.initiativeId)) {
+            this.traces.set(trace.initiativeId, trace);
+            this.byTraceId.set(trace.traceId, trace.initiativeId);
+            this.order.push(trace.initiativeId);
+          }
+        } catch {
+          // Skip corrupt rows
+        }
+      }
+    } catch {
+      this.db = null;
+    }
+  }
+
+  closePersistence(): void {
+    if (!this.db) return;
+    try {
+      this.db.close();
+    } catch {
+      // Ignore close errors
+    } finally {
+      this.db = null;
+    }
+  }
+
+  private persistTrace(trace: RunTrace): void {
+    if (!this.db) return;
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO run_traces (initiative_id, trace_id, profile, status, started_at, finished_at, duration_ms, payload_json, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(initiative_id) DO UPDATE SET
+             trace_id = excluded.trace_id,
+             profile = excluded.profile,
+             status = excluded.status,
+             started_at = excluded.started_at,
+             finished_at = excluded.finished_at,
+             duration_ms = excluded.duration_ms,
+             payload_json = excluded.payload_json,
+             updated_at = excluded.updated_at`
+        )
+        .run(
+          trace.initiativeId,
+          trace.traceId,
+          trace.profile,
+          trace.status,
+          trace.startedAt,
+          trace.finishedAt ?? null,
+          trace.durationMs ?? null,
+          JSON.stringify(trace),
+          this.clock()
+        );
+      // Keep the table bounded to the newest MAX_TRACES * 5 rows
+      this.db
+        .prepare(
+          `DELETE FROM run_traces WHERE initiative_id NOT IN (
+             SELECT initiative_id FROM run_traces ORDER BY started_at DESC LIMIT ?
+           )`
+        )
+        .run(MAX_TRACES * 5);
+    } catch {
+      // Best-effort persistence: never break execution paths
+    }
+  }
 
   startTrace(initiativeId: string, profile: string, existingTraceId?: string): string {
     const now = this.clock();
@@ -316,6 +416,7 @@ export class RunTraceCollector {
       }
     }
 
+    this.persistTrace(trace);
     if (process.env.PIPELINE_OTLP_ENDPOINT?.trim()) {
       void exportOtlpTrace(trace);
     }
@@ -326,7 +427,25 @@ export class RunTraceCollector {
     const direct = this.traces.get(initiativeIdOrTraceId);
     if (direct) return direct;
     const mapped = this.byTraceId.get(initiativeIdOrTraceId);
-    return mapped ? this.traces.get(mapped) : undefined;
+    if (mapped) return this.traces.get(mapped);
+    if (this.db) {
+      try {
+        const row = this.db
+          .prepare('SELECT payload_json FROM run_traces WHERE initiative_id = ? OR trace_id = ? LIMIT 1')
+          .get(initiativeIdOrTraceId, initiativeIdOrTraceId) as { payload_json: string } | undefined;
+        if (row) {
+          const parsed = JSON.parse(row.payload_json) as RunTrace;
+          if (parsed?.initiativeId && parsed?.traceId) {
+            this.traces.set(parsed.initiativeId, parsed);
+            this.byTraceId.set(parsed.traceId, parsed.initiativeId);
+            return parsed;
+          }
+        }
+      } catch {
+        // Ignore read errors
+      }
+    }
+    return undefined;
   }
 
   listTraces(limit = 30): RunTrace[] {

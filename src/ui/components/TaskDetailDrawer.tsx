@@ -229,8 +229,18 @@ export const TaskDetailDrawer: React.FC<DrawerProps> = ({ task, onClose, onEdit 
   const taskId = task?.id;
   const taskStatus = task?.status;
   const hasAttachments = (task?.referenceArtifactIds?.length ?? 0) > 0;
+  const lastArtifactRefreshKey = React.useRef<string>('');
   React.useEffect(() => {
-    if (taskId && taskStatus && ((taskStatus !== 'backlog' && taskStatus !== 'todo') || hasAttachments)) void refreshArtifacts();
+    if (!taskId || !taskStatus) {
+      lastArtifactRefreshKey.current = '';
+      return;
+    }
+    if ((taskStatus !== 'backlog' && taskStatus !== 'todo') || hasAttachments) {
+      const key = `${taskId}:${taskStatus}:${hasAttachments ? 1 : 0}`;
+      if (lastArtifactRefreshKey.current === key) return;
+      lastArtifactRefreshKey.current = key;
+      void refreshArtifacts();
+    }
   }, [taskId, taskStatus, hasAttachments, refreshArtifacts]);
   const linked = task ? artifactsOfTask(allArtifacts, task.id) : [];
   // Recorded when the run ended, but gone from memory since (deleted, or the backend restarted)
