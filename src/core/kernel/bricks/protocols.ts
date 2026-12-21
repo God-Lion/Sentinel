@@ -317,6 +317,79 @@ export const webFetchBrick: LazyBrickDescriptor<{ maxBytes: number; timeoutMs: n
   },
 };
 
+export const webLinksBrick: LazyBrickDescriptor<{
+  maxBytes: number;
+  timeoutMs: number;
+  maxUrls: number;
+  maxRedirects: number;
+  cacheTtlMs: number;
+}> = {
+  id: 'web:links',
+  version: '1.0.0',
+  provides: ['web:links'],
+  activation: 'lazy',
+  permissions: [],
+  load: async (): Promise<LegoBrick<any>> => {
+    const { LinkUnfurler, extractUrlsFromText, parseLinkMetadata } = await import('../../tools/web/links.js');
+    return {
+      id: 'web:links',
+      version: '1.0.0',
+      provides: ['web:links'],
+      activation: 'lazy',
+      permissions: [],
+      configSchema: z
+        .object({
+          maxBytes: z.number().int().positive().default(128 * 1024),
+          timeoutMs: z.number().int().positive().default(8_000),
+          maxUrls: z.number().int().min(1).max(25).default(5),
+          maxRedirects: z.number().int().min(0).max(10).default(5),
+          cacheTtlMs: z.number().int().min(0).default(5 * 60 * 1000),
+        })
+        .default({
+          maxBytes: 128 * 1024,
+          timeoutMs: 8_000,
+          maxUrls: 5,
+          maxRedirects: 5,
+          cacheTtlMs: 5 * 60 * 1000,
+        }),
+      async mount(ctx) {
+        const unfurler = new LinkUnfurler({
+          maxBytes: ctx.config.maxBytes,
+          timeoutMs: ctx.config.timeoutMs,
+          maxUrls: ctx.config.maxUrls,
+          maxRedirects: ctx.config.maxRedirects,
+          cacheTtlMs: ctx.config.cacheTtlMs,
+          signal: ctx.signal,
+        });
+        ctx.registerTool('web_unfurl', {
+          name: 'web_unfurl',
+          execute: async ({ url, text, maxUrls }: { url?: string; text?: string; maxUrls?: number }) => {
+            if (url) return unfurler.unfurlUrl(url);
+            if (text) return unfurler.unfurlLinksInText(text, { maxUrls });
+            return { ok: false, error: 'Provide either a `url` or `text` containing URLs to unfurl.' };
+          },
+        });
+        const api = {
+          unfurlUrl: (url: string, opts?: Parameters<typeof unfurler.unfurlUrl>[1]) => unfurler.unfurlUrl(url, opts),
+          unfurlLinksInText: (text: string, opts?: Parameters<typeof unfurler.unfurlLinksInText>[1]) =>
+            unfurler.unfurlLinksInText(text, opts),
+          extractUrlsFromText,
+          parseLinkMetadata,
+          clearCache: () => unfurler.clearCache(),
+          cacheSize: () => unfurler.cacheSize(),
+        };
+        return {
+          exports: { 'web:links': api },
+          health: () => ({ status: 'ok', detail: `${unfurler.cacheSize()} cached link(s)` }),
+          dispose: () => {
+            unfurler.clearCache();
+          },
+        };
+      },
+    };
+  },
+};
+
 export const PROTOCOL_AND_EDGE_LEAF_BRICKS: readonly LazyBrickDescriptor<any>[] = [
   mcpClientBrick,
   mcpServerBrick,
@@ -328,4 +401,5 @@ export const PROTOCOL_AND_EDGE_LEAF_BRICKS: readonly LazyBrickDescriptor<any>[] 
   teachingBrick,
   skillsLoaderBrick,
   webFetchBrick,
+  webLinksBrick,
 ];

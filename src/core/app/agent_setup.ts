@@ -41,6 +41,7 @@ import {
 } from '../tools/graphify/tools.js';
 import { BOARD_TOOLS } from '../board/tools.js';
 import { webFetchTool, webSearchTool } from '../tools/web/web.js';
+import { webUnfurlTool } from '../tools/web/links.js';
 import { NOTES_TOOLS } from '../assistant/tools.js';
 import { MCP_BRIDGE_TOOLS } from '../tools/mcp/bridge_tools.js';
 import { HOME_TOOLS } from '../home/tools.js';
@@ -58,6 +59,7 @@ export const APP_TOOLS = [
   // The personal assistant's: the web, the owner's notes, and the services the operator connected (see assistant.mcp.example.json)
   webFetchTool,
   webSearchTool,
+  webUnfurlTool,
   ...NOTES_TOOLS,
   ...MCP_BRIDGE_TOOLS,
   // The house, when Home Assistant is connected (src/core/home): lights go ahead, anything else waits for the owner
