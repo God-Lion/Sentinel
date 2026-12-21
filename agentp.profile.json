@@ -20,8 +20,11 @@
         "chan:adapter-web",
         "proto:mcp-client",
         "proto:lsp",
+        "media:ingest",
+        "ops:update",
         "ui:studio",
-        "ui:cli"
+        "ui:cli",
+        "ui:wizard"
       ]
     },
     "local-powerstation": {
@@ -30,6 +33,8 @@
         "core:runtime",
         "core:config",
         "core:errors",
+        "sec:identity",
+        "sec:pairing",
         "sec:guard",
         "sec:audit",
         "sec:vault",
@@ -48,13 +53,16 @@
         "proto:mcp-client",
         "proto:mcp-server",
         "proto:lsp",
+        "media:ingest",
         "voice:duplex",
         "voice:transcription",
         "proc:supervisor",
         "auto:cron",
+        "ops:update",
         "ext:skills",
         "ui:studio",
-        "ui:cli"
+        "ui:cli",
+        "ui:wizard"
       ]
     },
     "distributed": {
@@ -64,6 +72,7 @@
         "core:config",
         "core:errors",
         "sec:identity",
+        "sec:pairing",
         "sec:guard",
         "sec:audit",
         "sec:vault",
@@ -84,15 +93,18 @@
         "proto:mcp-server",
         "proto:lsp",
         "proto:acp",
+        "media:ingest",
         "voice:duplex",
         "voice:transcription",
         "proc:supervisor",
         "compute:remote",
         "auto:cron",
+        "ops:update",
         "ext:skills",
         "ext:plugins",
         "ui:studio",
-        "ui:cli"
+        "ui:cli",
+        "ui:wizard"
       ]
     }
   },

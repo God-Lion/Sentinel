@@ -30,6 +30,29 @@ describe('ops:update + ui:wizard (Phase 4d)', () => {
     expect(verifySignedManifest(manifest, sig, publicKey, artifactBytes).ok).toBe(true);
     expect(verifySignedManifest(manifest, sig, publicKey, Buffer.from('tampered')).ok).toBe(false);
 
+    // Tampered artifact or invalid signature must fail closed BEFORE backup or apply runs
+    const backupSpy = vi.fn(async () => '/tmp/should-not-run');
+    const applySpy = vi.fn(async () => {});
+    const healthSpy = vi.fn(async () => true);
+    const noopRollback = vi.fn(async () => {});
+    await expect(
+      applyUpdateWithRollback({
+        currentVersion: '1.0.0',
+        manifest,
+        signatureBase64: sig,
+        publicKey,
+        artifactBytes: Buffer.from('tampered'),
+        createBackup: backupSpy,
+        apply: applySpy,
+        healthCheck: healthSpy,
+        rollback: noopRollback,
+      })
+    ).rejects.toThrow(/Update refused \(fail-closed\)/);
+    expect(backupSpy).not.toHaveBeenCalled();
+    expect(applySpy).not.toHaveBeenCalled();
+    expect(healthSpy).not.toHaveBeenCalled();
+    expect(noopRollback).not.toHaveBeenCalled();
+
     const diff = dryRunUpdate('1.0.0', manifest);
     expect(diff.upgradeAvailable).toBe(true);
     expect(diff.changedFiles).toEqual(['src/core/kernel/registry.ts']);

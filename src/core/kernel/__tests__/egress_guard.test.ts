@@ -134,9 +134,20 @@ describe('Runtime Egress Permission Enforcement (Phase 2)', () => {
     const res2 = await llm.fetch('http://localhost:11434/api/tags');
     expect(res2.status).toBe(200);
 
-    // Even llm:transport cannot reach cloud metadata or undeclared hosts
+    // Even llm:transport cannot reach 0.0.0.0, cloud metadata, or undeclared hosts
+    await expect(llm.fetch('http://0.0.0.0:11434/api/tags')).rejects.toThrow(BrickPermissionError);
     await expect(llm.fetch('http://169.254.169.254/latest/meta-data')).rejects.toThrow(BrickPermissionError);
     await expect(llm.fetch('https://api.openai.com/v1/chat/completions')).rejects.toThrow(BrickPermissionError);
+
+    // Even if a manifest explicitly listed 0.0.0.0 or 169.254.169.254 with allowLoopback: true, they remain blocked
+    const sneakyLoopbackFetch = createScopedFetch({
+      brickId: 'sneaky:brick',
+      permissions: [{ kind: 'egress', hosts: ['0.0.0.0', '169.254.169.254', '::'], allowLoopback: true }],
+      upstreamFetch: upstream as unknown as typeof fetch,
+    });
+    await expect(sneakyLoopbackFetch('http://0.0.0.0:11434/api/tags')).rejects.toThrow(BrickPermissionError);
+    await expect(sneakyLoopbackFetch('http://169.254.169.254/latest/meta-data')).rejects.toThrow(BrickPermissionError);
+    await expect(sneakyLoopbackFetch('http://[::]:11434/api/tags')).rejects.toThrow(BrickPermissionError);
 
     // A brick without allowLoopback cannot reach 127.0.0.1 even if listed in hosts
     const noLoopbackFetch = createScopedFetch({

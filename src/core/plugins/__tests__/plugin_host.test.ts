@@ -52,7 +52,19 @@ describe('ext:plugins + @agentp/plugin-sdk (Phase 4b)', () => {
           } catch (e) {
             blockedErr = e.message;
           }
-          return { leakedEnv, stored, fetchStatus: res.status, blockedErr };
+          let rawFetchBlocked = false;
+          try {
+            await fetch('https://api.example.com/bypass');
+          } catch {
+            rawFetchBlocked = true;
+          }
+          let rawRequireBlocked = false;
+          try {
+            require('node:http');
+          } catch {
+            rawRequireBlocked = true;
+          }
+          return { leakedEnv, stored, fetchStatus: res.status, blockedErr, rawFetchBlocked, rawRequireBlocked };
         `
       );
 
@@ -61,12 +73,16 @@ describe('ext:plugins + @agentp/plugin-sdk (Phase 4b)', () => {
         stored: { seen: string };
         fetchStatus: number;
         blockedErr: string | null;
+        rawFetchBlocked: boolean;
+        rawRequireBlocked: boolean;
       }>('echo-worker', { msg: 'hi' });
 
       expect(out.leakedEnv).toBeNull();
       expect(out.stored).toEqual({ seen: 'hi' });
       expect(out.fetchStatus).toBe(200);
       expect(out.blockedErr).toMatch(/Permission denied/);
+      expect(out.rawFetchBlocked).toBe(true);
+      expect(out.rawRequireBlocked).toBe(true);
     } finally {
       delete process.env.SUPER_SECRET_HOST_ENV;
       await host.shutdown();

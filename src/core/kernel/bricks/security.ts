@@ -88,44 +88,8 @@ export const secVaultBrick: LazyBrickDescriptor<Record<string, never>> = {
   },
 };
 
-export const secPairingBrick: LazyBrickDescriptor<{ dbPath: string }> = {
-  id: 'sec:pairing',
-  version: '1.0.0',
-  requires: ['sec:identity'],
-  provides: ['pairing', 'sec:pairing'],
-  activation: 'lazy',
-  permissions: [{ kind: 'db', tables: ['paired_devices'] }],
-  load: async (): Promise<LegoBrick<{ dbPath: string }>> => {
-    const { DevicePairingService } = await import('../../security/pairing.js');
-    return {
-      id: 'sec:pairing',
-      version: '1.0.0',
-      requires: ['sec:identity'],
-      provides: ['pairing', 'sec:pairing'],
-      activation: 'lazy',
-      permissions: [{ kind: 'db', tables: ['paired_devices'] }],
-      configSchema: z.object({ dbPath: z.string().default(':memory:') }).default({ dbPath: ':memory:' }),
-      async mount(ctx) {
-        ctx.assertPermission({ kind: 'db', table: 'paired_devices' });
-        const service = new DevicePairingService({
-          dbPath: ctx.config.dbPath,
-          onAudit: (ev) => ctx.publish('security.pairing.audit', ev),
-        });
-        return {
-          exports: { pairing: service, 'sec:pairing': service },
-          health: () => ({ status: 'ok', detail: `${service.listDevices().length} paired device(s)` }),
-          dispose: () => {
-            service.close();
-          },
-        };
-      },
-    };
-  },
-};
-
 export const SECURITY_LEAF_BRICKS: readonly LazyBrickDescriptor<any>[] = [
   secGuardBrick,
   secAuditBrick,
   secVaultBrick,
-  secPairingBrick,
 ];

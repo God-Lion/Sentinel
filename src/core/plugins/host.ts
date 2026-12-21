@@ -93,6 +93,16 @@ export interface PluginHostOptions {
 
 const WORKER_BOOTSTRAP = `
 const { parentPort, workerData } = require('node:worker_threads');
+const vm = require('node:vm');
+
+// Scrub network/process globals in the worker thread before executing untrusted code
+const blockedNetwork = () => {
+  throw new Error('Direct network access is blocked inside plugin sandbox; use api.fetch()');
+};
+try { Object.defineProperty(globalThis, 'fetch', { value: blockedNetwork, writable: false, configurable: false }); } catch {}
+try { Object.defineProperty(globalThis, 'WebSocket', { value: blockedNetwork, writable: false, configurable: false }); } catch {}
+try { Object.defineProperty(globalThis, 'XMLHttpRequest', { value: blockedNetwork, writable: false, configurable: false }); } catch {}
+
 const pending = new Map();
 let nextReqId = 1;
 
@@ -114,19 +124,33 @@ parentPort.on('message', (msg) => {
   }
 });
 
-const api = {
-  kv: {
+const api = Object.freeze({
+  kv: Object.freeze({
     get: (namespace, key) => rpc('kv.get', { namespace, key }),
     set: (namespace, key, value) => rpc('kv.set', { namespace, key, value }),
     delete: (namespace, key) => rpc('kv.delete', { namespace, key }),
-  },
+  }),
   fetch: (url, init) => rpc('fetch', { url, init }),
-};
+});
+
+const sandbox = vm.createContext({
+  input: workerData.input,
+  api,
+  process: Object.freeze({ env: Object.freeze({}) }),
+  fetch: blockedNetwork,
+  URL,
+  URLSearchParams,
+  TextEncoder,
+  TextDecoder,
+  setTimeout,
+  clearTimeout,
+  console: Object.freeze({ log: () => {}, warn: () => {}, error: () => {} }),
+}, { codeGeneration: { strings: false, wasm: false } });
 
 (async () => {
   try {
-    const fn = new Function('input', 'api', 'return (async () => { ' + workerData.source + ' })();');
-    const result = await fn(workerData.input, api);
+    const script = new vm.Script('(async () => { ' + workerData.source + ' })()');
+    const result = await script.runInContext(sandbox);
     parentPort.postMessage({ type: 'done', ok: true, value: result });
   } catch (err) {
     parentPort.postMessage({ type: 'done', ok: false, error: err && err.message ? err.message : String(err) });
