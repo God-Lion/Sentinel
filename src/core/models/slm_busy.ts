@@ -61,3 +61,14 @@ export async function withPrimarySlmBusy<T>(fn: () => Promise<T>): Promise<T> {
     }
   }
 }
+
+export function getActivePrimaryCallCount(): number {
+  return activePrimaryCalls.size;
+}
+
+export function resetPrimarySlmBusyForTesting(): void {
+  isPrimaryBusy = false;
+  primaryBusyExpiresAt = 0;
+  activePrimaryCalls.clear();
+  inFlightCallSeq = 0;
+}

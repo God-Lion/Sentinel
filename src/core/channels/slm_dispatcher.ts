@@ -27,7 +27,9 @@ import { getActivitySource, isChannelIdle, pinnedVoiceEngine } from '../models/v
 import {
   DEFAULT_BUSY_TTL_MS,
   MAX_IN_FLIGHT_CALL_DURATION_MS,
+  getActivePrimaryCallCount,
   hasPrimarySlmBusyLease,
+  resetPrimarySlmBusyForTesting,
   setPrimarySlmBusy,
   withPrimarySlmBusy,
 } from '../models/slm_busy.js';
@@ -543,7 +545,7 @@ const isFirstWordStall = (err: unknown): boolean => (err as Error)?.name === 'Ti
  * probe the flag is cleared; if not, the small model takes the request.
  */
 async function answerWhileFlaggedBusy(prompt: Prompt, options: DispatchOptions, skipSecondary = false): Promise<DispatchResult | undefined> {
-  if (activePrimaryCalls.size > 0 || !isPrimarySlmBusy()) return undefined;
+  if (getActivePrimaryCallCount() > 0 || !isPrimarySlmBusy()) return undefined;
   if (await probePrimarySlm(500)) {
     console.log('[SLM Dispatcher] Primary SLM answered probe in <500ms. Self-healing busy flag to false.');
     setPrimarySlmBusy(false);
@@ -951,10 +953,7 @@ function fallbackTaskSynthesis(
 }
 
 export function resetSlmDispatcherForTesting(): void {
-  isPrimaryBusy = false;
-  primaryBusyExpiresAt = 0;
-  activePrimaryCalls.clear();
-  inFlightCallSeq = 0;
+  resetPrimarySlmBusyForTesting();
   secondaryModelsCache = undefined;
   healthProbeLastAt = 0;
   healthProbeInFlight = undefined;
@@ -962,5 +961,5 @@ export function resetSlmDispatcherForTesting(): void {
 }
 
 export function getInFlightPrimaryCallsForTesting(): number {
-  return activePrimaryCalls.size;
+  return getActivePrimaryCallCount();
 }

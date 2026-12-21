@@ -65,7 +65,7 @@
   "files": {
     "src/core/board/service.ts": 1231,
     "src/core/channels/gateway.ts": 957,
-    "src/core/channels/slm_dispatcher.ts": 1013,
+    "src/core/channels/slm_dispatcher.ts": 966,
     "src/core/channels/system_snapshot.ts": 874,
     "src/core/entity/entity.ts": 1015,
     "src/core/execution/initiative_service.ts": 815,
