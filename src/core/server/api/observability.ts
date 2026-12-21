@@ -1,6 +1,8 @@
 /** Observability API: run execution trace waterfalls, OTLP export, SLM savings, and shadow A/B evals. */
 import { NEXT, type ApiHandler } from './types.js';
 import { diagnoseTraceSignature, runTraceCollector, toOtlpPayload } from '../../telemetry/trace_store.js';
+import { getVramSnapshot } from '../../models/vram_policy.js';
+import { getSlmScheduler } from '../../models/slm_lanes.js';
 import { getDecisionReceiptStore } from '../../telemetry/decision_receipts.js';
 import { computeRunScorecard } from '../../telemetry/scorecard.js';
 import { getImprovementStore } from '../../improvement/store.js';
@@ -27,6 +29,24 @@ export const observabilityRoutes: ApiHandler = async (rq, deps) => {
 
   if (url.pathname === '/api/observability/receipts') {
     return handleReceiptsRoute(req, res, url, sendJson, sendJsonUnredacted);
+  }
+
+  if (url.pathname === '/api/observability/snapshot') {
+    if (req.method !== 'GET') return sendJson(res, 405, { error: 'Use GET' });
+    const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 12, 50));
+    const traces = runTraceCollector.listTraces(limit);
+    const diagnostics = traces.map((t) => ({ traceId: t.traceId, initiativeId: t.initiativeId, ...diagnoseTraceSignature(t) }));
+    const vram = getVramSnapshot();
+    const scheduler = getSlmScheduler();
+    const lanes = scheduler.modelTelemetry();
+    return sendJsonUnredacted(res, 200, {
+      timestamp: Date.now(),
+      kvCacheType: process.env.OLLAMA_KV_CACHE_TYPE?.trim() || 'default',
+      vram,
+      slmLanes: lanes,
+      traces,
+      diagnostics,
+    });
   }
 
   if (url.pathname === '/api/observability/traces') {

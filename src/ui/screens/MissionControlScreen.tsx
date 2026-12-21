@@ -61,6 +61,7 @@ import { WorkspaceIdentityCard } from '../components/WorkspaceIdentityCard.js';
 import { EntityVitalsPanel } from '../components/EntityVitalsPanel.js';
 import { ModelDispatcherStrip } from '../components/ModelDispatcherStrip.js';
 import { RunScorecardStrip } from '../components/RunScorecardStrip.js';
+import { LiveTelemetryStrip } from '../components/LiveTelemetryStrip.js';
 import type { CatalogPreset } from '../../core/server/catalog.js';
 import type { MnemoryArtifact } from '../../profiles/shared/mnemory_types.js';
 import { describeVerificationPolicy, isPermittedVerification, verifySuggestions } from '../data/verification.js';
@@ -401,6 +402,7 @@ export const MissionControlScreen: React.FC = () => {
       >
         <ModelDispatcherStrip density={density} />
         <RunScorecardStrip density={density} />
+        <LiveTelemetryStrip density={density} />
         {qualityGate && (
           <Chip
             data-testid='mission-quality-gate-pill'
