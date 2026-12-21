@@ -38,7 +38,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await backend.close();
-  await fs.rm(workspace, { recursive: true, force: true });
+  await fs.rm(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => undefined);
 });
 
 beforeEach(() => {

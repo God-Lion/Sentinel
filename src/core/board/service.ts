@@ -19,11 +19,12 @@ import { checkCreate, DraftError, sanitizeDraft, type DraftRecord, type TaskDraf
 import { setPrimarySlmBusy } from '../models/slm_busy.js';
 import { importBoardTasks } from './board_import.js';
 import { deriveBoardFollowUps } from './board_followups.js';
+import { flushBoardProposals, listBoardTasksForAgent, proposeBoardTask } from './board_proposals.js';
+import { reconcileBoardTasks, sweepBoardApprovals } from './board_housekeeping.js';
+import { settleBoardRun } from './board_settle.js';
+import { buildBoardDigestBetween, digestMessage, sendBoardDigestIfDue, type BoardDigestState } from './board_digest.js';
 import type { Alerts } from './alerts.js';
-import { buildDigest, clipForChat, digestWindow, parseDigestTime, renderDigest, renderDigestSlack, type Digest, type DigestTime } from './digest.js';
-
-/** The digest as a webhook message: markdown for Discord-style readers, Block Kit for Slack. */
-const digestMessage = (digest: Digest) => ({ kind: 'daily_digest', title: 'Overnight digest', text: clipForChat(renderDigest(digest)), slack: renderDigestSlack(digest) });
+import { parseDigestTime, type Digest, type DigestTime } from './digest.js';
 import { buildPlannerInput, type PlannerArtifact } from './planner.js';
 import { DEFAULT_BOARD_SETTINGS, type Assignee, type BoardGoal, type BoardSettings, type BoardSnapshot, type BoardTask, type TaskResult, type TaskStatus } from './types.js';
 import { MAX_BUDGET_EXTENSION_USD, STOPPED_NOTE, DISCARDED_NOTE, LOST_NOTE, RESTART_NOTE, NO_DECISION_NOTE, MAX_RESTART_RETRIES, RESTART_AGAIN_NOTE, MS_PER_MINUTE, DEADLINE_GRACE_MS, deadlineNote, MS_PER_HOUR, STOP_GRACE_MS, MAX_TITLE_CHARS, MAX_DESCRIPTION_CHARS } from './limits.js';
@@ -178,11 +179,13 @@ export class BoardService {
     return this.store.settings();
   }
 
+  private readonly digestState: BoardDigestState = { inFlight: false, retryAt: 0 };
+
   /** What happened in the last `hours` (default 12, at most a week): see `board/digest.ts`. */
   digest(hours = 12): Digest {
     const span = Math.min(Math.max(Number.isFinite(hours) ? hours : 12, 1), 168) * 3_600_000;
     const to = this.clock();
-    return this.digestBetween(to - span, to);
+    return buildBoardDigestBetween(this.store, this.alerts, to - span, to);
   }
 
   /** Whether the digest goes out on a schedule: a time is set and there is a webhook to send it to. */
@@ -190,54 +193,21 @@ export class BoardService {
     return this.digestAt !== undefined && this.alerts?.webhook === true;
   }
 
-  /**
-   * Posts the morning digest when today's time (`digestAt`) has passed and none went out since. Called from every Autopilot tick by
-   * the server that holds the lease, so only one server sends. It is marked sent only once the webhook took it: a webhook that is
-   * down is tried again after ten minutes, and the digest is still one GET away meanwhile. Never throws.
-   */
   async sendDigestIfDue(): Promise<boolean> {
-    if (!this.digestAt || !this.alerts?.webhook || this.digestInFlight) return false;
-    const now = this.clock();
-    if (now < this.digestRetryAt) return false;
-    const window = digestWindow(now, this.store.getMeta(DIGEST_SENT_META), this.digestAt);
-    if (!window.due) return false;
-    this.digestInFlight = true;
-    try {
-      const sent = await this.alerts.push(digestMessage(this.digestBetween(window.since, now)));
-      if (sent) {
-        this.store.setMeta(DIGEST_SENT_META, now);
-        this.log('info', 'the overnight digest was sent to the webhook');
-      } else {
-        this.digestRetryAt = now + 10 * MS_PER_MINUTE;
-      }
-      return sent;
-    } catch (err) {
-      this.digestRetryAt = now + 10 * MS_PER_MINUTE;
-      this.log('warn', `the overnight digest could not be sent: ${messageOf(err)}`);
-      return false;
-    } finally {
-      this.digestInFlight = false;
-    }
+    return sendBoardDigestIfDue({
+      store: this.store,
+      alerts: this.alerts,
+      digestAt: this.digestAt,
+      state: this.digestState,
+      clock: this.clock,
+      log: this.log,
+    });
   }
 
   /** Posts the digest now, whatever the schedule says, to try the webhook. Does not count as the day's digest. */
   async sendDigestNow(hours = 12): Promise<boolean> {
     if (!this.alerts?.webhook) return false;
     return this.alerts.push(digestMessage(this.digest(hours)));
-  }
-
-  private digestBetween(from: number, to: number): Digest {
-    return buildDigest({
-      from,
-      to,
-      finished: this.store.tasksFinishedSince(from),
-      running: this.store.running(),
-      awaiting: this.store.awaitingApproval(),
-      todoCount: this.store.nextTodo().length,
-      runs: this.store.runsSince(from),
-      external: this.store.externalRunsSince(from),
-      alerts: this.alerts?.recent(),
-    });
   }
 
   saveSettings(raw: unknown): BoardSettings {
@@ -522,111 +492,31 @@ export class BoardService {
 
   // ---- what agents add ----
 
-  /**
-   * An agent's request, during a task's run, to add a task to the board. Nothing reaches the board now: the request is held
-   * until the run ends well (`flushProposals`), so work an agent asked for before a sign-off, in a run that is then vetoed,
-   * stopped or lost, is never queued. Every limit in `guards.ts` is checked here, so the agent learns why it was refused,
-   * and again when the run ends, because the board may have changed meanwhile.
-   */
+  private proposalDeps() {
+    return {
+      store: this.store,
+      launcher: this.launcher,
+      proposals: this.proposals,
+      clock: this.clock,
+      log: this.log,
+      notifyQueueChanged: () => this.notifyQueueChanged(),
+    };
+  }
+
   propose(initiativeId: string, draft: TaskDraft, by: string): { queued: true; assignedTo: string } | { queued: false; reason: string } {
-    const refuse = (reason: string) => ({ queued: false as const, reason });
-    const parent = this.store.get(initiativeId);
-    if (!parent || parent.status !== 'running') return refuse('This run is not a task on the board, so it cannot add tasks to it.');
-
-    let record: DraftRecord;
-    try {
-      const app = draft.app?.trim() || parent.app;
-      let assignable: string[];
-      try {
-        assignable = this.launcher.assignableAgents(app);
-      } catch {
-        return refuse(`"${app}" is not a known profile.`);
-      }
-
-      record = sanitizeDraft(draft, {
-        app,
-        parent,
-        assignable,
-        origin: 'agent',
-        createdBy: `agent:${by}`,
-        createdByRunId: null,
-      });
-    } catch (err) {
-      if (err instanceof DraftError) return refuse(err.message);
-      throw err;
-    }
-
-    const held = this.proposals.get(initiativeId) ?? [];
-    if (held.some((h) => h.fingerprint === record.fingerprint)) return refuse('You already asked for this task in this run.');
-    const reason = checkCreate({
-      settings: this.store.settings(),
-      parent,
-      askedThisRun: held.length,
-      treeSpentUsd: this.store.spentByTree(parent.rootTaskId),
-      openAgentTasks: this.store.openAgentTasks(record.app) + held.length,
-      duplicate: this.store.findDuplicate(record.app, record.fingerprint!, parent.rootTaskId),
-    });
-    if (reason) return refuse(reason);
-
-    this.proposals.set(initiativeId, [...held, record]);
-    const assignedTo = record.assignee === null ? 'nobody yet (Backlog)' : record.assignee.kind === 'team' ? 'the studio team' : record.assignee.agentId;
-    return { queued: true, assignedTo };
+    return proposeBoardTask(this.proposalDeps(), initiativeId, draft, by);
   }
 
   /** What an agent may see of the board during a run: its own tree of tasks, and what is ready to be picked up. */
   listForAgent(initiativeId: string, limit = 50): { tree: AgentTaskView[]; ready: AgentTaskView[] } | undefined {
-    const parent = this.store.get(initiativeId);
-    if (!parent) return undefined;
-    const view = (t: TaskRecord): AgentTaskView => ({
-      id: t.id,
-      title: t.title,
-      status: t.status,
-      assignee: t.assignee === null ? null : t.assignee.kind === 'team' ? 'team' : t.assignee.agentId,
-      depth: t.depth,
-      parent: t.parentTaskId,
-      origin: t.origin,
-    });
-    return {
-      tree: this.store.tree(parent.rootTaskId).slice(0, limit).map(view),
-      ready: this.store.nextTodo(parent.app).slice(0, limit).map(view),
-    };
+    return listBoardTasksForAgent(this.store, initiativeId, limit);
   }
 
   /** Puts what a run asked for on the board, when it ended well enough for that, and forgets it otherwise. */
   private flushProposals(parentId: string, runId: number, keep: boolean): void {
-    const held = this.proposals.get(parentId);
-    this.proposals.delete(parentId);
-    if (!held?.length || !keep) return;
-    const parent = this.store.get(parentId);
-    if (!parent) return;
-    const settings = this.store.settings();
-    let created = 0;
-    for (const draft of held) {
-      const reason = checkCreate({
-        settings,
-        parent,
-        askedThisRun: created,
-        treeSpentUsd: this.store.spentByTree(parent.rootTaskId),
-        openAgentTasks: this.store.openAgentTasks(draft.app),
-        duplicate: this.store.findDuplicate(draft.app, draft.fingerprint!, parent.rootTaskId),
-      });
-      if (reason) {
-        this.log('warn', `a task asked for by '${parent.title}' (${parent.id}) was not added: ${reason}`);
-        continue;
-      }
-      this.store.insert({ ...draft, id: newTaskId(), createdByRunId: runId }, this.clock());
-      created++;
-    }
-    if (created > 0) {
-      this.log('info', `'${parent.title}' (${parent.id}) added ${created} task(s) to the board`);
-      this.notifyQueueChanged();
-    }
+    flushBoardProposals(this.proposalDeps(), parentId, runId, keep);
   }
 
-  /**
-   * What to tell a task that the provider failed, when it is to go back to To Do: its note, or undefined when it has been tried
-   * as often as `maxAutoRetries` allows (it then fails with the provider's own words, for a person to look at).
-   */
   private retryAfterProviderTrouble(id: string, reason: string): string | undefined {
     const limit = this.store.settings().maxAutoRetries;
     const tried = this.store.countRunsEndedAs(id, 'transient');
@@ -634,58 +524,22 @@ export class BoardService {
     return `The model provider failed this run (${clip(reason, 200)}). Put back in To Do to try again automatically (retry ${tried + 1} of ${limit}).`;
   }
 
-  // ---- housekeeping ----
-
-  /**
-   * Tasks marked running whose run this process does not hold can never end by themselves (the server restarted), and a
-   * task waiting for approval whose run no longer exists (it waited too long) can never be decided. Both are closed.
-   * `parked` looks only at the second kind, which can happen at any time; the first only after a restart, so it is done
-   * once, by whichever process takes over the board (a task running in another process sharing the file is not this one's to close).
-   */
-  reconcile(scope: 'all' | 'parked' = 'all'): number {
-    const now = this.clock();
-    let closed = 0;
-    let requeued = 0;
-    if (scope === 'all') {
-      for (const task of this.store.running()) {
-        if (this.live.has(task.id)) continue;
-        // Running in another process on this machine that is still there (a second server on the same board file): not ours to close
-        if (task.claimedBy !== this.owner && claimantAlive(task.claimedBy)) continue;
-        // What Autopilot was working on is tried once more; what a person started is theirs to run again
-        const again = this.openRunWasAutopilot(task.id) && task.assignee !== null && this.store.countRunsEndedAs(task.id, 'interrupted') < MAX_RESTART_RETRIES;
-        this.closeRun(task.id, again ? 'interrupted' : 'failed', RESTART_NOTE, now);
-        this.store.releasePathLease(task.id);
-        if (again) {
-          requeued++;
-          this.store.update(task.id, { status: 'todo', note: RESTART_AGAIN_NOTE, finishedAt: now }, now);
-        } else {
-          this.store.update(task.id, { status: 'failed', note: RESTART_NOTE, finishedAt: now }, now);
-        }
-        closed++;
-      }
-    }
-    for (const task of this.store.awaitingApproval()) {
-      if (this.launcher.isActive(task.id)) continue;
-      this.store.update(task.id, { status: 'failed', note: NO_DECISION_NOTE, finishedAt: now }, now);
-      closed++;
-    }
-    if (closed > 0) this.log('warn', `${closed} task(s) were left over from before the server restarted and were closed${requeued > 0 ? ` (${requeued} put back in To Do to run again)` : ''}`);
-    if (scope === 'all') {
-      this.store.abandonRunsOfIdleTasks(now);
-      // Drop any lingering path leases whose task is no longer running
-      const activeIds = new Set(this.store.running().map((t) => t.id));
-      for (const lease of this.store.listPathLeases()) {
-        if (!activeIds.has(lease.taskId) && (lease.owner === this.owner || !claimantAlive(lease.owner))) {
-          this.store.releasePathLease(lease.taskId);
-        }
-      }
-    }
-    if (closed > 0) this.notifyQueueChanged();
-    return closed;
+  private housekeepingDeps() {
+    return {
+      store: this.store,
+      launcher: this.launcher,
+      live: this.live,
+      owner: this.owner,
+      alerts: this.alerts,
+      clock: this.clock,
+      log: this.log,
+      closeRun: (taskId: string, status: string, detail: string, now: number) => this.closeRun(taskId, status, detail, now),
+      notifyQueueChanged: () => this.notifyQueueChanged(),
+    };
   }
 
-  private openRunWasAutopilot(taskId: string): boolean {
-    return this.store.openRun(taskId)?.trigger === 'autopilot';
+  reconcile(scope: 'all' | 'parked' = 'all'): number {
+    return reconcileBoardTasks(this.housekeepingDeps(), scope);
   }
 
   /** Runs pre-flight environment probes for a task before starting it; parks it in `blocked_by_env` on failure. */
@@ -698,63 +552,8 @@ export class BoardService {
     return sweepBlockedTasks(this.store, this.alerts, this.clock, this.log);
   }
 
-  /**
-   * Looks after runs parked at the approval gate, which nobody may be around to decide: reminds a person about each one at
-   * `approvalReminderMinutes`, and discards one that has waited `approvalExpiryHours`, so the work behind it can go on instead of
-   * the board waiting for a decision that is not coming. A discarded run had applied nothing; its task fails with that reason and
-   * can be run again. Called by whichever server holds Autopilot's lease, whether or not Autopilot is on.
-   */
   sweepApprovals(): void {
-    const settings = this.store.settings();
-    const now = this.clock();
-    const reminderMs = settings.approvalReminderMinutes * MS_PER_MINUTE;
-    const expiryMs = settings.approvalExpiryHours * MS_PER_HOUR;
-    for (const task of this.store.awaitingApproval()) {
-      // A run that is gone is closed by `reconcile`
-      if (!this.launcher.isActive(task.id)) continue;
-      const waitedMs = now - (task.finishedAt ?? task.updatedAt);
-      if (expiryMs > 0 && waitedMs >= expiryMs) {
-        this.expire(task, settings.approvalExpiryHours);
-      } else if (reminderMs > 0) {
-        const hours = Math.floor(waitedMs / MS_PER_HOUR);
-        const minutes = Math.floor(waitedMs / MS_PER_MINUTE);
-        this.alerts?.raise({
-          key: `approval:${task.id}`,
-          kind: 'approval_waiting',
-          severity: 'warning',
-          title: `'${task.title}' (${task.id}) is waiting for approval`,
-          detail: `Waiting ${hours >= 1 ? `${hours} h` : `${minutes} min`}.${expiryMs > 0 ? ` It is discarded after ${settings.approvalExpiryHours} h without a decision.` : ''}`,
-          repeatAfterMs: reminderMs,
-        });
-      }
-    }
-  }
-
-  /** Discards a run that waited too long at the gate. */
-  private expire(task: TaskRecord, hours: number): void {
-    const now = this.clock();
-    try {
-      this.launcher.cancel(task.id);
-    } catch (err) {
-      // Not held any more: nothing is left to discard
-      if (!(err instanceof ServiceError && err.status === 404)) {
-        this.log('warn', `could not discard '${task.title}' (${task.id}) after it waited ${hours} h: ${messageOf(err)}`);
-        return;
-      }
-    }
-    const note = `No decision came within ${hours} h, so the run was discarded and nothing was applied. Run it again when someone can decide.`;
-    this.closeRun(task.id, 'cancelled', note, now);
-    this.store.update(task.id, { status: 'failed', note, finishedAt: now }, now);
-    this.alerts?.resolve(`approval:${task.id}`);
-    this.alerts?.raise({
-      key: `approval-expired:${task.id}`,
-      kind: 'approval_expired',
-      severity: 'warning',
-      title: `'${task.title}' (${task.id}) was discarded: nobody decided within ${hours} h`,
-      detail: 'Nothing was applied. Run it again when someone can sign it off.',
-    });
-    this.log('warn', `'${task.title}' (${task.id}) waited ${hours} h at the gate and was discarded`);
-    this.notifyQueueChanged();
+    sweepBoardApprovals(this.housekeepingDeps());
   }
 
   /**
@@ -910,84 +709,27 @@ export class BoardService {
 
   /** Writes how a run ended on its task, and what it cost. */
   private async settle(id: string, runId: number, startedAt: number, result: BoardLaunchResult): Promise<void> {
-    const task = this.store.get(id);
-    const now = this.clock();
-    // The card was released meanwhile (a stop that was not reported in time, a restart): that already closed the run
-    if (!task || task.status !== 'running' || this.store.openRun(id)?.id !== runId) return;
-
-    const usage = result.report?.usage ?? runUsageDetailOf(result.error);
-    const tokens = usage?.totalTokens ?? 0;
-    const costUsd = runCostUsd(usage, this.store.settings().usdPerMillionTokens);
-    const stopped = this.stopping.delete(id);
-    const pastDeadline = this.timedOut.delete(id);
-    let done = outcomeOf(task, result, startedAt, now, stopped);
-    if (pastDeadline && done.label === 'cancelled') {
-      // The limit stopped it, not the operator: a failure, so Autopilot counts it and does not take the same task again
-      const minutes = this.store.settings().runDeadlineMinutes;
-      done = { ...done, status: 'failed', label: 'failed', note: deadlineNote(minutes) };
-      this.raiseDeadlineAlert(task, minutes);
-    }
-    const trigger = this.store.runsOf(id).find((r) => r.id === runId)?.trigger ?? 'human';
-    // Only what Autopilot started is put back by itself: a person who pressed Run is looking at the card and decides
-    const retry = done.transient && trigger === 'autopilot' && task.assignee !== null ? this.retryAfterProviderTrouble(id, done.note) : undefined;
-    if (retry) done = { ...done, status: 'todo', note: retry };
-
-    this.store.finishRun(runId, {
-      status: done.transient ? 'transient' : done.envBlocked ? 'blocked_by_env' : done.label,
-      tokens,
-      costUsd,
-      finishedAt: now,
-      detail: done.note,
-    });
-    this.store.addSpend(id, tokens, costUsd, now);
-    let artifactIds = task.artifactIds;
-    try {
-      artifactIds = [...new Set([...task.artifactIds, ...(await this.artifactsOf(id))])];
-    } catch {
-      // Best effort: the run's outcome never depends on linking its artifacts
-    }
-    this.store.update(id, { status: done.status, note: done.note, result: done.result, artifactIds, finishedAt: now }, this.clock());
-    this.safeReleasePathLease(id);
-    if (done.envBlocked) raiseEnvBlockedAlert(this.alerts, task, done.note);
-    else this.alerts?.resolve(`env-blocked:${id}`);
-    if (done.status === 'awaiting_approval') {
-      const reminderMin = this.store.settings().approvalReminderMinutes;
-      if (reminderMin > 0) raiseApprovalWaitingAlert(this.alerts, task, done.note, reminderMin);
-    } else {
-      this.alerts?.resolve(`approval:${id}`);
-    }
-    this.log(done.label === 'failed' ? 'warn' : 'info', `'${task.title}' (${id}) ${done.label}`);
-    // What the run asked for is queued only if it ran to an end: finished, or judged and failed by the quality gate (a
-    // reviewer has the most to say then). One that parked at the gate, was vetoed, was stopped or broke leaves nothing
-    // behind, like the changes it made
-    this.notifySettled({ taskId: id, outcome: done.label, trigger, transient: done.transient === true, ...(done.envBlocked && { envBlocked: true }) });
-    const ranToAnEnd = result.error === undefined && (done.label === 'completed' || done.label === 'failed');
-    await this.settleFollowUps(id, runId, startedAt, task, done.label, ranToAnEnd, result.report);
-  }
-
-  /**
-   * What follows a settled run: its queued proposals and the planner's follow-up work. A run that failed having changed
-   * no files is a scope problem, not a seed for more work: its proposals are dropped and the planner is not asked.
-   */
-  private async settleFollowUps(
-    id: string,
-    runId: number,
-    startedAt: number,
-    task: TaskRecord,
-    label: string,
-    ranToAnEnd: boolean,
-    report: RunReport | undefined
-  ): Promise<void> {
-    // Also catches an older run path that reported success but left no files: the outcome still marks it failed.
-    const zeroDiffFailure =
-      isZeroDiffFailure(report) || (label === 'failed' && Array.isArray(report?.mutatedFiles) && report.mutatedFiles.length === 0);
-    this.flushProposals(id, runId, ranToAnEnd && !zeroDiffFailure);
-    if (!ranToAnEnd) return;
-    if (zeroDiffFailure) {
-      this.log('warn', `no follow-up work derived for '${task.title}' (${id}): the run changed no files, so its scope needs a person.`);
-      return;
-    }
-    await this.deriveFollowUps(id, runId, startedAt, label === 'completed' ? 'completed' : 'failed', report);
+    await settleBoardRun(
+      {
+        store: this.store,
+        stopping: this.stopping,
+        timedOut: this.timedOut,
+        alerts: this.alerts,
+        clock: this.clock,
+        artifactsOf: this.artifactsOf,
+        retryAfterProviderTrouble: (tid, reason) => this.retryAfterProviderTrouble(tid, reason),
+        raiseDeadlineAlert: (task, minutes) => this.raiseDeadlineAlert(task, minutes),
+        safeReleasePathLease: (tid) => this.safeReleasePathLease(tid),
+        notifySettled: (ev) => this.notifySettled(ev),
+        flushProposals: (pid, rid, keep) => this.flushProposals(pid, rid, keep),
+        deriveFollowUps: (tid, rid, s, o, r) => this.deriveFollowUps(tid, rid, s, o, r),
+        log: this.log,
+      },
+      id,
+      runId,
+      startedAt,
+      result
+    );
   }
 
   /**

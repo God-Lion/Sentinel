@@ -609,9 +609,7 @@ export class VectorStore {
         return this.pointToMemory(res[0]);
       }
       return null;
-    } catch {
-      return null;
-    }
+    } catch (err) { recordMnemoryStorageError('vector', 'getById', err); return null; }
   }
 
   async getByIds(memoryIds: string[]): Promise<MemoryItem[]> {
@@ -623,9 +621,7 @@ export class VectorStore {
         with_vector: false,
       });
       return res.map((p) => this.pointToMemory(p));
-    } catch {
-      return [];
-    }
+    } catch (err) { recordMnemoryStorageError('vector', 'getByIds', err); return []; }
   }
 
   async getAll(options: ListOptions): Promise<{ results: MemoryItem[]; next_offset?: string | number | Record<string, unknown> | null }> {
