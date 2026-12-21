@@ -602,7 +602,9 @@ export class MemoryService {
     if (this.config.memory.track_memory_access) {
       for (const m of filtered.slice(0, 10)) {
         const updates = buildReinforcementMetadata(m);
-        this.vector.setPayload(m.id, updates).catch(() => {});
+        this.vector.setPayload(m.id, updates).catch((err) => {
+          recordMnemoryStorageError('memory', 'reinforceAccess', err);
+        });
       }
     }
 
@@ -735,7 +737,8 @@ export class MemoryService {
       const counts = countCategories(listRes.results);
       this.categoriesCache.set(userId, counts);
       return counts;
-    } catch {
+    } catch (err) {
+      recordMnemoryStorageError('memory', 'listCategories', err);
       return countCategories([]);
     }
   }

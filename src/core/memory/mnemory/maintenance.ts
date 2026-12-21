@@ -152,7 +152,8 @@ export class MaintenanceService {
         if (this.metrics) {
           this.metrics.recordConsolidation(res.status);
         }
-      } catch {
+      } catch (err) {
+        recordMnemoryStorageError('maintenance', 'runConsolidationSweep', err);
         if (this.metrics) {
           this.metrics.recordConsolidation('failed');
         }

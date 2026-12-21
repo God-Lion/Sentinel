@@ -17,6 +17,7 @@ import {
   wrapWithBoundary,
 } from './sanitize.js';
 import { parseJsonResponse } from './llm.js';
+import { recordMnemoryStorageError } from './storage/error_counters.js';
 import type { ImportanceLevel, MemoryType, Role } from './types.js';
 import {
   CONSOLIDATION_OUTPUT_SCHEMA,
@@ -324,7 +325,8 @@ export function parseExtractionResponse(
   let data: any;
   try {
     data = parseJsonResponse(responseText);
-  } catch {
+  } catch (err) {
+    recordMnemoryStorageError('prompts', 'parseExtractionResponse', err);
     return [[], false];
   }
 
@@ -377,7 +379,9 @@ export function parseExtractionResponse(
             try {
               validateCategoryName(name);
               cats.push(c);
-            } catch {}
+            } catch (err) {
+              recordMnemoryStorageError('prompts', 'validateCategoryName', err);
+            }
           }
         }
       }
@@ -473,7 +477,8 @@ export function parseRememberExtractionResponse(
     })).filter((m: any) => m.text.length > 0);
 
     return { memories, running_summary: summary, store_artifact: storeArtifact };
-  } catch {
+  } catch (err) {
+    recordMnemoryStorageError('prompts', 'parseRememberExtractionResponse', err);
     return { memories: [], running_summary: '', store_artifact: false };
   }
 }
