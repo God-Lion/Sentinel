@@ -9,6 +9,9 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { ChannelId, OutboundMessage } from '../types.js';
+import { SqliteInteractiveStore } from './store.js';
+
+export { SqliteInteractiveStore } from './store.js';
 
 // ----------------------------------------------------------------------------------------------------------------------
 // Schemas & Types
@@ -161,6 +164,8 @@ export interface RenderedInteractiveMessage extends OutboundMessage {
 }
 
 export interface InteractiveSurfaceManagerOptions {
+  /** Optional SQLite database file path (or `:memory:`). When set, polls, votes, and canvases persist across restarts. */
+  dbPath?: string;
   maxPolls?: number;
   maxCanvases?: number;
   maxBlocksPerCanvas?: number;
@@ -411,6 +416,7 @@ export function renderCanvasOutbound(
 export class InteractiveSurfaceManager {
   private readonly polls = new Map<string, PollRecord>();
   private readonly canvases = new Map<string, CanvasDocument>();
+  private readonly store?: SqliteInteractiveStore;
   private readonly maxPolls: number;
   private readonly maxCanvases: number;
   private readonly maxBlocksPerCanvas: number;
@@ -421,6 +427,15 @@ export class InteractiveSurfaceManager {
     this.maxCanvases = Math.max(1, options.maxCanvases ?? 200);
     this.maxBlocksPerCanvas = Math.max(1, options.maxBlocksPerCanvas ?? 50);
     this.now = options.now ?? Date.now;
+    if (options.dbPath) {
+      this.store = new SqliteInteractiveStore(options.dbPath);
+      for (const poll of this.store.loadAllPolls()) {
+        this.polls.set(poll.pollId, poll);
+      }
+      for (const canvas of this.store.loadAllCanvases()) {
+        this.canvases.set(canvas.canvasId, canvas);
+      }
+    }
   }
 
   // ---- Polls ----
@@ -451,9 +466,13 @@ export class InteractiveSurfaceManager {
 
     if (this.polls.size >= this.maxPolls && !this.polls.has(pollId)) {
       const oldest = this.polls.keys().next().value;
-      if (oldest !== undefined) this.polls.delete(oldest);
+      if (oldest !== undefined) {
+        this.polls.delete(oldest);
+        this.store?.deletePoll(oldest);
+      }
     }
     this.polls.set(pollId, record);
+    this.store?.savePoll(record);
     return record;
   }
 
@@ -463,6 +482,7 @@ export class InteractiveSurfaceManager {
     if (poll.status === 'open' && poll.expiresAt !== undefined && this.now() >= poll.expiresAt) {
       poll.status = 'closed';
       poll.closedAt = poll.expiresAt;
+      this.store?.updatePollStatus(poll.pollId, 'closed', poll.closedAt);
     }
     return poll;
   }
@@ -486,6 +506,7 @@ export class InteractiveSurfaceManager {
     }
 
     poll.votes.set(userId, new Set(unique));
+    this.store?.saveVote(pollId, userId, unique, this.now());
     return this.getPollResults(pollId);
   }
 
@@ -495,6 +516,7 @@ export class InteractiveSurfaceManager {
     if (poll.status !== 'closed') {
       poll.status = 'closed';
       poll.closedAt = this.now();
+      this.store?.updatePollStatus(poll.pollId, 'closed', poll.closedAt);
     }
     return this.getPollResults(pollId);
   }
@@ -566,9 +588,13 @@ export class InteractiveSurfaceManager {
 
     if (this.canvases.size >= this.maxCanvases && !this.canvases.has(canvasId)) {
       const oldest = this.canvases.keys().next().value;
-      if (oldest !== undefined) this.canvases.delete(oldest);
+      if (oldest !== undefined) {
+        this.canvases.delete(oldest);
+        this.store?.deleteCanvas(oldest);
+      }
     }
     this.canvases.set(canvasId, doc);
+    this.store?.saveCanvas(doc);
     return doc;
   }
 
@@ -622,6 +648,7 @@ export class InteractiveSurfaceManager {
     doc.blocks = nextBlocks;
     doc.version += 1;
     doc.updatedAt = this.now();
+    this.store?.saveCanvas(doc);
     return doc;
   }
 
@@ -630,6 +657,7 @@ export class InteractiveSurfaceManager {
     if (!doc) throw new Error(`Canvas "${canvasId}" not found`);
     doc.status = 'archived';
     doc.updatedAt = this.now();
+    this.store?.saveCanvas(doc);
     return doc;
   }
 
@@ -640,5 +668,10 @@ export class InteractiveSurfaceManager {
   clear(): void {
     this.polls.clear();
     this.canvases.clear();
+    this.store?.clearAll();
+  }
+
+  close(): void {
+    this.store?.close();
   }
 }

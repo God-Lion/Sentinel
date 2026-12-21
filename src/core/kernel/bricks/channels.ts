@@ -191,6 +191,7 @@ export const emailAdapterBrick = makeAdapterBrick({
 });
 
 export const interactiveChannelBrick: LazyBrickDescriptor<{
+  dbPath?: string;
   maxPolls: number;
   maxCanvases: number;
   maxBlocksPerCanvas: number;
@@ -199,7 +200,7 @@ export const interactiveChannelBrick: LazyBrickDescriptor<{
   version: '1.0.0',
   provides: ['chan:interactive', 'interactive'],
   activation: 'lazy',
-  permissions: [],
+  permissions: [{ kind: 'db', tables: ['interactive_polls', 'interactive_poll_votes', 'interactive_canvases'] }],
   load: async (): Promise<LegoBrick<any>> => {
     const mod = await import('../../channels/interactive/index.js');
     return {
@@ -207,15 +208,19 @@ export const interactiveChannelBrick: LazyBrickDescriptor<{
       version: '1.0.0',
       provides: ['chan:interactive', 'interactive'],
       activation: 'lazy',
-      permissions: [],
+      permissions: [{ kind: 'db', tables: ['interactive_polls', 'interactive_poll_votes', 'interactive_canvases'] }],
       configSchema: z
         .object({
+          dbPath: z.string().optional(),
           maxPolls: z.number().int().positive().default(200),
           maxCanvases: z.number().int().positive().default(200),
           maxBlocksPerCanvas: z.number().int().positive().default(50),
         })
         .default({ maxPolls: 200, maxCanvases: 200, maxBlocksPerCanvas: 50 }),
       async mount(ctx) {
+        if (ctx.config.dbPath) {
+          ctx.assertPermission({ kind: 'db', table: 'interactive_polls' });
+        }
         const manager = new mod.InteractiveSurfaceManager(ctx.config);
         ctx.registerTool('chan_poll_create', {
           name: 'chan_poll_create',
@@ -260,7 +265,7 @@ export const interactiveChannelBrick: LazyBrickDescriptor<{
             return { status: 'ok', detail: `${s.polls} poll(s), ${s.canvases} canvas(es)` };
           },
           dispose: () => {
-            manager.clear();
+            manager.close();
           },
         };
       },

@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it, expect } from 'vitest';
 import {
   InteractiveSurfaceManager,
@@ -178,6 +181,71 @@ describe('chan:interactive — Cross-Channel Polls & Canvas Primitives', () => {
       await kernel.shutdown();
       expect(kernel.getTool('chan_poll_create')).toBeUndefined();
       expect(kernel.getTool('chan_canvas_create')).toBeUndefined();
+    });
+
+    it('persists polls, votes, and versioned canvases in SQLite across restarts and kernel reboots', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'agentp-interactive-db-'));
+      const dbPath = join(dir, 'interactive.sqlite');
+      try {
+        // Boot #1: create poll, cast vote, create & update canvas, then shutdown
+        const first = composeKernel(['chan:interactive'], {
+          strict: true,
+          configs: { 'chan:interactive': { dbPath } },
+        });
+        await first.kernel.boot();
+        const cap1 = await first.kernel.getCapability<{ manager: InteractiveSurfaceManager }>('chan:interactive');
+
+        cap1.manager.createPoll({
+          pollId: 'durable-poll',
+          question: 'Ship tonight?',
+          options: [
+            { id: 'yes', label: 'Yes' },
+            { id: 'no', label: 'No' },
+          ],
+        });
+        cap1.manager.castVote('durable-poll', 'alice', 'yes');
+        cap1.manager.castVote('durable-poll', 'bob', 'yes');
+
+        cap1.manager.createCanvas({
+          canvasId: 'durable-canvas',
+          title: 'Launch Checklist',
+          blocks: [
+            {
+              type: 'checklist',
+              items: [{ id: 'db', label: 'Verify SQLite durability', checked: false }],
+            },
+          ],
+        });
+        cap1.manager.updateCanvas('durable-canvas', {
+          expectedVersion: 1,
+          toggleChecklistItem: { itemId: 'db', checked: true },
+        });
+
+        await first.kernel.shutdown();
+
+        // Boot #2: new kernel instance against the same SQLite file
+        const second = composeKernel(['chan:interactive'], {
+          strict: true,
+          configs: { 'chan:interactive': { dbPath } },
+        });
+        await second.kernel.boot();
+        const cap2 = await second.kernel.getCapability<{ manager: InteractiveSurfaceManager }>('chan:interactive');
+
+        const results = cap2.manager.getPollResults('durable-poll');
+        expect(results.totalVoters).toBe(2);
+        expect(results.tallies.find((t) => t.id === 'yes')?.count).toBe(2);
+        expect(results.tallies.find((t) => t.id === 'yes')?.voters).toEqual(expect.arrayContaining(['alice', 'bob']));
+
+        const restoredCanvas = cap2.manager.getCanvas('durable-canvas');
+        expect(restoredCanvas?.version).toBe(2);
+        expect(restoredCanvas?.title).toBe('Launch Checklist');
+        const checklist = restoredCanvas?.blocks[0];
+        expect(checklist?.type === 'checklist' && checklist.items[0].checked).toBe(true);
+
+        await second.kernel.shutdown();
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
     });
   });
 });
