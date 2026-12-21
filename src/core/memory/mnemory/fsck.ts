@@ -7,6 +7,7 @@ import type { Config } from './config.js';
 import { detectInjectionPatterns } from './sanitize.js';
 import { isValidCategory, PREDEFINED_CATEGORIES } from './categories.js';
 import type { ImportanceLevel, MemoryItem, MemoryType } from './types.js';
+import { recordMnemoryStorageError } from './storage/error_counters.js';
 
 export interface FsckIssue {
   id: string;
@@ -77,7 +78,7 @@ export class FsckService {
             });
             issue.fixed = true;
             fixedCount++;
-          } catch {}
+          } catch (err) { recordMnemoryStorageError('fsck', 'auto_heal', err); }
         }
 
         issues.push(issue);
@@ -106,7 +107,7 @@ export class FsckService {
               });
               issue.fixed = true;
               fixedCount++;
-            } catch {}
+            } catch (err) { recordMnemoryStorageError('fsck', 'auto_heal', err); }
           }
 
           issues.push(issue);
@@ -144,7 +145,7 @@ export class FsckService {
               });
               issue.fixed = true;
               fixedCount++;
-            } catch {}
+            } catch (err) { recordMnemoryStorageError('fsck', 'auto_heal', err); }
           }
 
           issues.push(issue);
@@ -156,7 +157,7 @@ export class FsckService {
         await this.service.vector.updateMetadata(mem.id, {
           checked_at: new Date().toISOString(),
         });
-      } catch {}
+      } catch (err) { recordMnemoryStorageError('fsck', 'auto_heal', err); }
     }
 
     return {

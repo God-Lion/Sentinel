@@ -1,13 +1,11 @@
 /**
  * Vector store using Qdrant directly.
- *
  * Handles all vector operations: insert, search, update, delete, scroll, and hybrid search.
- * Uses @qdrant/js-client-rest.
  */
-
 import crypto from 'node:crypto';
 import { QdrantClient } from '@qdrant/js-client-rest';
 import { LocalVectorClient } from './local_vector.js';
+import { recordMnemoryStorageError } from './error_counters.js';
 import type { Config } from '../config.js';
 import { EmbeddingClient } from '../embeddings.js';
 import { SparseEmbeddingClient } from '../sparse.js';
@@ -162,7 +160,7 @@ export class VectorStore {
           field_name: field,
           field_schema: 'keyword',
         });
-      } catch {}
+      } catch (err) { recordMnemoryStorageError('vector', 'createPayloadIndex', err); }
     }
 
     try {
@@ -170,7 +168,7 @@ export class VectorStore {
         field_name: 'pinned',
         field_schema: 'bool',
       });
-    } catch {}
+    } catch (err) { recordMnemoryStorageError('vector', 'createPayloadIndex', err); }
 
     for (const dtField of ['created_at', 'expires_at']) {
       try {
@@ -178,7 +176,7 @@ export class VectorStore {
           field_name: dtField,
           field_schema: 'datetime',
         });
-      } catch {}
+      } catch (err) { recordMnemoryStorageError('vector', 'createPayloadIndex', err); }
     }
 
     try {
@@ -186,7 +184,7 @@ export class VectorStore {
         field_name: 'event_date',
         field_schema: 'keyword',
       });
-    } catch {}
+    } catch (err) { recordMnemoryStorageError('vector', 'createPayloadIndex', err); }
 
     for (const labelField of this.config.memory.labels_indexes || []) {
       try {
@@ -194,7 +192,7 @@ export class VectorStore {
           field_name: `labels.${labelField}`,
           field_schema: 'keyword',
         });
-      } catch {}
+      } catch (err) { recordMnemoryStorageError('vector', 'createPayloadIndex', err); }
     }
   }
 

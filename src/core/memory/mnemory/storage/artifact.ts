@@ -13,6 +13,7 @@ import fsSync from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import type { ArtifactConfig } from '../config.js';
+import { recordMnemoryStorageError } from './error_counters.js';
 import type { ArtifactMetadata } from '../types.js';
 import {
   S3Client,
@@ -103,7 +104,7 @@ export class FilesystemBackend implements ArtifactBackend {
     try {
       const existing = await fs.readFile(metaPath, 'utf-8');
       meta = JSON.parse(existing);
-    } catch {}
+    } catch (err) { recordMnemoryStorageError('artifact', 'storage_op', err); }
 
     meta[filename] = { content_type: contentType, size: content.length };
     await fs.writeFile(metaPath, JSON.stringify(meta, null, 2), 'utf-8');
@@ -122,7 +123,7 @@ export class FilesystemBackend implements ArtifactBackend {
     const fullPath = this.resolvePath(userId, artifactId, filename);
     try {
       await fs.unlink(fullPath);
-    } catch {}
+    } catch (err) { recordMnemoryStorageError('artifact', 'storage_op', err); }
 
     const parentDir = path.dirname(fullPath);
     try {
@@ -131,7 +132,7 @@ export class FilesystemBackend implements ArtifactBackend {
       if (remainingFiles.length === 0) {
         await fs.rm(parentDir, { recursive: true, force: true });
       }
-    } catch {}
+    } catch (err) { recordMnemoryStorageError('artifact', 'storage_op', err); }
   }
 
   async deleteArtifact(userId: string, artifactId: string): Promise<void> {
@@ -143,7 +144,7 @@ export class FilesystemBackend implements ArtifactBackend {
     }
     try {
       await fs.rm(artifactDir, { recursive: true, force: true });
-    } catch {}
+    } catch (err) { recordMnemoryStorageError('artifact', 'storage_op', err); }
   }
 
   async deleteAllForUser(userId: string): Promise<void> {
@@ -154,7 +155,7 @@ export class FilesystemBackend implements ArtifactBackend {
     }
     try {
       await fs.rm(userDir, { recursive: true, force: true });
-    } catch {}
+    } catch (err) { recordMnemoryStorageError('artifact', 'storage_op', err); }
   }
 
   async exists(userId: string, artifactId: string, filename?: string): Promise<boolean> {
@@ -199,7 +200,7 @@ export class S3Backend implements ArtifactBackend {
     } catch {
       try {
         await this.client.send(new CreateBucketCommand({ Bucket: this.bucket }));
-      } catch {}
+      } catch (err) { recordMnemoryStorageError('artifact', 'storage_op', err); }
     }
   }
 

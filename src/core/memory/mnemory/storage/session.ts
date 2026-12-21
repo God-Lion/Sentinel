@@ -13,6 +13,7 @@ import { createRequire } from 'node:module';
 import type { DatabaseSync as DatabaseSyncType } from 'node:sqlite';
 import { Redis } from 'ioredis';
 import type { MemoryConfig } from '../config.js';
+import { recordMnemoryStorageError } from './error_counters.js';
 import type { MemorySessionData, SessionSummary } from '../types.js';
 
 const require = createRequire(import.meta.url);
@@ -158,12 +159,12 @@ export class SQLiteBackend implements SessionBackend {
     let knownIds: string[] = [];
     try {
       knownIds = JSON.parse(row.known_memory_ids);
-    } catch {}
+    } catch (err) { recordMnemoryStorageError('session', 'storage_op', err); }
 
     let extracted: string[] = [];
     try {
       extracted = JSON.parse(row.extracted_memories);
-    } catch {}
+    } catch (err) { recordMnemoryStorageError('session', 'storage_op', err); }
 
     return {
       session_id: row.session_id,
@@ -222,10 +223,10 @@ export class SQLiteBackend implements SessionBackend {
       let eLen = 0;
       try {
         kLen = JSON.parse(r.known_memory_ids).length;
-      } catch {}
+      } catch (err) { recordMnemoryStorageError('session', 'storage_op', err); }
       try {
         eLen = JSON.parse(r.extracted_memories).length;
-      } catch {}
+      } catch (err) { recordMnemoryStorageError('session', 'storage_op', err); }
 
       return {
         session_id: r.session_id,
@@ -243,7 +244,7 @@ export class SQLiteBackend implements SessionBackend {
   close(): void {
     try {
       this.db.close();
-    } catch {}
+    } catch (err) { recordMnemoryStorageError('session', 'storage_op', err); }
   }
 }
 
@@ -294,12 +295,12 @@ export class RedisBackend implements SessionBackend {
     let knownIds: string[] = [];
     try {
       knownIds = JSON.parse(data.known_memory_ids || '[]');
-    } catch {}
+    } catch (err) { recordMnemoryStorageError('session', 'storage_op', err); }
 
     let extracted: string[] = [];
     try {
       extracted = JSON.parse(data.extracted_memories || '[]');
-    } catch {}
+    } catch (err) { recordMnemoryStorageError('session', 'storage_op', err); }
 
     return {
       session_id: data.session_id,
@@ -336,7 +337,7 @@ export class RedisBackend implements SessionBackend {
   close(): void {
     try {
       this.redis.disconnect();
-    } catch {}
+    } catch (err) { recordMnemoryStorageError('session', 'storage_op', err); }
   }
 }
 
