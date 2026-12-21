@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { RunTraceCollector, currentTraceId, diagnoseTraceSignature, newOtlpTraceId, runWithTraceId, toOtlpPayload, exportOtlpTrace } from '../src/core/telemetry/trace_store.js';
+import { RunTraceCollector, computeUnexplainedGapMs, currentTraceId, diagnoseTraceSignature, newOtlpTraceId, runWithTraceId, toOtlpPayload, exportOtlpTrace } from '../src/core/telemetry/trace_store.js';
 import { estimateDetailedCost } from '../src/core/config/model_pricing.js';
 
 describe('run_trace_waterfall and OTLP export', () => {
@@ -151,5 +151,25 @@ describe('run_trace_waterfall and OTLP export', () => {
       { previousPromptFingerprint: 'system aaaaaaaa' }
     );
     expect(ok.signature).toBe('ok');
+  });
+
+  it('computes unexplained gap using merged span union so parallel spans do not double-count', () => {
+    const gap = computeUnexplainedGapMs({
+      traceId: newOtlpTraceId(),
+      initiativeId: 'gap-test',
+      profile: 'voice',
+      status: 'COMPLETED',
+      startedAt: 0,
+      finishedAt: 1000,
+      durationMs: 1000,
+      spans: [
+        { spanId: 'r', name: 'run', kind: 'run', startMs: 0, endMs: 1000, durationMs: 1000, status: 'completed' },
+        { spanId: 'a', name: 'a', kind: 'voice', startMs: 0, endMs: 300, durationMs: 300, status: 'completed' },
+        // Overlaps [100, 300] so merged union is [0, 500] = 500ms, leaving 500ms unexplained
+        { spanId: 'b', name: 'b', kind: 'routing', startMs: 100, endMs: 500, durationMs: 400, status: 'completed' },
+        { spanId: 'c', name: 'c', kind: 'agent', startMs: 800, endMs: 950, durationMs: 150, status: 'completed' },
+      ],
+    });
+    expect(gap).toBe(350);
   });
 });

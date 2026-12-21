@@ -380,7 +380,40 @@ export interface TraceDiagnostic {
   reason: string;
   laneWaitMs: number;
   maxTtftMs: number;
+  unexplainedMs: number;
   promptFingerprintChanged: boolean;
+}
+
+/**
+ * Computes unexplained wall-clock gap (`e2e - merged union of child spans`) so
+ * overlapping parallel spans are not double-counted.
+ */
+export function computeUnexplainedGapMs(trace: RunTrace): number {
+  const e2e = trace.durationMs ?? (trace.finishedAt !== undefined ? Math.max(0, trace.finishedAt - trace.startedAt) : 0);
+  if (e2e <= 0) return 0;
+  const intervals = trace.spans
+    .filter((s) => s.kind !== 'run')
+    .map((s) => {
+      const start = s.startMs;
+      const dur = s.durationMs ?? (s.endMs !== undefined ? Math.max(0, s.endMs - s.startMs) : 0);
+      return [start, start + Math.max(0, dur)] as [number, number];
+    })
+    .filter(([s, e]) => e > s)
+    .sort((a, b) => a[0] - b[0]);
+  if (intervals.length === 0) return Math.round(e2e);
+  let covered = 0;
+  let [curS, curE] = intervals[0]!;
+  for (let i = 1; i < intervals.length; i++) {
+    const [ns, ne] = intervals[i]!;
+    if (ns <= curE) curE = Math.max(curE, ne);
+    else {
+      covered += curE - curS;
+      curS = ns;
+      curE = ne;
+    }
+  }
+  covered += curE - curS;
+  return Math.max(0, Math.round(e2e - covered));
 }
 
 /**
@@ -421,12 +454,15 @@ export function diagnoseTraceSignature(
       (opts.previousPromptFingerprint && lastFp && opts.previousPromptFingerprint !== lastFp)
   );
 
+  const unexplainedMs = computeUnexplainedGapMs(trace);
+
   if (laneWaitMs >= laneWaitThresholdMs && (opts.gpuUtilPct === undefined || opts.gpuUtilPct < 80)) {
     return {
       signature: 'scheduler_stall',
       reason: `High lane wait (${laneWaitMs}ms)${opts.gpuUtilPct !== undefined ? ` with GPU util ${opts.gpuUtilPct}%` : ''}: scheduler/serialization stall.`,
       laneWaitMs,
       maxTtftMs,
+      unexplainedMs,
       promptFingerprintChanged,
     };
   }
@@ -438,6 +474,7 @@ export function diagnoseTraceSignature(
         reason: `Low lane wait (${laneWaitMs}ms), spiky TTFT (${maxTtftMs}ms), and mismatched prompt fingerprint: prefix/KV cache miss.`,
         laneWaitMs,
         maxTtftMs,
+        unexplainedMs,
         promptFingerprintChanged,
       };
     }
@@ -446,15 +483,17 @@ export function diagnoseTraceSignature(
       reason: `Low lane wait (${laneWaitMs}ms), spiky TTFT (${maxTtftMs}ms), and matching prompt fingerprint: model reload or VRAM thrash.`,
       laneWaitMs,
       maxTtftMs,
+      unexplainedMs,
       promptFingerprintChanged,
     };
   }
 
   return {
     signature: 'ok',
-    reason: `Within budget (lane wait ${laneWaitMs}ms, max TTFT ${maxTtftMs}ms).`,
+    reason: `Within budget (lane wait ${laneWaitMs}ms, max TTFT ${maxTtftMs}ms, gap ${unexplainedMs}ms).`,
     laneWaitMs,
     maxTtftMs,
+    unexplainedMs,
     promptFingerprintChanged,
   };
 }

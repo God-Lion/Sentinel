@@ -140,11 +140,13 @@ echo "▶ GPU VRAM detected: ${VRAM_MB} MiB -> Primary SLM: ${PRIMARY_SLM_MODEL}
 ollama pull "${SECONDARY_SLM_MODEL}"
 ollama pull "${PRIMARY_SLM_MODEL}"
 
-echo "▶ Pre-loading ${SECONDARY_SLM_MODEL} and ${PRIMARY_SLM_MODEL} into GPU VRAM..."
-curl -fsS --max-time 180 http://127.0.0.1:11434/api/generate \
-  -d "{\"model\":\"${SECONDARY_SLM_MODEL}\",\"prompt\":\"\",\"keep_alive\":-1}" >/dev/null || true
-curl -fsS --max-time 180 http://127.0.0.1:11434/api/generate \
-  -d "{\"model\":\"${PRIMARY_SLM_MODEL}\",\"prompt\":\"\",\"keep_alive\":-1}" >/dev/null || true
+echo "▶ Pre-loading ${SECONDARY_SLM_MODEL} and ${PRIMARY_SLM_MODEL} into GPU VRAM (1-token think:false warm-up)..."
+curl -fsS --max-time 180 http://127.0.0.1:11434/api/chat \
+  -H 'Content-Type: application/json' \
+  -d "{\"model\":\"${SECONDARY_SLM_MODEL}\",\"messages\":[{\"role\":\"user\",\"content\":\"ok\"}],\"think\":false,\"stream\":false,\"keep_alive\":-1,\"options\":{\"num_predict\":1,\"temperature\":0}}" >/dev/null || true
+curl -fsS --max-time 180 http://127.0.0.1:11434/api/chat \
+  -H 'Content-Type: application/json' \
+  -d "{\"model\":\"${PRIMARY_SLM_MODEL}\",\"messages\":[{\"role\":\"user\",\"content\":\"ok\"}],\"think\":false,\"stream\":false,\"keep_alive\":-1,\"options\":{\"num_predict\":1,\"temperature\":0}}" >/dev/null || true
 
 # 9. Write .env
 if [ -f "${REPO_ROOT}/.env" ] && [ "${OVERWRITE_ENV}" != "1" ]; then

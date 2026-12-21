@@ -51,6 +51,7 @@ const sampleDiagnostic: TraceDiagnostic = {
   reason: 'Within budget (lane wait 120ms, max TTFT 400ms).',
   laneWaitMs: 120,
   maxTtftMs: 400,
+  unexplainedMs: 0,
   promptFingerprintChanged: false,
 };
 

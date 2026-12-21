@@ -38,6 +38,7 @@ export {
   type StatusReceipt,
 } from './status_receipt.js';
 import { recordChatStage, recordChatTier, recordChatOutcome, recordTierDecision, onMetricsReset } from './chat_metrics.js';
+import { currentTraceId, runTraceCollector } from '../telemetry/trace_store.js';
 import { formatTaskSummary } from './task_format.js';
 import { escalateToFrontier, isEscalationDirective } from './escalation.js';
 import { dispatchPrompt, voiceUsesPrimary } from './slm_dispatcher.js';
@@ -498,14 +499,34 @@ export async function replyFromModel(
 
   const modelStartedAt = performance.now();
   try {
+    const promptBuildStartMs = Date.now();
     const { primaryMessages, secondaryMessages } = modelPrompts(ctx, turn);
+    const activeTrace = currentTraceId();
+    const fp = promptFingerprint([
+      { ...primaryMessages[0], content: primarySystemAsSent(primaryMessages[0].content) },
+      ...primaryMessages.slice(1),
+    ]);
+    if (activeTrace) {
+      const promptBuildEndMs = Date.now();
+      const promptBuildMs = Math.max(0, promptBuildEndMs - promptBuildStartMs);
+      const snapshotChars = primaryMessages.reduce((sum, m) => sum + m.content.length, 0);
+      runTraceCollector.recordSpan(activeTrace, {
+        name: 'prompt.build',
+        kind: 'stage',
+        startMs: promptBuildStartMs,
+        endMs: promptBuildEndMs,
+        durationMs: promptBuildMs,
+        computeMs: promptBuildMs,
+        status: 'completed',
+        attributes: {
+          fingerprint: fp,
+          snapshotChars,
+          voice: Boolean(ctx.voice),
+        },
+      });
+    }
     if (debugPromptsEnabled()) {
-      console.log(
-        `[Chat] prompt: ${promptFingerprint([
-          { ...primaryMessages[0], content: primarySystemAsSent(primaryMessages[0].content) },
-          ...primaryMessages.slice(1),
-        ])}`
-      );
+      console.log(`[Chat] prompt: ${fp}`);
     }
     ctx.onStatus?.('thinking');
 

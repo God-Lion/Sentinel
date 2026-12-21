@@ -147,6 +147,15 @@ export const RunTraceWaterfall: React.FC<{ initiativeId: string }> = ({ initiati
           {totalComputeMs > 0 && (
             <Chip size='small' variant='outlined' color='success' label={`Compute ${totalComputeMs}ms`} />
           )}
+          {diagnostic && diagnostic.unexplainedMs >= 250 && (
+            <Chip
+              size='small'
+              color='warning'
+              variant='outlined'
+              title='Wall-clock time not covered by instrumented spans (event loop, retrieval, or WS hop)'
+              label={`Gap ${diagnostic.unexplainedMs}ms`}
+            />
+          )}
           {diagnostic && diagnostic.signature !== 'ok' && (
             <Chip
               size='small'

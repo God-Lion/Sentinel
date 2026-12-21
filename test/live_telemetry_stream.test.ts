@@ -41,7 +41,7 @@ describe('live telemetry ring buffer', () => {
         },
       },
       traces: [],
-      diagnostics: [{ traceId: 'abc', initiativeId: 'r1', signature: 'ok', reason: 'ok', laneWaitMs: 0, maxTtftMs: 319, promptFingerprintChanged: false }],
+      diagnostics: [{ traceId: 'abc', initiativeId: 'r1', signature: 'ok', reason: 'ok', laneWaitMs: 0, maxTtftMs: 319, unexplainedMs: 0, promptFingerprintChanged: false }],
     } as unknown as LiveTelemetrySnapshot;
 
     expect(extractTelemetryFrame(snap)).toEqual({
