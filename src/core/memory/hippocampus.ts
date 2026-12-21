@@ -177,14 +177,6 @@ const KEYWORD_STOPWORDS = new Set(['what', 'when', 'where', 'which', 'who', 'doe
 
 class LobeTimeout extends Error {}
 
-const deadline = (ms: number): { promise: Promise<never>; cancel: () => void } => {
-  let timer: NodeJS.Timeout | undefined;
-  const promise = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new LobeTimeout()), ms);
-  });
-  return { promise, cancel: () => clearTimeout(timer) };
-};
-
 export class HippocampusService {
   private artifactSearchCache = new Map<string, { expiresAt: number; artifacts: MnemoryArtifact[] }>();
   private artifactIdCache = new Map<string, { expiresAt: number; artifact: MnemoryArtifact }>();
@@ -271,7 +263,8 @@ export class HippocampusService {
 
     const [semanticArtifacts, semanticMemories, historicalLessons, codeSynapses, ownerPreferences] = await Promise.all([
       // 2. Semantic Memory: Mnemory artifacts
-      lobe<MnemoryArtifact[]>('artifacts', [], async () => {
+      lobe<MnemoryArtifact[]>('artifacts', [], async (signal) => {
+        if (signal.aborted) return [];
         if (!this.isMnemoryHealthy()) {
           degraded.push('artifacts');
           return [];
@@ -283,11 +276,13 @@ export class HippocampusService {
           };
           if (activeTask?.artifactIds?.length) {
             for (const artId of activeTask.artifactIds.slice(0, limit)) {
+              if (signal.aborted) return found;
               const cached = this.artifactIdCache.get(artId);
               if (cached && Date.now() < cached.expiresAt) {
                 add(cached.artifact);
               } else {
                 const art = await mnemoryClient.getArtifact(artId).catch(() => null);
+                if (signal.aborted) return found;
                 if (art) {
                   if (this.artifactIdCache.size > 150) {
                     const now = Date.now();
@@ -302,17 +297,19 @@ export class HippocampusService {
             }
           }
           const targetQuery = taskId || text;
-          if (targetQuery && found.length < limit) for (const art of await this.searchArtifacts(targetQuery)) add(art);
-          this.recordMnemorySuccess();
+          if (!signal.aborted && targetQuery && found.length < limit) {
+            for (const art of await this.searchArtifacts(targetQuery, signal)) add(art);
+          }
+          if (!signal.aborted) this.recordMnemorySuccess();
           return found;
         } catch (err) {
-          this.recordMnemoryFailure();
+          if (!signal.aborted) this.recordMnemoryFailure();
           throw err;
         }
       }),
       // ...and the memories recalled for the question
-      lobe<MnemoryEntry[]>('memories', [], async () => {
-        if (!text) return [];
+      lobe<MnemoryEntry[]>('memories', [], async (signal) => {
+        if (!text || signal.aborted) return [];
         if (!this.isMnemoryHealthy()) {
           degraded.push('memories');
           return [];
@@ -324,6 +321,7 @@ export class HippocampusService {
         }
         try {
           const res = await mnemoryClient.recall({ query: text, limit });
+          if (signal.aborted) return [];
           const entries = res.memories || [];
           if (this.recallCache.size > 100) {
             const now = Date.now();
@@ -335,24 +333,32 @@ export class HippocampusService {
           this.recordMnemorySuccess();
           return entries;
         } catch (err) {
-          this.recordMnemoryFailure();
+          if (!signal.aborted) this.recordMnemoryFailure();
           throw err;
         }
       }),
       // 3. Procedural Memory: Lessons from lessons.db
-      lobe<Lesson[]>('lessons', [], () => {
+      lobe<Lesson[]>('lessons', [], (signal) => {
+        if (signal.aborted) return [];
         const lessonStore = getLessonStore();
         if (symbols.length > 0) return lessonStore.recallForAstNodes(workspace, symbols, text, limit);
         return text ? lessonStore.recall(workspace, text, limit) : lessonStore.recent(workspace, limit);
       }),
       // 4. Structural Memory: Graphify AST Synapses
-      lobe<GraphNode[]>('code', [], () => {
+      lobe<GraphNode[]>('code', [], (signal) => {
+        if (signal.aborted) return [];
         const client = workspace ? graphifyClientFor(workspace) : graphifyClient;
         const found: GraphNode[] = [];
-        for (const sym of symbols) found.push(...(client.resolveSymbol(sym) ?? []));
-        if (found.length === 0 && text) {
+        for (const sym of symbols) {
+          if (signal.aborted) return [];
+          found.push(...(client.resolveSymbol(sym) ?? []));
+        }
+        if (found.length === 0 && text && !signal.aborted) {
           const words = text.split(/[^a-zA-Z0-9_]+/).filter((w) => w.length > 3);
-          for (const word of words.slice(0, 3)) found.push(...(client.resolveSymbol(word) ?? []));
+          for (const word of words.slice(0, 3)) {
+            if (signal.aborted) return [];
+            found.push(...(client.resolveSymbol(word) ?? []));
+          }
         }
         const seen = new Set<string>();
         return found.filter((n) => (seen.has(n.id) ? false : (seen.add(n.id), true))).slice(0, limit);
@@ -374,7 +380,8 @@ export class HippocampusService {
    * Artifacts that match a question. `listArtifacts` matches its whole `search` string as one substring, which a sentence never
    * does, so a sentence is searched by its keywords instead and the artifacts that match the most of them come first.
    */
-  private async searchArtifacts(query: string): Promise<MnemoryArtifact[]> {
+  private async searchArtifacts(query: string, signal?: AbortSignal): Promise<MnemoryArtifact[]> {
+    if (signal?.aborted) return [];
     const norm = query.trim().toLowerCase();
     const cached = this.artifactSearchCache.get(norm);
     if (cached && Date.now() < cached.expiresAt) {
@@ -388,6 +395,7 @@ export class HippocampusService {
       mnemoryClient.listArtifacts({ search: query }).catch(none),
       ...keywords.map((word) => mnemoryClient.listArtifacts({ search: word }).catch(none)),
     ]);
+    if (signal?.aborted) return [];
 
     let result: MnemoryArtifact[];
     if (whole.length > 0) {

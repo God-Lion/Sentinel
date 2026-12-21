@@ -52,6 +52,7 @@ import {
 } from '../delegation/a2a_mcp.js';
 import { escalateToFrontierTool } from '../tools/escalation.js';
 import { A2A_TOOLS } from '../a2a/tools.js';
+import { getActiveServerKernel } from './kernel_runtime.js';
 
 export const APP_TOOLS = [
   ...BOARD_TOOLS,
@@ -99,10 +100,21 @@ export const APP_TOOLS = [
 
 /** The tools an agent definition may list in `tools:`, with what each one does. */
 export function listAppTools(): Array<{ name: string; description: string }> {
-  return APP_TOOLS.map((tool) => {
+  const byName = new Map<string, string>();
+  for (const tool of APP_TOOLS) {
     const raw = unwrapTool(tool) as { name: string; description?: string };
-    return { name: raw.name, description: raw.description ?? '' };
-  });
+    byName.set(raw.name, raw.description ?? '');
+  }
+  const kernel = getActiveServerKernel();
+  if (kernel) {
+    for (const entry of kernel.listTools()) {
+      const raw = unwrapTool(entry.tool) as { name?: string; description?: string };
+      if (!byName.has(entry.name)) {
+        byName.set(entry.name, raw?.description ?? `Kernel tool (${entry.brickId})`);
+      }
+    }
+  }
+  return [...byName.entries()].map(([name, description]) => ({ name, description }));
 }
 
 /**
@@ -115,6 +127,13 @@ export function createAgentLibrary(extraTools: readonly unknown[] = [], personas
   for (const tool of [...APP_TOOLS, ...extraTools]) {
     const raw = unwrapTool(tool) as { name: string };
     library.registerTool(raw.name, raw);
+  }
+  const kernel = getActiveServerKernel();
+  if (kernel) {
+    for (const entry of kernel.listTools()) {
+      const raw = unwrapTool(entry.tool) as { name?: string };
+      library.registerTool(entry.name, raw);
+    }
   }
   library.registerTool('finOpsBudgetAssessmentTool', unwrapTool(finOpsBudgetAssessmentTool) as any);
   library.configure({

@@ -10,6 +10,7 @@ import type {
   EmailPollerConfig,
   EmailMessage,
 } from './types.js';
+import { ImapInboundClient, type EmailInboundClient } from './email_transport.js';
 
 export class EmailPoller implements PollerSource {
   readonly id = 'email';
@@ -27,6 +28,7 @@ export class EmailPoller implements PollerSource {
   private readonly inbox: EmailMessage[] = [];
   private readonly processedIds = new Set<string>();
   private readonly listeners = new Set<(email: EmailMessage) => void | Promise<void>>();
+  private readonly inboundClient: EmailInboundClient;
   private hasTestInjection = false;
 
   constructor(
@@ -41,6 +43,7 @@ export class EmailPoller implements PollerSource {
     this.config = config;
     this.intervalMs = config.pollIntervalMs ?? 60000;
     this.dispatcher = dispatcher;
+    this.inboundClient = config.inboundClient ?? new ImapInboundClient();
   }
 
   /**
@@ -91,6 +94,21 @@ export class EmailPoller implements PollerSource {
     let itemsFound = 0;
     let tasksCreated = 0;
     const errors: string[] = [];
+
+    if (this.config.host && !this.config.mock && (this.config.inboundClient || (this.config.user && this.config.password))) {
+      try {
+        const fetched = await this.inboundClient.fetchUnread(this.config);
+        const existingIds = new Set(this.inbox.map((m) => m.id));
+        for (const msg of fetched) {
+          if (!this.processedIds.has(msg.id) && !existingIds.has(msg.id)) {
+            this.inbox.push(msg);
+            existingIds.add(msg.id);
+          }
+        }
+      } catch (err: any) {
+        errors.push(`IMAP poll failed: ${err?.message || err}`);
+      }
+    }
 
     const unread = this.inbox.filter((m) => !this.processedIds.has(m.id));
     itemsFound = unread.length;

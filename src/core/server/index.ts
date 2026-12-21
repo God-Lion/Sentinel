@@ -231,6 +231,104 @@ function directoryOf(target: InitiativeService | HostedApps | AppDirectory, serv
   return staticDirectory(target.apps, target.default);
 }
 
+function createWorkspaceSubsystem(
+  services: ServerServices,
+  board: BoardService | undefined,
+  directory: AppDirectory,
+  logWriter?: DailyLogWriter
+): { workspaces: WorkspaceService | undefined; ledgerListeners: Array<() => void> } {
+  const workspaces = services.workspaces
+    ? new WorkspaceService(services.workspaces.store, {
+        tasks: (root) => board?.tasks().filter((t) => t.workspaceRoot && rootKey(t.workspaceRoot) === rootKey(root)) ?? [],
+        lessons: (root) => getLessonStore().recent(root, 20),
+        artifacts: () => mnemoryClient.listArtifacts(),
+        memories: () => mnemoryClient.listMemories(),
+        presets: (app) => {
+          try {
+            return directory.get(app || directory.defaultName()).catalog?.().presets ?? [];
+          } catch {
+            return [];
+          }
+        },
+      })
+    : undefined;
+  const ledgerListeners: Array<() => void> = [];
+  if (workspaces && board) {
+    const swallow = (what: string, fn: () => unknown) => {
+      void Promise.resolve()
+        .then(fn)
+        .catch((err) => logWriter?.write({ level: 'warn', component: 'Workspace', message: `could not write ${what} to the ledger: ${err?.message ?? err}` }));
+    };
+    ledgerListeners.push(board.onCreated((task) => swallow(`creation of ${task.id}`, () => workspaces.recordTaskCreated(task))));
+    ledgerListeners.push(
+      board.onSettled((event) =>
+        swallow(`end of ${event.taskId}`, () => {
+          const task = board.get(event.taskId);
+          return workspaces.recordTaskSettled(task, event);
+        })
+      )
+    );
+  }
+  return { workspaces, ledgerListeners };
+}
+
+function createIdleWorkSubsystem(
+  channelsGateway: ChannelGateway | undefined,
+  board: BoardService | undefined,
+  directory: AppDirectory,
+  logWriter?: DailyLogWriter
+): { idleWork: IdleWorkController | undefined; idleStore: ReturnType<typeof idleStoreFromEnv> | undefined } {
+  const idleSettings = idleWorkSettings();
+  if (!channelsGateway || !idleSettings.enabled) return { idleWork: undefined, idleStore: undefined };
+  const idleStore = idleStoreFromEnv();
+  const idleWork = new IdleWorkController({
+    store: idleStore,
+    activity: channelsGateway.activity,
+    idleAfterMs: idleSettings.idleAfterMs,
+    pollMs: idleSettings.pollMs,
+    slots: idleSettings.slots,
+    busy: () => directory.runningCount() > 0 || shouldDeferBackgroundWork().defer,
+    log: (level, message) => logWriter?.write({ level, component: 'IdleWork', message }),
+  });
+  if (idleStore) {
+    const scout = localModelCall({ baseUrl: SECONDARY_SLM_BASE_URL, model: SECONDARY_SLM_MODEL });
+    const architect = localModelCall({ baseUrl: PRIMARY_SLM_BASE_URL, model: PRIMARY_SLM_MODEL });
+    for (const job of createFailurePostmortemJobs({
+      runs: () => getImprovementStore().recentRunsAll(50, { excludeSelfMaintenance: true }),
+      lessons: () => getLessonStore(),
+      scout,
+      architect,
+      store: idleStore,
+    })) {
+      idleWork.register(job);
+    }
+    idleWork.register(createLessonSynthesisJob({ lessons: () => getLessonStore(), architect, store: idleStore }));
+    idleWork.register(createAstRefreshJob({ runs: () => getImprovementStore().recentRunsAll(100), store: idleStore }));
+    idleWork.register(createModelWarmupJob());
+    idleWork.register(createMemoryCompactionJob({ memory: mnemoryClient }));
+    if (board) {
+      idleWork.register(createBoardGroomingJob({ backlog: () => board.tasksWithStatus('backlog'), scout, architect, store: idleStore }));
+      idleWork.register(
+        createFrictionSynthesisJob({
+          lessons: () => getLessonStore(),
+          tasks: () => board.snapshot().tasks,
+          createBacklogTask: (card) =>
+            board.create(directory.defaultName(), {
+              ...card,
+              origin: 'agent',
+              requestedBy: 'idle-friction',
+              status: 'backlog',
+            }),
+          architect,
+          store: idleStore,
+          workspaceRoot: WORKSPACE_PATH,
+        })
+      );
+    }
+  }
+  return { idleWork, idleStore };
+}
+
 /**
  * The HTTP surface. Give it one `InitiativeService`, `{ apps }` to host several applications in one process, or an
  * `AppDirectory` whose set of applications changes while it runs (`ProfileManager`);
@@ -405,44 +503,11 @@ export function createServer(target: InitiativeService | HostedApps | AppDirecto
     return board;
   };
 
-  // Workspaces: what a folder has been through is read from the board, the lessons and the memory client as it is asked for
-  const workspaces = services.workspaces
-    ? new WorkspaceService(services.workspaces.store, {
-        tasks: (root) => board?.tasks().filter((t) => t.workspaceRoot && rootKey(t.workspaceRoot) === rootKey(root)) ?? [],
-        lessons: (root) => getLessonStore().recent(root, 20),
-        artifacts: () => mnemoryClient.listArtifacts(),
-        memories: () => mnemoryClient.listMemories(),
-        presets: (app) => {
-          try {
-            return directory.get(app || directory.defaultName()).catalog?.().presets ?? [];
-          } catch {
-            return [];
-          }
-        },
-      })
-    : undefined;
+  const { workspaces, ledgerListeners } = createWorkspaceSubsystem(services, board, directory, logWriter);
   const needWorkspaces = (): WorkspaceService => {
     if (!workspaces) throw new ServiceError(404, 'Workspace identities are turned off on this server');
     return workspaces;
   };
-  const ledgerListeners: Array<() => void> = [];
-  if (workspaces && board) {
-    const swallow = (what: string, fn: () => unknown) => {
-      // The ledger is a record of the work, never a condition of it: a failure to write it is logged and the work goes on
-      void Promise.resolve()
-        .then(fn)
-        .catch((err) => logWriter?.write({ level: 'warn', component: 'Workspace', message: `could not write ${what} to the ledger: ${err?.message ?? err}` }));
-    };
-    ledgerListeners.push(board.onCreated((task) => swallow(`creation of ${task.id}`, () => workspaces.recordTaskCreated(task))));
-    ledgerListeners.push(
-      board.onSettled((event) =>
-        swallow(`end of ${event.taskId}`, () => {
-          const task = board.get(event.taskId);
-          return workspaces.recordTaskSettled(task, event);
-        })
-      )
-    );
-  }
 
   const needImprovements = (): ImprovementService => {
     if (!services.improvements) throw new ServiceError(404, 'Self-improvement is turned off on this server (set PIPELINE_SELF_IMPROVEMENT=1)');
@@ -456,61 +521,7 @@ export function createServer(target: InitiativeService | HostedApps | AppDirecto
   if (channelsGateway?.activity) {
     registerActivitySource(channelsGateway.activity);
   }
-  // Quiet hours: with channels to listen to and PIPELINE_IDLE_WORK=1, the local models do maintenance while nobody is talking
-  // to them and step aside the moment somebody does. The scout is the small model (Ollama), the architect the large one (LM Studio).
-  const idleSettings = idleWorkSettings();
-  // What the quiet-hours jobs have worked out and when each last ran, kept across restarts (PIPELINE_IDLE_DB)
-  const idleStore = channelsGateway && idleSettings.enabled ? idleStoreFromEnv() : undefined;
-  const idleWork =
-    channelsGateway && idleSettings.enabled
-      ? new IdleWorkController({
-          store: idleStore,
-          activity: channelsGateway.activity,
-          idleAfterMs: idleSettings.idleAfterMs,
-          pollMs: idleSettings.pollMs,
-          slots: idleSettings.slots,
-          busy: () => directory.runningCount() > 0 || shouldDeferBackgroundWork().defer,
-          log: (level, message) => logWriter?.write({ level, component: 'IdleWork', message }),
-        })
-      : undefined;
-  if (idleWork && idleStore) {
-    const scout = localModelCall({ baseUrl: SECONDARY_SLM_BASE_URL, model: SECONDARY_SLM_MODEL });
-    const architect = localModelCall({ baseUrl: PRIMARY_SLM_BASE_URL, model: PRIMARY_SLM_MODEL });
-    for (const job of createFailurePostmortemJobs({
-      runs: () => getImprovementStore().recentRunsAll(50, { excludeSelfMaintenance: true }),
-      lessons: () => getLessonStore(),
-      scout,
-      architect,
-      store: idleStore,
-    })) {
-      idleWork.register(job);
-    }
-    // The dreaming: lessons generalized, code graphs refreshed after runs changed files, duplicate memories merged
-    idleWork.register(createLessonSynthesisJob({ lessons: () => getLessonStore(), architect, store: idleStore }));
-    idleWork.register(createAstRefreshJob({ runs: () => getImprovementStore().recentRunsAll(100), store: idleStore }));
-    idleWork.register(createModelWarmupJob());
-    idleWork.register(createMemoryCompactionJob({ memory: mnemoryClient }));
-    // Briefs and evidence-backed friction proposals for the backlog; strictly read-only, never auto-executed
-    if (board) {
-      idleWork.register(createBoardGroomingJob({ backlog: () => board.tasksWithStatus('backlog'), scout, architect, store: idleStore }));
-      idleWork.register(
-        createFrictionSynthesisJob({
-          lessons: () => getLessonStore(),
-          tasks: () => board.snapshot().tasks,
-          createBacklogTask: (card) =>
-            board.create(directory.defaultName(), {
-              ...card,
-              origin: 'agent',
-              requestedBy: 'idle-friction',
-              status: 'backlog',
-            }),
-          architect,
-          store: idleStore,
-          workspaceRoot: WORKSPACE_PATH,
-        })
-      );
-    }
-  }
+  const { idleWork, idleStore } = createIdleWorkSubsystem(channelsGateway, board, directory, logWriter);
   if (channelsGateway) {
     channelsGateway.attachServices({
       board,

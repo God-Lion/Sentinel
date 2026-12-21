@@ -4,6 +4,8 @@
  * Maintains isolated context threads where agents converse, hand off sub-tasks,
  * share findings, and escalate blockers to the human approval gate.
  */
+import type Database from 'better-sqlite3';
+import { openDatabase } from '../utils/sqlite_file.js';
 import type {
   AgentConversation,
   ConversationMessage,
@@ -19,6 +21,42 @@ export interface CreateThreadOptions {
 
 export class ThreadManager {
   private readonly threads = new Map<string, AgentConversation>();
+  private db: Database.Database | null = null;
+
+  constructor(dbPath?: string) {
+    if (dbPath) {
+      this.db = openDatabase(dbPath);
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS delegation_threads (
+          thread_id TEXT PRIMARY KEY,
+          data TEXT NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+      `);
+      const rows = this.db
+        .prepare('SELECT thread_id, data FROM delegation_threads ORDER BY updated_at ASC')
+        .all() as Array<{ thread_id: string; data: string }>;
+      for (const r of rows) {
+        try {
+          this.threads.set(r.thread_id, JSON.parse(r.data) as AgentConversation);
+        } catch {
+          // Skip corrupted row
+        }
+      }
+    }
+  }
+
+  private persist(thread: AgentConversation): void {
+    if (!this.db) return;
+    this.db
+      .prepare('INSERT OR REPLACE INTO delegation_threads (thread_id, data, updated_at) VALUES (?, ?, ?)')
+      .run(thread.threadId, JSON.stringify(thread), thread.updatedAt);
+  }
+
+  close(): void {
+    this.db?.close();
+    this.db = null;
+  }
 
   /**
    * Creates a new multi-agent conversation thread.
@@ -38,6 +76,7 @@ export class ThreadManager {
     };
 
     this.threads.set(threadId, conversation);
+    this.persist(conversation);
     return conversation;
   }
 
@@ -72,6 +111,7 @@ export class ThreadManager {
 
     thread.messages.push(fullMessage);
     thread.updatedAt = Date.now();
+    this.persist(thread);
     return fullMessage;
   }
 
@@ -89,6 +129,7 @@ export class ThreadManager {
       ...updates,
     };
     thread.updatedAt = Date.now();
+    this.persist(thread);
     return thread.context;
   }
 
@@ -134,6 +175,7 @@ export class ThreadManager {
 
     thread.status = 'resolved';
     thread.updatedAt = Date.now();
+    this.persist(thread);
 
     return thread;
   }
@@ -154,6 +196,7 @@ export class ThreadManager {
       content: `Escalated for Human Approval: ${reason}`,
     });
 
+    this.persist(thread);
     return thread;
   }
 }

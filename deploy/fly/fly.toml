@@ -36,6 +36,9 @@ method = "GET"
 path = "/api/health"
 protocol = "http"
 
+  [http_service.checks.headers]
+  x-pipeline-client = "ui"
+
 [[mounts]]
 source = "agent_pipeline_data"
 destination = "/app/db"

@@ -66,8 +66,7 @@ function resolveRelativeTarget(fromFileRel, specifier) {
   return joined;
 }
 
-function extractImports(code) {
-  const ast = parse(code, { sourceType: 'module', plugins: ['typescript', 'jsx', 'decorators-legacy'] });
+function extractImportsFromAst(ast) {
   const imports = [];
   for (const node of ast.program.body) {
     if (node.type === 'ImportDeclaration' && node.source?.value) {
@@ -133,18 +132,50 @@ const RAW_FETCH_GUARDED_PREFIXES = [
   'src/core/channels/adapters/',
   'src/core/skills/',
   'src/core/models/',
+  'src/core/daemon/',
+  'src/core/kernel/bricks/',
 ];
 
-function findDirectFetchCalls(code) {
-  const lines = code.split('\n');
-  const hits = [];
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (/^\s*\/\//.test(line) || /^\s*\*/.test(line)) continue;
-    if (/(?<![.\w])fetch\s*\(/.test(line)) {
-      hits.push(i + 1);
+const GLOBAL_FETCH_RECEIVERS = new Set(['globalThis', 'window', 'self']);
+
+function walkAst(node, visit) {
+  if (!node || typeof node !== 'object') return;
+  visit(node);
+  for (const key of Object.keys(node)) {
+    if (key === 'loc' || key === 'start' || key === 'end' || key === 'tokens' || key === 'comments') continue;
+    const child = node[key];
+    if (Array.isArray(child)) {
+      for (const item of child) walkAst(item, visit);
+    } else if (child && typeof child.type === 'string') {
+      walkAst(child, visit);
     }
   }
+}
+
+export function findDirectFetchCalls(codeOrAst) {
+  const ast =
+    typeof codeOrAst === 'string'
+      ? parse(codeOrAst, { sourceType: 'module', plugins: ['typescript', 'jsx', 'decorators-legacy'] })
+      : codeOrAst;
+  const hits = [];
+  walkAst(ast.program ?? ast, (node) => {
+    if (node.type !== 'CallExpression') return;
+    const callee = node.callee;
+    if (callee?.type === 'Identifier' && callee.name === 'fetch') {
+      hits.push(node.loc?.start.line ?? 0);
+      return;
+    }
+    if (
+      callee?.type === 'MemberExpression' &&
+      !callee.computed &&
+      callee.object?.type === 'Identifier' &&
+      GLOBAL_FETCH_RECEIVERS.has(callee.object.name) &&
+      callee.property?.type === 'Identifier' &&
+      callee.property.name === 'fetch'
+    ) {
+      hits.push(node.loc?.start.line ?? 0);
+    }
+  });
   return hits;
 }
 
@@ -155,8 +186,14 @@ export function scanBoundaries(cwd = process.cwd()) {
     for (const fullPath of collectSourceFiles(root)) {
       const rel = toPosix(relative(cwd, fullPath));
       const code = readFileSync(fullPath, 'utf8');
+      let ast;
+      try {
+        ast = parse(code, { sourceType: 'module', plugins: ['typescript', 'jsx', 'decorators-legacy'] });
+      } catch {
+        continue;
+      }
       if (RAW_FETCH_GUARDED_PREFIXES.some((p) => rel.startsWith(p))) {
-        for (const line of findDirectFetchCalls(code)) {
+        for (const line of findDirectFetchCalls(ast)) {
           violations.push({
             key: `${rel} -> globalThis.fetch [no-raw-fetch-in-brick]`,
             from: rel,
@@ -166,12 +203,7 @@ export function scanBoundaries(cwd = process.cwd()) {
           });
         }
       }
-      let imports;
-      try {
-        imports = extractImports(code);
-      } catch {
-        continue;
-      }
+      const imports = extractImportsFromAst(ast);
       for (const imp of imports) {
         const targetRel = resolveRelativeTarget(rel, imp.specifier);
         const rule = checkRule(rel, targetRel, imp.isTypeOnly);

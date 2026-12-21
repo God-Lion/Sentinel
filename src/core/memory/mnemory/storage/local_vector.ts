@@ -11,6 +11,7 @@
  */
 import type Database from 'better-sqlite3';
 import { getDbDir, openDatabase } from '../../../utils/sqlite_file.js';
+import { recordMnemoryStorageError } from './error_counters.js';
 import {
   approxCosineInt8,
   deleteFts5Row,
@@ -25,7 +26,6 @@ import {
 interface LocalPoint {
   id: string;
   payload: Record<string, any>;
-  dense: number[] | null;
   denseVec: Float32Array | null;
   denseNorm: number;
   denseQ8: QuantizedVec | null;
@@ -143,15 +143,14 @@ export class LocalVectorClient {
           this.points(row.collection as string).set(row.id as string, {
             id: row.id as string,
             payload,
-            dense,
             denseVec: packed.vec,
             denseNorm: packed.norm,
             denseQ8: quantizeInt8(packed.vec),
             sparse: row.sparse ? JSON.parse(row.sparse) : null,
           });
           if (needsFtsBackfill) upsertFts5Row(this.conn, row.collection as string, row.id as string, payload);
-        } catch {
-          // An unreadable row is skipped; the rest still loads
+        } catch (err) {
+          recordMnemoryStorageError('local_vector', 'loadRow', err);
         }
       }
     }
@@ -172,7 +171,7 @@ export class LocalVectorClient {
   private persist(collection: string, p: LocalPoint): void {
     this.db
       .prepare('INSERT INTO vector_points (collection, id, payload, dense, sparse) VALUES (?, ?, ?, ?, ?) ON CONFLICT (collection, id) DO UPDATE SET payload = excluded.payload, dense = excluded.dense, sparse = excluded.sparse')
-      .run(collection, p.id, JSON.stringify(p.payload), p.dense ? JSON.stringify(p.dense) : null, p.sparse ? JSON.stringify(p.sparse) : null);
+      .run(collection, p.id, JSON.stringify(p.payload), p.denseVec ? JSON.stringify(Array.from(p.denseVec)) : null, p.sparse ? JSON.stringify(p.sparse) : null);
     upsertFts5Row(this.db, collection, p.id, p.payload);
   }
 
@@ -210,7 +209,6 @@ export class LocalVectorClient {
         const point: LocalPoint = {
           id,
           payload: { ...(p.payload ?? {}) },
-          dense,
           denseVec: packed.vec,
           denseNorm: packed.norm,
           denseQ8: quantizeInt8(packed.vec),
@@ -229,7 +227,7 @@ export class LocalVectorClient {
     const out: Array<{ id: string; payload?: Record<string, any>; vector?: number[] | null }> = [];
     for (const id of args.ids) {
       const p = m.get(String(id));
-      if (p) out.push({ id: p.id, payload: args.with_payload === false ? undefined : { ...p.payload }, vector: args.with_vector ? p.dense : undefined });
+      if (p) out.push({ id: p.id, payload: args.with_payload === false ? undefined : { ...p.payload }, vector: args.with_vector ? (p.denseVec ? Array.from(p.denseVec) : null) : undefined });
     }
     return out;
   }

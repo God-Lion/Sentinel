@@ -14,6 +14,8 @@
  *    - Persists to `ChatStore` and buffers in `pendingDelivery` for reconnect replay.
  */
 import { randomUUID } from 'node:crypto';
+import type Database from 'better-sqlite3';
+import { openDatabase } from '../utils/sqlite_file.js';
 import type { ChannelId } from '../channels/types.js';
 import { SILENT_NO_REPLY_TOKEN } from '../channels/outbound_hygiene.js';
 import { defaultTrustTierForChannel, resolveProfileSensitivity, type ProfileSensitivity } from '../channels/ingress_admission.js';
@@ -113,6 +115,8 @@ export interface AsyncHandoffBusOptions {
   isStreaming?: (conversationId: string) => boolean;
   now?: () => number;
   maxPendingPerConversation?: number;
+  /** Optional SQLite path to persist pending deliveries, receipts, and conversation epochs across restarts. */
+  dbPath?: string;
 }
 
 interface PendingEnvelope {
@@ -176,6 +180,7 @@ export class AsyncHandoffBus {
   private readonly chatStore?: () => ChatStore | undefined;
   private readonly isVoiceActive?: (conversationId: string) => boolean;
   private readonly isStreamingFn?: (conversationId: string) => boolean;
+  private db: Database.Database | null = null;
 
   constructor(options: AsyncHandoffBusOptions = {}) {
     this.chatStore = options.chatStore;
@@ -183,6 +188,54 @@ export class AsyncHandoffBus {
     this.isStreamingFn = options.isStreaming;
     this.now = options.now ?? Date.now;
     this.maxPending = Math.max(1, options.maxPendingPerConversation ?? 25);
+    if (options.dbPath) this.initDb(options.dbPath);
+  }
+
+  private initDb(dbPath: string): void {
+    this.db = openDatabase(dbPath);
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS handoff_pending (
+        conversation_id TEXT PRIMARY KEY,
+        data TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS handoff_receipts (
+        receipt_key TEXT PRIMARY KEY,
+        at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS handoff_epochs (
+        conversation_id TEXT PRIMARY KEY,
+        epoch INTEGER NOT NULL
+      );
+    `);
+    for (const r of this.db.prepare('SELECT conversation_id, data FROM handoff_pending').all() as Array<{ conversation_id: string; data: string }>) {
+      try {
+        const parsed = JSON.parse(r.data) as PendingEnvelope[];
+        if (Array.isArray(parsed) && parsed.length > 0) this.pendingDelivery.set(r.conversation_id, parsed);
+      } catch {
+        // Ignore corrupted row
+      }
+    }
+    for (const r of this.db.prepare('SELECT receipt_key FROM handoff_receipts ORDER BY at ASC').all() as Array<{ receipt_key: string }>) {
+      this.deliveredReceipts.add(r.receipt_key);
+    }
+    for (const r of this.db.prepare('SELECT conversation_id, epoch FROM handoff_epochs').all() as Array<{ conversation_id: string; epoch: number }>) {
+      this.epochs.set(r.conversation_id, r.epoch);
+    }
+  }
+
+  private persistPending(convId: string): void {
+    if (!this.db) return;
+    const list = this.pendingDelivery.get(convId);
+    if (!list || list.length === 0) {
+      this.db.prepare('DELETE FROM handoff_pending WHERE conversation_id = ?').run(convId);
+    } else {
+      this.db.prepare('INSERT OR REPLACE INTO handoff_pending (conversation_id, data) VALUES (?, ?)').run(convId, JSON.stringify(list));
+    }
+  }
+
+  close(): void {
+    this.db?.close();
+    this.db = null;
   }
 
   currentEpoch(conversationId: string): number {
@@ -229,6 +282,7 @@ export class AsyncHandoffBus {
     }
     if (remaining.length > 0) this.pendingDelivery.set(conversationId, remaining);
     else this.pendingDelivery.delete(conversationId);
+    this.persistPending(conversationId);
     return delivered;
   }
 
@@ -373,8 +427,10 @@ export class AsyncHandoffBus {
   cancelConversationJobs(conversationId: string): number {
     const nextEpoch = this.currentEpoch(conversationId) + 1;
     this.epochs.set(conversationId, nextEpoch);
+    this.db?.prepare('INSERT OR REPLACE INTO handoff_epochs (conversation_id, epoch) VALUES (?, ?)').run(conversationId, nextEpoch);
     this.chatStore?.()?.bumpEpoch(conversationId);
     this.pendingDelivery.delete(conversationId);
+    this.persistPending(conversationId);
 
     let cancelled = 0;
     for (const job of this.jobs.values()) {
@@ -462,9 +518,13 @@ export class AsyncHandoffBus {
   private recordReceipt(receiptKey: string): boolean {
     if (this.deliveredReceipts.has(receiptKey)) return false;
     this.deliveredReceipts.add(receiptKey);
+    this.db?.prepare('INSERT OR REPLACE INTO handoff_receipts (receipt_key, at) VALUES (?, ?)').run(receiptKey, this.now());
     if (this.deliveredReceipts.size > MAX_DELIVERED_RECEIPTS) {
       const oldest = this.deliveredReceipts.values().next().value;
-      if (oldest !== undefined) this.deliveredReceipts.delete(oldest);
+      if (oldest !== undefined) {
+        this.deliveredReceipts.delete(oldest);
+        this.db?.prepare('DELETE FROM handoff_receipts WHERE receipt_key = ?').run(oldest);
+      }
     }
     return true;
   }
@@ -474,6 +534,7 @@ export class AsyncHandoffBus {
     buf.push(envelope);
     while (buf.length > this.maxPending) buf.shift();
     this.pendingDelivery.set(convId, buf);
+    this.persistPending(convId);
   }
 
   private deliver(

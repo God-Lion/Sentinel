@@ -13,6 +13,7 @@
  * (processes, files, the network, dynamic code, the environment), and a person still reads the code before applying it.
  */
 import { diffText } from '../runtime/diff.js';
+import { FORBIDDEN_PROPOSAL_PATTERNS as FORBIDDEN, importsOf } from './static_checks.js';
 
 /** Snake case, like the operations that exist (`record_attempt`). Also the file name. */
 export const TOOL_NAME = /^[a-z][a-z0-9_]{2,39}$/;
@@ -27,17 +28,6 @@ export const camelCase = (name: string): string => name.replace(/_([a-z0-9])/g, 
 
 /** What a source file may import: types from the engine, and nothing that reaches outside the process's own memory. */
 const SOURCE_IMPORTS = new Set(['zod', 'node:path', 'node:crypto', '../../pipelines/engine.js']);
-
-/** Phrases that must not appear in an operation, with what each would let it do. */
-const FORBIDDEN: ReadonlyArray<{ test: RegExp; reason: string }> = [
-  { test: /\bchild_process\b|\bspawn\s*\(|\bexecFile?\s*\(|\bexecSync\s*\(/, reason: 'starts processes' },
-  { test: /\bfrom\s+['"](?:node:)?(?:fs|fs\/promises|net|http|https|http2|dgram|dns|tls|worker_threads|vm|cluster|os)['"]/, reason: 'imports a module that reaches the file system, the network or the machine' },
-  { test: /\bfetch\s*\(|\bXMLHttpRequest\b|\bWebSocket\b|\bEventSource\b/, reason: 'makes network requests' },
-  { test: /\beval\s*\(|\bnew\s+Function\b|\bFunction\s*\(|\bsetTimeout\s*\(\s*['"`]/, reason: 'runs dynamic code' },
-  { test: /\bprocess\s*\.|\bglobalThis\b|\bglobal\s*\./, reason: 'reads the environment or the global scope' },
-  { test: /\brequire\s*\(|\bimport\s*\(/, reason: 'loads modules dynamically' },
-  { test: /\.\s*constructor\s*\(|__proto__|\bReflect\s*\.\s*(?:construct|apply)\b/, reason: 'reaches for the language\'s escape hatches' },
-];
 
 /** The names an `operations` object literal defines at its top level, read from the source text (nothing is executed). */
 export function exportedOperationNames(source: string): string[] {
@@ -105,13 +95,6 @@ export function exportedOperationNames(source: string): string[] {
     }
   }
   return names;
-}
-
-/** Module specifiers a file imports (static, dynamic and required). */
-function importsOf(text: string): string[] {
-  const found = new Set<string>();
-  for (const match of text.matchAll(/(?:\bfrom\s+|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s+)['"]([^'"]+)['"]/g)) found.add(match[1]);
-  return [...found];
 }
 
 export interface ToolCheck {

@@ -86,7 +86,7 @@ export class VectorStore {
 
       await this.ensureIndexes();
     } catch (err: any) {
-      // Ignore if collection already exists or local mock
+      recordMnemoryStorageError('vector', 'ensureCollection', err);
     }
   }
 

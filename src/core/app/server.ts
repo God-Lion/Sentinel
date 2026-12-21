@@ -23,6 +23,7 @@ import type { PreferenceStore } from '../preferences/store.js';
 import type { WorkspaceStore } from '../workspace/store.js';
 import { REPO_ROOT, discoverProfiles, profileChain, resolveManifest, selfImprovementEnabled } from './profile.js';
 import { createWorkflowHost } from './host.js';
+import { attachServerKernel } from './kernel_runtime.js';
 import type { ChannelGateway } from '../channels/gateway.js';
 import { ImprovementService, useImprovementService } from '../improvement/service.js';
 import { alertsNotifier, createA2ARuntime, useA2ARuntime } from '../a2a/index.js';
@@ -70,7 +71,7 @@ export function startApplicationServer(apps: AnyApplication[], options: { suspen
       ] as const;
     })
   );
-  return startServer({
+  const server = startServer({
     apps: hosted,
     defaultApp: primary.id,
     port: Number(process.env.SERVER_PORT || process.env[`${primary.envPrefix}_SERVER_PORT`] || DEFAULT_PORT),
@@ -82,6 +83,8 @@ export function startApplicationServer(apps: AnyApplication[], options: { suspen
     apiAuth: options.apiAuth,
     onDrain: options.onDrain ?? flushSessionStateOnDrain,
   });
+  attachServerKernel(server);
+  return server;
 }
 
 /**
@@ -144,6 +147,7 @@ export function startProfileServer(options: ProfileManagerOptions & { port?: num
     port: options.port ??Number(process.env.SERVER_PORT || process.env[`${primaryPrefix}_SERVER_PORT`] || DEFAULT_PORT),
   });
   // The runtime's timer and stores end with the server
+  attachServerKernel(server);
   registerServerDisposer(
     server,
     'a2a-runtime',

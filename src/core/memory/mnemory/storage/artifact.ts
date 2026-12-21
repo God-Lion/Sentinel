@@ -191,7 +191,9 @@ export class S3Backend implements ArtifactBackend {
       },
       forcePathStyle: true,
     });
-    this.ensureBucket().catch(() => {});
+    this.ensureBucket().catch((err) => {
+      recordMnemoryStorageError('artifact', 'ensureBucket', err);
+    });
   }
 
   private async ensureBucket(): Promise<void> {

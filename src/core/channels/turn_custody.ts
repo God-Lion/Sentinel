@@ -9,6 +9,8 @@
  *   atomically without dropping later arrivals at the next epoch.
  * - Partial or timed-out cleanup states are surfaced explicitly in `TurnSettlementReceipt` / `StopCleanupReceipt`.
  */
+import type Database from 'better-sqlite3';
+import { openDatabase } from '../utils/sqlite_file.js';
 import type { InboundBurstDebouncer } from './outbound_hygiene.js';
 
 export const ACTIVE_RUN_SAFE_COMMANDS = new Set(['stop', 'cancel', 'status', 'help']);
@@ -69,6 +71,36 @@ export interface QueueDrainResult {
  */
 export class ThreadAbortCustody {
   private readonly threads = new Map<string, AbortCutoff>();
+  private db: Database.Database | null = null;
+
+  constructor(dbPath?: string) {
+    if (dbPath) {
+      this.db = openDatabase(dbPath);
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS thread_abort_custody (
+          thread_key TEXT PRIMARY KEY,
+          epoch INTEGER NOT NULL,
+          cutoff_timestamp INTEGER NOT NULL,
+          cutoff_message_id TEXT
+        );
+      `);
+      const rows = this.db
+        .prepare('SELECT thread_key, epoch, cutoff_timestamp, cutoff_message_id FROM thread_abort_custody')
+        .all() as Array<{ thread_key: string; epoch: number; cutoff_timestamp: number; cutoff_message_id: string | null }>;
+      for (const r of rows) {
+        this.threads.set(r.thread_key, {
+          epoch: r.epoch,
+          cutoffTimestamp: r.cutoff_timestamp,
+          ...(r.cutoff_message_id ? { cutoffMessageId: r.cutoff_message_id } : {}),
+        });
+      }
+    }
+  }
+
+  close(): void {
+    this.db?.close();
+    this.db = null;
+  }
 
   currentEpoch(threadKey: string): number {
     return this.threads.get(threadKey)?.epoch ?? 0;
@@ -87,9 +119,19 @@ export class ThreadAbortCustody {
       ...(cutoffMessageId && { cutoffMessageId }),
     };
     this.threads.set(threadKey, next);
+    if (this.db) {
+      this.db
+        .prepare(
+          'INSERT OR REPLACE INTO thread_abort_custody (thread_key, epoch, cutoff_timestamp, cutoff_message_id) VALUES (?, ?, ?, ?)'
+        )
+        .run(threadKey, next.epoch, next.cutoffTimestamp, next.cutoffMessageId ?? null);
+    }
     if (this.threads.size > 1000) {
       const oldest = this.threads.keys().next().value;
-      if (oldest !== undefined) this.threads.delete(oldest);
+      if (oldest !== undefined) {
+        this.threads.delete(oldest);
+        this.db?.prepare('DELETE FROM thread_abort_custody WHERE thread_key = ?').run(oldest);
+      }
     }
     return next;
   }

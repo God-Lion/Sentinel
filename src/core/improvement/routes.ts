@@ -2,6 +2,7 @@
  * Level 4 (Server Routes): validation, paths, and patch builder for pluggable HTTP server route proposals.
  */
 import { diffText } from '../runtime/diff.js';
+import { checkProposalSafety } from './static_checks.js';
 
 export const ROUTE_NAME = /^[a-z][a-z0-9_]{2,39}$/;
 export const MAX_ROUTE_FILE_CHARS = 25_000;
@@ -58,6 +59,9 @@ export function validateRouteProposal(input: RouteProposalValidationInput): Rout
   if (!/\bexpect\s*\(/.test(input.test) && !/\bassert\b/.test(input.test)) {
     errors.push('test file must make assertions (e.g. expect(...) or assert(...))');
   }
+
+  errors.push(...checkProposalSafety(input.source, 'route source file'));
+  errors.push(...checkProposalSafety(input.test, 'route test file'));
 
   return { errors, warnings };
 }

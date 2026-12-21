@@ -149,7 +149,18 @@ export const emailAdapterBrick = makeAdapterBrick({
   id: 'chan:adapter-email',
   capability: 'channel:email',
   egressHosts: [],
-  envKeys: ['EMAIL_HOST', 'EMAIL_PORT', 'EMAIL_USER', 'EMAIL_PASSWORD', 'EMAIL_FROM_ADDRESS', 'EMAIL_ALLOWED_SENDERS'],
+  envKeys: [
+    'EMAIL_HOST',
+    'EMAIL_PORT',
+    'EMAIL_USER',
+    'EMAIL_PASSWORD',
+    'EMAIL_FROM_ADDRESS',
+    'EMAIL_ALLOWED_SENDERS',
+    'EMAIL_SMTP_HOST',
+    'EMAIL_SMTP_PORT',
+    'EMAIL_SMTP_USER',
+    'EMAIL_SMTP_PASSWORD',
+  ],
   configSchema: z
     .object({
       fromAddress: z.string().optional(),
@@ -157,6 +168,11 @@ export const emailAdapterBrick = makeAdapterBrick({
       allowedSenders: z.array(z.string()).optional(),
       allowAllSenders: z.boolean().default(false),
       pollIntervalMs: z.number().int().min(0).default(0),
+      smtpHost: z.string().optional(),
+      smtpPort: z.number().int().positive().optional(),
+      smtpSecure: z.boolean().optional(),
+      smtpUser: z.string().optional(),
+      smtpPassword: z.string().optional(),
       pollerConfig: z
         .object({
           host: z.string().optional(),
@@ -171,8 +187,19 @@ export const emailAdapterBrick = makeAdapterBrick({
     .default({ allowAllSenders: false, pollIntervalMs: 0 }),
   create: async (cfg) => {
     const { EmailAdapter } = await import('../../channels/adapters/email.js');
+    const { SmtpOutboundTransport } = await import('../../daemon/email_transport.js');
     const envAllowed = process.env.EMAIL_ALLOWED_SENDERS
       ? process.env.EMAIL_ALLOWED_SENDERS.split(',').map((s) => s.trim()).filter(Boolean)
+      : undefined;
+    const smtpHost = cfg.smtpHost ?? process.env.EMAIL_SMTP_HOST;
+    const transport = smtpHost
+      ? new SmtpOutboundTransport({
+          host: smtpHost,
+          port: cfg.smtpPort ?? (process.env.EMAIL_SMTP_PORT ? Number(process.env.EMAIL_SMTP_PORT) : undefined),
+          secure: cfg.smtpSecure,
+          user: cfg.smtpUser ?? process.env.EMAIL_SMTP_USER ?? process.env.EMAIL_USER,
+          password: cfg.smtpPassword ?? process.env.EMAIL_SMTP_PASSWORD ?? process.env.EMAIL_PASSWORD,
+        })
       : undefined;
     return new EmailAdapter({
       fromAddress: cfg.fromAddress ?? process.env.EMAIL_FROM_ADDRESS ?? process.env.EMAIL_USER,
@@ -180,6 +207,7 @@ export const emailAdapterBrick = makeAdapterBrick({
       allowedSenders: cfg.allowedSenders ?? envAllowed,
       allowAllSenders: cfg.allowAllSenders,
       pollIntervalMs: cfg.pollIntervalMs,
+      transport,
       pollerConfig: cfg.pollerConfig ?? {
         host: process.env.EMAIL_HOST,
         port: process.env.EMAIL_PORT ? Number(process.env.EMAIL_PORT) : undefined,

@@ -43,6 +43,61 @@ const CRITICAL_JUNCTION_PATTERNS = [
   /service\.ts$/i,
 ];
 
+function resolveBlastSeedNodes(
+  targets: string[],
+  graph: GraphifyClient,
+  graphNodes: readonly GraphNode[],
+  sharedNodesSet: Set<string>,
+  checkpoints: VerificationCheckpoint[]
+): GraphNode[] {
+  const seedNodes: GraphNode[] = [];
+
+  for (const target of targets) {
+    const normTarget = target.replace(/\\/g, '/');
+    const normLower = normTarget.toLowerCase();
+    const idFriendly = normLower.replace(/[^a-z0-9]/g, '_');
+
+    const resolved = graph.resolveSymbol(normTarget);
+    if (resolved.length > 0) seedNodes.push(...resolved);
+
+    const fileNodes = graph.getNodesByFile(normTarget);
+    if (fileNodes.length > 0) {
+      seedNodes.push(...fileNodes);
+    } else {
+      for (const n of graphNodes) {
+        if (n.id.toLowerCase().includes(idFriendly) || (n.label && normLower.includes(n.label.toLowerCase()))) {
+          seedNodes.push(n);
+        }
+      }
+    }
+
+    const isJunction = CRITICAL_JUNCTION_PATTERNS.some((p) => p.test(normTarget));
+    if (seedNodes.length === 0 || isJunction) {
+      const syntheticId = normTarget.replace(/[^a-zA-Z0-9]/g, '_');
+      const syntheticLabel = normTarget.split('/').pop()?.replace(/\.[^.]+$/, '') || normTarget;
+      seedNodes.push({ id: syntheticId, label: syntheticLabel, source_file: normTarget, community: 0 });
+      if (isJunction) {
+        sharedNodesSet.add(syntheticLabel);
+        checkpoints.push({
+          symbol: syntheticLabel,
+          file: normTarget,
+          reason: `Critical shared junction: modifications require cross-synaptic contract validation`,
+          callersCount: 1,
+        });
+      }
+    }
+  }
+
+  return Array.from(new Map(seedNodes.map((n) => [n.id, n])).values());
+}
+
+function computeBlastRiskTier(affectedNodeCount: number, isSharedNode: boolean): 'low' | 'medium' | 'high' | 'critical' {
+  if (affectedNodeCount > 15 || (isSharedNode && affectedNodeCount > 10)) return 'critical';
+  if (affectedNodeCount > 7 || isSharedNode) return 'high';
+  if (affectedNodeCount > 2) return 'medium';
+  return 'low';
+}
+
 /**
  * Calculates the AST blast radius for a set of target symbols or file paths.
  */
@@ -81,64 +136,9 @@ export async function calculateBlastRadius(
   const checkpoints: VerificationCheckpoint[] = [];
   const contracts: InterfaceContract[] = [];
 
-  // 1. Resolve initial seed nodes
-  const seedNodes: GraphNode[] = [];
-
-  for (const target of targets) {
-    const normTarget = target.replace(/\\/g, '/');
-    const normLower = normTarget.toLowerCase();
-    const idFriendly = normLower.replace(/[^a-z0-9]/g, '_');
-
-    // 1a. Direct resolve
-    const resolved = graph.resolveSymbol(normTarget);
-    if (resolved.length > 0) {
-      seedNodes.push(...resolved);
-    }
-
-    // 1b. Fast index lookup by source_file
-    const fileNodes = graph.getNodesByFile(normTarget);
-    if (fileNodes.length > 0) {
-      seedNodes.push(...fileNodes);
-    } else {
-      // Fallback scan only when not found in file index
-      for (const n of graphData?.nodes || []) {
-        if (
-          n.id.toLowerCase().includes(idFriendly) ||
-          (n.label && normLower.includes(n.label.toLowerCase()))
-        ) {
-          seedNodes.push(n);
-        }
-      }
-    }
-
-    // 1c. If target matches critical junction pattern or was not in graph, create structural seed
-    const isJunction = CRITICAL_JUNCTION_PATTERNS.some((p) => p.test(normTarget));
-    if (seedNodes.length === 0 || isJunction) {
-      const syntheticId = normTarget.replace(/[^a-zA-Z0-9]/g, '_');
-      const syntheticLabel = normTarget.split('/').pop()?.replace(/\.[^.]+$/, '') || normTarget;
-      seedNodes.push({
-        id: syntheticId,
-        label: syntheticLabel,
-        source_file: normTarget,
-        community: 0,
-      });
-      if (isJunction) {
-        sharedNodesSet.add(syntheticLabel);
-        checkpoints.push({
-          symbol: syntheticLabel,
-          file: normTarget,
-          reason: `Critical shared junction: modifications require cross-synaptic contract validation`,
-          callersCount: 1,
-        });
-      }
-    }
-  }
-
-  // Deduplicate seed nodes
-  const uniqueSeeds = Array.from(new Map(seedNodes.map((n) => [n.id, n])).values());
+  const uniqueSeeds = resolveBlastSeedNodes(targets, graph, graphData?.nodes || [], sharedNodesSet, checkpoints);
   const seedMap = new Map(uniqueSeeds.map((n) => [n.id, n]));
 
-  // 2. Bounded local BFS over cached reverse-dependency adjacency lists: O(V_local + E_local)
   const local = adjCache.traverseLocal(
     uniqueSeeds.map((n) => n.id),
     { maxDepth, maxNodes }
@@ -171,35 +171,21 @@ export async function calculateBlastRadius(
     }
   }
 
-  // 3. Extract relevant interface contracts
   for (const target of targets) {
     try {
       const contractsRes = await graph.getInterfaceContracts(target);
-      if (contractsRes.contracts?.length) {
-        contracts.push(...contractsRes.contracts);
-      }
+      if (contractsRes.contracts?.length) contracts.push(...contractsRes.contracts);
     } catch {
       // Optional contract scan
     }
   }
 
-  // Deduplicate checkpoints by symbol
   const uniqueCheckpoints = Array.from(
     new Map(checkpoints.map((cp) => [`${cp.symbol}:${cp.file ?? ''}`, cp])).values()
   );
 
   const affectedNodeCount = affectedNodes.length;
   const isSharedNode = sharedNodesSet.size > 0;
-
-  // 4. Compute risk tier based on blast radius & shared node impact
-  let riskTier: 'low' | 'medium' | 'high' | 'critical' = 'low';
-  if (affectedNodeCount > 15 || (isSharedNode && affectedNodeCount > 10)) {
-    riskTier = 'critical';
-  } else if (affectedNodeCount > 7 || isSharedNode) {
-    riskTier = 'high';
-  } else if (affectedNodeCount > 2) {
-    riskTier = 'medium';
-  }
 
   return {
     targetSymbols: targets,
@@ -210,7 +196,7 @@ export async function calculateBlastRadius(
     sharedNodes: Array.from(sharedNodesSet),
     verificationCheckpoints: uniqueCheckpoints,
     interfaceContracts: contracts,
-    riskTier,
+    riskTier: computeBlastRiskTier(affectedNodeCount, isSharedNode),
   };
 }
 

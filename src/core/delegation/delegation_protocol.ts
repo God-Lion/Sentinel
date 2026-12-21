@@ -116,12 +116,13 @@ export class DelegationManager {
     }
 
     // Execute with timeout
+    let timeoutHandle: NodeJS.Timeout | undefined;
     try {
       const nextStack = [...callStack, toAgent];
       const executePromise = this.executeSubtask(toAgent, params.task, params.input || {}, nextStack);
 
       const timeoutPromise = new Promise<never>((_, reject) => {
-        setTimeout(() => {
+        timeoutHandle = setTimeout(() => {
           reject(new Error(`Delegation to agent "${toAgent}" timed out after ${timeoutMs}ms`));
         }, timeoutMs);
       });
@@ -163,6 +164,7 @@ export class DelegationManager {
         durationMs: Date.now() - startTime,
       };
     } finally {
+      if (timeoutHandle) clearTimeout(timeoutHandle);
       this.activeRequests.delete(delegationId);
     }
   }

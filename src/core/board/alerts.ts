@@ -11,7 +11,9 @@
  * webhook accepts them as they are. Only ids, titles and reasons are sent, never a run's write-up. A webhook that cannot be
  * reached is logged and tried again a minute later; it never affects the work.
  */
+import type Database from 'better-sqlite3';
 import { sanitizeLogValue } from '../telemetry/log_sanitizer.js';
+import { getDbDir, openDatabase } from '../utils/sqlite_file.js';
 
 export type AlertSeverity = 'info' | 'warning' | 'critical';
 
@@ -80,6 +82,8 @@ export interface AlertsOptions {
   breakerCooldownMs?: number;
   /** How long a webhook that answered 404/410 (the URL is gone) is left alone. Default one hour. */
   deadWebhookCooldownMs?: number;
+  /** Optional SQLite path for persisting alert history and dedupe windows across restarts. */
+  dbPath?: string;
 }
 
 /** What the webhook circuit breaker is doing. */
@@ -134,6 +138,7 @@ export class Alerts {
   /** When each key may be raised again. Infinity: not until resolved. */
   private readonly quietUntil = new Map<string, number>();
   private nextId = 1;
+  private db: Database.Database | null = null;
 
   private readonly listeners: Array<(record: AlertRecord) => void> = [];
 
@@ -151,6 +156,80 @@ export class Alerts {
     if (options.onAlert) {
       this.listeners.push(options.onAlert);
     }
+    if (options.dbPath) {
+      this.initDb(options.dbPath);
+    }
+  }
+
+  private initDb(dbPath: string): void {
+    this.db = openDatabase(dbPath);
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS board_alerts (
+        id INTEGER PRIMARY KEY,
+        at INTEGER NOT NULL,
+        key TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        severity TEXT NOT NULL,
+        title TEXT NOT NULL,
+        detail TEXT NOT NULL,
+        resolved_at INTEGER,
+        delivered INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS board_alert_quiet (
+        key TEXT PRIMARY KEY,
+        quiet_until REAL NOT NULL
+      );
+    `);
+    const rows = this.db
+      .prepare('SELECT id, at, key, kind, severity, title, detail, resolved_at, delivered FROM board_alerts ORDER BY id ASC')
+      .all() as Array<Record<string, any>>;
+    for (const r of rows.slice(-this.keep)) {
+      this.records.push({
+        id: Number(r.id),
+        at: Number(r.at),
+        key: String(r.key),
+        kind: r.kind as AlertKind,
+        severity: r.severity as AlertSeverity,
+        title: String(r.title),
+        detail: String(r.detail),
+        resolvedAt: r.resolved_at === null ? null : Number(r.resolved_at),
+        delivered: Boolean(r.delivered),
+      });
+    }
+    if (rows.length > 0) {
+      this.nextId = Number(rows[rows.length - 1].id) + 1;
+    }
+    const quietRows = this.db.prepare('SELECT key, quiet_until FROM board_alert_quiet').all() as Array<{ key: string; quiet_until: number }>;
+    for (const q of quietRows) {
+      this.quietUntil.set(q.key, q.quiet_until < 0 ? Infinity : q.quiet_until);
+    }
+  }
+
+  private persistAlert(record: AlertRecord): void {
+    if (!this.db) return;
+    this.db
+      .prepare(
+        'INSERT OR REPLACE INTO board_alerts (id, at, key, kind, severity, title, detail, resolved_at, delivered) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      )
+      .run(record.id, record.at, record.key, record.kind, record.severity, record.title, record.detail, record.resolvedAt, record.delivered ? 1 : 0);
+    // Keep table bounded to `this.keep` most recent rows
+    this.db
+      .prepare('DELETE FROM board_alerts WHERE id NOT IN (SELECT id FROM board_alerts ORDER BY id DESC LIMIT ?)')
+      .run(this.keep);
+  }
+
+  private persistQuiet(key: string, until: number | null): void {
+    if (!this.db) return;
+    if (until === null) {
+      this.db.prepare('DELETE FROM board_alert_quiet WHERE key = ?').run(key);
+    } else {
+      this.db.prepare('INSERT OR REPLACE INTO board_alert_quiet (key, quiet_until) VALUES (?, ?)').run(key, Number.isFinite(until) ? until : -1);
+    }
+  }
+
+  close(): void {
+    this.db?.close();
+    this.db = null;
   }
 
   /** Registers a listener called synchronously whenever an alert is raised. Returns an unregister function. */
@@ -171,7 +250,9 @@ export class Alerts {
   raise(input: AlertInput): boolean {
     const now = this.clock();
     if ((this.quietUntil.get(input.key) ?? 0) > now) return false;
-    this.quietUntil.set(input.key, input.repeatAfterMs === undefined ? Infinity : now + input.repeatAfterMs);
+    const until = input.repeatAfterMs === undefined ? Infinity : now + input.repeatAfterMs;
+    this.quietUntil.set(input.key, until);
+    this.persistQuiet(input.key, until);
 
     const record: AlertRecord = {
       id: this.nextId++,
@@ -186,6 +267,7 @@ export class Alerts {
     };
     this.records.push(record);
     if (this.records.length > this.keep) this.records.splice(0, this.records.length - this.keep);
+    this.persistAlert(record);
     this.log(record.severity === 'info' ? 'info' : 'warn', `${record.title}${record.detail ? `: ${record.detail}` : ''}`);
     for (const listener of this.listeners) {
       try {
@@ -201,8 +283,14 @@ export class Alerts {
   /** The condition behind `key` has ended: the alert is marked so, and the key may be raised again at once. */
   resolve(key: string): void {
     if (!this.quietUntil.delete(key)) return;
+    this.persistQuiet(key, null);
     const now = this.clock();
-    for (const record of this.records) if (record.key === key && record.resolvedAt === null) record.resolvedAt = now;
+    for (const record of this.records) {
+      if (record.key === key && record.resolvedAt === null) {
+        record.resolvedAt = now;
+        this.persistAlert(record);
+      }
+    }
   }
 
   /** Newest last. */
@@ -234,9 +322,16 @@ export class Alerts {
     const text = `[agent_pipline] ${record.title}${record.detail ? ` - ${record.detail}` : ''}`;
     const body = { text, content: text, kind: record.kind, severity: record.severity, title: record.title, detail: record.detail, key: record.key, at: new Date(record.at).toISOString() };
     const outcome = await this.transmit(body, record.title);
-    if (outcome === 'sent') record.delivered = true;
+    if (outcome === 'sent') {
+      record.delivered = true;
+      this.persistAlert(record);
+    }
     // Another try on the next raise, but not at every tick
-    else if (outcome === 'failed' && this.quietUntil.has(record.key)) this.quietUntil.set(record.key, Math.min(this.quietUntil.get(record.key)!, this.clock() + this.retryMs));
+    else if (outcome === 'failed' && this.quietUntil.has(record.key)) {
+      const nextQuiet = Math.min(this.quietUntil.get(record.key)!, this.clock() + this.retryMs);
+      this.quietUntil.set(record.key, nextQuiet);
+      this.persistQuiet(record.key, nextQuiet);
+    }
   }
 
   /** One POST to the webhook with the circuit breaker around it: `skipped` (circuit open), `sent`, `failed` or `tripped` (this failure opened the circuit). */
@@ -277,5 +372,7 @@ export function alertsFromEnv(env: NodeJS.ProcessEnv = process.env, log?: Alerts
   const setting = env.PIPELINE_ALERT_WEBHOOK;
   const webhookUrl = webhookFrom(setting);
   if (setting?.trim() && !webhookUrl) (log ?? ((_l, m) => console.warn(`[Alerts] ${m}`)))('warn', 'PIPELINE_ALERT_WEBHOOK is not an http(s) URL, so alerts go to the log only');
-  return new Alerts({ webhookUrl, log });
+  const useDisk = !env.VITEST && !/^(off|0|false|no)$/i.test(env.PIPELINE_MEMORY_DB?.trim() ?? '');
+  const dbPath = useDisk ? `${getDbDir(env)}/alerts.db` : undefined;
+  return new Alerts({ webhookUrl, log, dbPath });
 }

@@ -532,20 +532,9 @@ export const verifyAction: ActionHandler = async (run) => {
 // quality_gate: the run's verdict (build/test results, Zero-Trust posture, empty-diff rule)
 // ============================================================================
 
-export const qualityGateAction: ActionHandler = async (run) => {
-  const initiative = run.scope.request as Initiative;
-  const mutatedFiles = ((run.args.mutatedFiles as string[] | undefined) ?? []).map(String);
-  const blockedFiles = ((run.args.blockedFiles as string[] | undefined) ?? []).map(String);
-  const devOps = (run.args.devOpsResult as DevOpsDeliverable | null | undefined) ?? undefined;
-  const iterationCount = typeof run.args.iteration === 'number' ? run.args.iteration : 1;
-  const findings: string[] = [];
-
-  // 0. Mutations that were blocked before any write
-  findings.push(...blockedFiles);
-
-  // 1. Verify DevOps build & tests (results of the commands that actually ran)
-  const testValidationPassed = devOps ? devOps.testsPassed && devOps.buildPassed : true;
-  if (!testValidationPassed) {
+function collectDevOpsFindings(devOps: DevOpsDeliverable | undefined, findings: string[]): { passed: boolean; skipped: boolean } {
+  const passed = devOps ? devOps.testsPassed && devOps.buildPassed : true;
+  if (!passed) {
     findings.push('DevOps test or build suite failed validation.');
     for (const r of devOps?.verificationResults ?? []) {
       if (r.status === 'FAILED') {
@@ -553,9 +542,10 @@ export const qualityGateAction: ActionHandler = async (run) => {
       }
     }
   }
-  const verificationSkipped = devOps ? !!devOps.verificationSkipped : true;
+  return { passed, skipped: devOps ? !!devOps.verificationSkipped : true };
+}
 
-  // 2. Verify Zero-Trust posture on every file that was changed (including Claude Code edits)
+async function auditMutatedFiles(mutatedFiles: string[], findings: string[]): Promise<number> {
   let flaggedFiles = 0;
   for (const filePath of mutatedFiles) {
     const policy = await auditFilePolicy(filePath);
@@ -564,8 +554,62 @@ export const qualityGateAction: ActionHandler = async (run) => {
       findings.push(`File ${filePath} failed Zero-Trust risk check (score: ${policy.riskScore ?? 'N/A'}): ${policy.reason}.`);
     }
   }
+  return flaggedFiles;
+}
 
-  // 2b. The run as a whole: how much it changed, and any credential it added (the per-file check above cannot see either)
+function buildQualityGateSummary(passed: boolean, emptyDiff: boolean, verificationSkipped: boolean, findingCount: number): string {
+  if (!passed) return `QualityGate detected ${findingCount} findings requiring engineer remediation.`;
+  if (emptyDiff) {
+    return 'Zero-Trust gate passed, but this run changed no files.' +
+      (verificationSkipped ? ' No build/test commands were configured either, so nothing was executed.' : '');
+  }
+  return verificationSkipped
+    ? 'Zero-Trust gate passed. No build/test commands were configured, so nothing was executed.'
+    : 'All quality, build, and Zero-Trust gates passed successfully.';
+}
+
+function computeQualityRiskIndex(counts: {
+  mutated: number;
+  blocked: number;
+  flagged: number;
+  verificationSkipped: boolean;
+  testValidationPassed: boolean;
+  changesRequired: boolean;
+  missingRequiredChanges: boolean;
+  hasChangeSet: boolean;
+  hasWholeRunViolations: boolean;
+  reviewed: boolean;
+  hasReviewIssues: boolean;
+}): number {
+  const checks =
+    counts.mutated +
+    counts.blocked +
+    Number(!counts.verificationSkipped) +
+    Number(counts.changesRequired) +
+    Number(counts.hasChangeSet) +
+    Number(counts.reviewed);
+  if (checks === 0) return 0;
+  const failed =
+    counts.flagged +
+    counts.blocked +
+    Number(!counts.testValidationPassed) +
+    Number(counts.missingRequiredChanges) +
+    Number(counts.hasWholeRunViolations) +
+    Number(counts.hasReviewIssues);
+  return Math.round((failed / checks) * 100);
+}
+
+export const qualityGateAction: ActionHandler = async (run) => {
+  const initiative = run.scope.request as Initiative;
+  const mutatedFiles = ((run.args.mutatedFiles as string[] | undefined) ?? []).map(String);
+  const blockedFiles = ((run.args.blockedFiles as string[] | undefined) ?? []).map(String);
+  const devOps = (run.args.devOpsResult as DevOpsDeliverable | null | undefined) ?? undefined;
+  const iterationCount = typeof run.args.iteration === 'number' ? run.args.iteration : 1;
+  const findings: string[] = [...blockedFiles];
+
+  const { passed: testValidationPassed, skipped: verificationSkipped } = collectDevOpsFindings(devOps, findings);
+  const flaggedFiles = await auditMutatedFiles(mutatedFiles, findings);
+
   const journal = getActiveJournal();
   const changeSet = journal ? await journal.changes(getWorkspaceRoot()) : [];
   const wholeRun = evaluateChangeSet(changeSet);
@@ -573,14 +617,11 @@ export const qualityGateAction: ActionHandler = async (run) => {
   for (const violation of wholeRunViolations) findings.push(violation.message);
   const zeroTrustAuditPassed = flaggedFiles === 0 && blockedFiles.length === 0 && wholeRunViolations.length === 0;
 
-  // 2c. The reviewer's judgment of the actual diff against what was asked for: an unmet criterion fails the attempt
   const review = (run.args.review as ReviewResult | null | undefined) ?? undefined;
   const reviewed = !!review && review.reviewed !== false;
   const reviewIssues = reviewFindings(review);
   findings.push(...reviewIssues);
 
-  // 3. An empty diff is not a success: if the initiative needs changes, none is a failed run.
-  //    Blocked mutations already produced their own findings, so they are not double counted.
   const filesChanged = mutatedFiles.length;
   const emptyDiff = filesChanged === 0 && blockedFiles.length === 0;
   const changesRequired = requireChangesFor(initiative);
@@ -592,13 +633,21 @@ export const qualityGateAction: ActionHandler = async (run) => {
   }
 
   const passed = testValidationPassed && zeroTrustAuditPassed && !missingRequiredChanges && reviewIssues.length === 0;
+  const riskIndex = computeQualityRiskIndex({
+    mutated: mutatedFiles.length,
+    blocked: blockedFiles.length,
+    flagged: flaggedFiles,
+    verificationSkipped,
+    testValidationPassed,
+    changesRequired,
+    missingRequiredChanges,
+    hasChangeSet: changeSet.length > 0,
+    hasWholeRunViolations: wholeRunViolations.length > 0,
+    reviewed,
+    hasReviewIssues: reviewIssues.length > 0,
+  });
 
-  // Share of gate checks that produced a finding (files audited + blocked + one verification step)
-  const checks = mutatedFiles.length + blockedFiles.length + (verificationSkipped ? 0 : 1) + (changesRequired ? 1 : 0) + (changeSet.length > 0 ? 1 : 0) + (reviewed ? 1 : 0);
-  const failedChecks = flaggedFiles + blockedFiles.length + (testValidationPassed ? 0 : 1) + (missingRequiredChanges ? 1 : 0) + (wholeRunViolations.length > 0 ? 1 : 0) + (reviewIssues.length > 0 ? 1 : 0);
-  const riskIndex = checks === 0 ? 0 : Math.round((failedChecks / checks) * 100);
-
-  const result: QualityGateResult = {
+  return {
     initiativeId: initiative.initiativeId,
     passed,
     iterationCount,
@@ -611,16 +660,8 @@ export const qualityGateAction: ActionHandler = async (run) => {
     linesChanged: wholeRun.addedLines + wholeRun.removedLines,
     reviewVerdict: !reviewed ? 'skipped' : reviewIssues.length > 0 ? 'changes_requested' : 'approve',
     reviewNotes: reviewNotes(review),
-    remediationSummary: passed
-      ? emptyDiff
-        ? 'Zero-Trust gate passed, but this run changed no files.' +
-          (verificationSkipped ? ' No build/test commands were configured either, so nothing was executed.' : '')
-        : verificationSkipped
-          ? 'Zero-Trust gate passed. No build/test commands were configured, so nothing was executed.'
-          : 'All quality, build, and Zero-Trust gates passed successfully.'
-      : `QualityGate detected ${findings.length} findings requiring engineer remediation.`,
+    remediationSummary: buildQualityGateSummary(passed, emptyDiff, verificationSkipped, findings.length),
   };
-  return result;
 };
 
 // ============================================================================

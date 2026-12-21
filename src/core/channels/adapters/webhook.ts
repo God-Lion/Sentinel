@@ -5,7 +5,8 @@
  * to submit initiatives, commands, or messages, and receive outbound results.
  */
 import { createHash } from 'node:crypto';
-import { safeEqual } from '../../security/webhook_auth.js';
+import { allowUnsignedWebhooks, safeEqual } from '../../security/webhook_auth.js';
+import { isProductionMode } from '../../security/provenance.js';
 import { resolveTrustTier } from '../../security/trust_tiers.js';
 import type { ChannelAdapter, CommandSource, InboundMessage, MessageKind, OutboundMessage } from '../types.js';
 
@@ -19,6 +20,8 @@ export interface WebhookAdapterOptions {
   idempotencyTtlMs?: number;
   /** Clock override for tests. */
   now?: () => number;
+  /** Explicit opt-in for unsigned local/test payloads when no `secret` is configured (ignored in production mode). */
+  allowUnsigned?: boolean;
 }
 
 const DEFAULT_IDEMPOTENCY_TTL_MS = 15 * 60_000;
@@ -32,6 +35,7 @@ export class WebhookAdapter implements ChannelAdapter {
 
   readonly secret?: string;
   readonly callbackUrl?: string;
+  private readonly allowUnsigned: boolean;
   private readonly sendHttp: typeof fetch;
   private readonly log: (level: 'info' | 'warn' | 'error', message: string) => void;
   private readonly idempotencyTtlMs: number;
@@ -44,6 +48,7 @@ export class WebhookAdapter implements ChannelAdapter {
   constructor(options: WebhookAdapterOptions = {}) {
     this.secret = options.secret;
     this.callbackUrl = options.callbackUrl;
+    this.allowUnsigned = options.allowUnsigned === true;
     this.sendHttp = options.fetch ?? fetch;
     this.maxRecentSent = options.maxRecentSent ?? 50;
     this.idempotencyTtlMs = options.idempotencyTtlMs ?? DEFAULT_IDEMPOTENCY_TTL_MS;
@@ -125,7 +130,9 @@ export class WebhookAdapter implements ChannelAdapter {
   }
 
   private isAuthorized(headers: Record<string, string | string[] | undefined>): boolean {
-    if (!this.secret) return true;
+    if (!this.secret) {
+      return allowUnsignedWebhooks() || (this.allowUnsigned && !isProductionMode());
+    }
     const provided =
       headers['x-webhook-secret'] ||
       headers['x-hub-signature'] ||

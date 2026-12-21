@@ -1,26 +1,37 @@
-export function validateProposal(request: any): { isValid: boolean; errors: string[] } {
+export function sanitizeProposalText(text: string): string {
+  return String(text ?? '').replace(/<[^>]*>?/gm, '');
+}
+
+export function validateProposal(request: any): {
+  isValid: boolean;
+  errors: string[];
+  sanitized: { title: string; content: string; submittedBy: string };
+} {
   const errors: string[] = [];
 
-  if (!request.title || request.title.trim().length === 0) {
+  const sanitizedTitle = typeof request?.title === 'string' ? sanitizeProposalText(request.title).trim() : '';
+  const sanitizedContent = typeof request?.content === 'string' ? sanitizeProposalText(request.content) : '';
+  const submittedBy = typeof request?.submittedBy === 'string' ? request.submittedBy.trim() : '';
+
+  if (!sanitizedTitle) {
     errors.push('Title is required and cannot be empty.');
   }
 
-  if (!request.content || request.content.length > 50000) {
+  if (!sanitizedContent || sanitizedContent.length > 50000) {
     errors.push('Content is required and must not exceed 50,000 characters.');
   }
 
-  if (!request.submittedBy || request.submittedBy.trim().length === 0) {
+  if (!submittedBy) {
     errors.push('SubmittedBy is required.');
   }
-
-  // Basic XSS protection: strip HTML tags and script tags
-  // In a production environment, a dedicated library like dompurify would be used.
-  const sanitize = (text: string) => {
-    return text.replace(/<[^>]*>?/gm, '');
-  };
 
   return {
     isValid: errors.length === 0,
     errors,
+    sanitized: {
+      title: sanitizedTitle,
+      content: sanitizedContent,
+      submittedBy,
+    },
   };
 }

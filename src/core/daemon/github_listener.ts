@@ -5,6 +5,7 @@
  * verifies webhook HMAC signatures, and translates repository events into pipeline tasks.
  */
 import { allowUnsignedWebhooks, verifyHmacSha256 } from '../security/webhook_auth.js';
+import { createScopedFetch } from '../kernel/guard.js';
 import type {
   PollerSource,
   PollerResult,
@@ -27,6 +28,8 @@ export class GitHubListener implements PollerSource {
   }) => Promise<string | undefined>;
   private readonly mockEventQueue: Array<{ event: string; payload: GitHubEventPayload }> = [];
   private readonly processedEventIds = new Set<string>();
+  private readonly etags = new Map<string, string>();
+  private readonly httpFetch: typeof fetch;
   private hasTestInjection = false;
 
   constructor(
@@ -41,6 +44,12 @@ export class GitHubListener implements PollerSource {
     this.config = config;
     this.intervalMs = config.pollIntervalMs ?? 60000;
     this.dispatcher = dispatcher;
+    this.httpFetch =
+      config.fetch ??
+      createScopedFetch({
+        brickId: 'daemon:github',
+        permissions: [{ kind: 'egress', hosts: ['api.github.com'] }],
+      });
   }
 
   /**
@@ -120,6 +129,14 @@ export class GitHubListener implements PollerSource {
       }
     }
 
+    // Live GitHub REST API polling when token + repo are configured
+    if (this.config.token && this.config.repo) {
+      const apiRes = await this.pollGitHubApi();
+      itemsFound += apiRes.itemsFound;
+      tasksCreated += apiRes.tasksCreated;
+      errors.push(...apiRes.errors);
+    }
+
     return {
       sourceId: this.id,
       itemsFound,
@@ -128,6 +145,86 @@ export class GitHubListener implements PollerSource {
       durationMs: Date.now() - startTime,
       timestamp: Date.now(),
     };
+  }
+
+  private async fetchGitHubJson(path: string): Promise<unknown[] | null> {
+    const baseUrl = (this.config.apiBaseUrl || 'https://api.github.com').replace(/\/+$/, '');
+    const url = `${baseUrl}${path}`;
+    const headers: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      Authorization: `Bearer ${this.config.token}`,
+      'User-Agent': 'agent-pipeline',
+    };
+    const prevEtag = this.etags.get(path);
+    if (prevEtag) headers['If-None-Match'] = prevEtag;
+
+    const res = await this.httpFetch(url, { method: 'GET', headers });
+    if (res.status === 304) return null;
+    if (!res.ok) {
+      throw new Error(`GitHub API ${path} returned HTTP ${res.status}`);
+    }
+    const nextEtag = res.headers?.get?.('etag');
+    if (nextEtag) this.etags.set(path, nextEtag);
+    const data = await res.json();
+    return Array.isArray(data) ? data : [];
+  }
+
+  private async pollGitHubApi(): Promise<{ itemsFound: number; tasksCreated: number; errors: string[] }> {
+    let itemsFound = 0;
+    let tasksCreated = 0;
+    const errors: string[] = [];
+    const repo = this.config.repo!;
+
+    if (this.config.enablePrReview !== false) {
+      try {
+        const prs = await this.fetchGitHubJson(`/repos/${repo}/pulls?state=open&sort=updated&direction=desc&per_page=20`);
+        for (const pr of (prs ?? []) as Array<Record<string, any>>) {
+          itemsFound++;
+          const res = await this.processEvent('pull_request', {
+            action: 'opened',
+            repository: { full_name: repo },
+            sender: { login: pr.user?.login },
+            pull_request: {
+              number: pr.number,
+              title: pr.title,
+              body: pr.body ?? '',
+              html_url: pr.html_url,
+              head: { ref: pr.head?.ref ?? 'unknown', sha: pr.head?.sha ?? '' },
+            },
+          });
+          if (res.ok && res.taskId) tasksCreated++;
+        }
+      } catch (err: any) {
+        errors.push(`GitHub PR poll error: ${err?.message || err}`);
+      }
+    }
+
+    if (this.config.enableIssueTriage !== false) {
+      try {
+        const issues = await this.fetchGitHubJson(`/repos/${repo}/issues?state=open&sort=updated&direction=desc&per_page=20`);
+        for (const issue of (issues ?? []) as Array<Record<string, any>>) {
+          if (issue.pull_request) continue; // GitHub /issues includes PRs
+          itemsFound++;
+          const res = await this.processEvent('issues', {
+            action: 'opened',
+            repository: { full_name: repo },
+            sender: { login: issue.user?.login },
+            issue: {
+              number: issue.number,
+              title: issue.title,
+              body: issue.body ?? '',
+              html_url: issue.html_url,
+              labels: issue.labels,
+            },
+          });
+          if (res.ok && res.taskId) tasksCreated++;
+        }
+      } catch (err: any) {
+        errors.push(`GitHub issue poll error: ${err?.message || err}`);
+      }
+    }
+
+    return { itemsFound, tasksCreated, errors };
   }
 
   private async processEvent(

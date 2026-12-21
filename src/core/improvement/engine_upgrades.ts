@@ -2,6 +2,7 @@
  * Level 4 (Engine Logic Upgrades): Validation and helpers for modifying or extending `src/core`.
  */
 import { normalize } from 'node:path';
+import { checkProposalSafety } from './static_checks.js';
 
 export interface EngineUpgradeValidationInput {
   targetPath: string;
@@ -40,6 +41,11 @@ export function validateEngineUpgradeProposal(input: EngineUpgradeValidationInpu
 
   if (input.test && !/\bexpect\s*\(/.test(input.test) && !/\bassert\b/.test(input.test)) {
     warnings.push('Vitest file does not appear to contain assertions');
+  }
+
+  errors.push(...checkProposalSafety(input.source, 'engine upgrade source file'));
+  if (input.test) {
+    errors.push(...checkProposalSafety(input.test, 'engine upgrade test file'));
   }
 
   return { errors, warnings };

@@ -341,7 +341,7 @@ describe('Phase 1: Multi-Channel Messaging Gateway', () => {
       };
 
       alerts = new Alerts({ now: () => 1700000000000, log: () => {} });
-      webhookAdapter = new WebhookAdapter();
+      webhookAdapter = new WebhookAdapter({ allowUnsigned: true });
 
       gateway = new ChannelGateway({
         adapters: [webhookAdapter],

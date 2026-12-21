@@ -1,5 +1,4 @@
 /**
-/**
  * Data migration runner for mnemory-ts.
  *
  * Runs startup migrations and tracks applied migrations in Qdrant `_mnemory_meta`.
@@ -54,7 +53,7 @@ export class MigrationRunner {
         });
       }
     } catch (err) {
-      // Ignore if exists or creation handled
+      recordMnemoryStorageError('migration', 'ensureMetaCollection', err);
     }
   }
 

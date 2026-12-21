@@ -277,12 +277,153 @@ async function handleDisambiguateDoIt(
   return { launched: false };
 }
 
+async function handleCreateAndRun(
+  req: Extract<ExecutionRequest, { kind: 'create_and_run' }>,
+  board: NonNullable<ExecuteRequestOptions['board']>,
+  options: ExecuteRequestOptions
+): Promise<{ launched: boolean; taskId?: string; initiativeId?: string }> {
+  const { threadKey, reply } = options;
+  const targetApp = options.defaultApp || 'godlion';
+  const dup = findDuplicateBoardTask(board, req.title, targetApp, { now: options.now });
+  if (dup) {
+    rememberThreadTask(threadKey, dup.task.id, dup.task.title, options.now);
+    if (CLAIMABLE_STATUSES.has(dup.task.status)) {
+      const res = tryLaunchTask(board, dup.task);
+      await reply(
+        res.ok ? `Reused existing task "${dup.task.title}" (${dup.task.id}) and started run ${res.initiativeId}.` : res.text,
+        res.ok ? res.markdown : undefined
+      );
+      return res.ok ? { launched: true, taskId: dup.task.id, initiativeId: res.initiativeId } : { launched: false, taskId: dup.task.id };
+    }
+    await replyWithReusedTask(board, dup.task, false, reply);
+    return { launched: false, taskId: dup.task.id };
+  }
+  if (!board.create) {
+    await reply('This board handle cannot create new tasks directly.');
+    return { launched: false };
+  }
+  const created = board.create(targetApp, {
+    title: req.title,
+    description: req.description,
+    status: 'todo',
+    createdBy: options.createdBy || 'human',
+  });
+  rememberThreadTask(threadKey, created.id, created.title, options.now);
+  const res = tryLaunchTask(board, created);
+  if (res.ok) {
+    await reply(
+      `Created and started "${created.title}" (${created.id}, run ${res.initiativeId}, profile: ${created.app}).`,
+      `🚀 **Created & Started** \`${created.id}\` — **${created.title}**\n- **Run ID:** \`${res.initiativeId}\`\n- **Profile:** \`${created.app}\``
+    );
+    return { launched: true, taskId: created.id, initiativeId: res.initiativeId };
+  }
+  await reply(`Created "${created.title}" (${created.id}), but ${res.text.charAt(0).toLowerCase()}${res.text.slice(1)}`);
+  return { launched: false, taskId: created.id };
+}
+
+function scoreAutoPickTask(t: BoardTask): number {
+  const hay = `${t.title} ${t.description ?? ''}`.toLowerCase();
+  let s = t.status === 'todo' ? 100 : 0;
+  if (/\b(?:tsconfig|typescript|tsc\b|build\s+error|blocker|typecheck)\b/.test(hay)) s += 30;
+  else if (/\b(?:fix|bug|error|broken|crash|test|guard)\b/.test(hay)) s += 20;
+  else if (/\b(?:ideation|propos)\b/.test(hay)) s += 10;
+  return s;
+}
+
+async function launchAndReply(
+  board: Pick<BoardService, 'run'>,
+  target: BoardTask,
+  options: Pick<ExecuteRequestOptions, 'threadKey' | 'reply' | 'now'>
+): Promise<{ launched: boolean; taskId: string; initiativeId?: string }> {
+  rememberThreadTask(options.threadKey, target.id, target.title, options.now);
+  const res = tryLaunchTask(board, target);
+  await options.reply(res.text, res.ok ? res.markdown : undefined);
+  return res.ok ? { launched: true, taskId: target.id, initiativeId: res.initiativeId } : { launched: false, taskId: target.id };
+}
+
+async function handleAutoPick(
+  board: NonNullable<ExecuteRequestOptions['board']>,
+  running: BoardTask[],
+  candidates: BoardTask[],
+  options: ExecuteRequestOptions
+): Promise<{ launched: boolean; taskId?: string; initiativeId?: string }> {
+  if (candidates.length === 0) {
+    if (running.length > 0) {
+      await options.reply(`Active run${running.length === 1 ? '' : 's'}: ${running.map((r) => `\`${r.id}\` ("${r.title}")`).join('; ')}. There are no additional To Do or backlog tasks ready to pick right now.`);
+    } else {
+      await options.reply('Nothing was queued — there are no To Do or backlog tasks ready to pick right now.');
+    }
+    return { launched: false };
+  }
+  const [target] = [...candidates].sort((a, b) => scoreAutoPickTask(b) - scoreAutoPickTask(a));
+  return launchAndReply(board, target, options);
+}
+
+async function handleRunBacklog(
+  board: NonNullable<ExecuteRequestOptions['board']>,
+  backlog: BoardTask[],
+  todo: BoardTask[],
+  pickFirst: boolean,
+  options: ExecuteRequestOptions
+): Promise<{ launched: boolean; taskId?: string; initiativeId?: string }> {
+  if (backlog.length === 0) {
+    if (todo.length === 1) {
+      await options.reply(`The backlog is empty, but there is 1 task in To Do: ${todo[0].id} ("${todo[0].title}"). Say "run ${todo[0].id}" to start it.`);
+    } else {
+      await options.reply('There are no tasks in the backlog right now.');
+    }
+    return { launched: false };
+  }
+  if (backlog.length === 1 || pickFirst) {
+    return launchAndReply(board, backlog[0], options);
+  }
+  const view = formatBacklogList(backlog);
+  await options.reply(view.text, view.markdown);
+  return { launched: false };
+}
+
+async function handleExecuteLatest(
+  board: NonNullable<ExecuteRequestOptions['board']>,
+  running: BoardTask[],
+  claimable: BoardTask[],
+  options: ExecuteRequestOptions
+): Promise<{ launched: boolean; taskId?: string; initiativeId?: string }> {
+  const recent = getRecentThreadTask(options.threadKey, options.now);
+  const assistantMentionedId = !recent && options.lastAssistant
+    ? /\b(TASK-[A-Z0-9]{3,})\b/.exec(options.lastAssistant)?.[1]?.toUpperCase()
+    : undefined;
+  const candidateTaskId = recent?.taskId ?? assistantMentionedId;
+  if (candidateTaskId) {
+    try {
+      const task = board.get(candidateTaskId);
+      if (CLAIMABLE_STATUSES.has(task.status)) return launchAndReply(board, task, options);
+      await options.reply(`Task ${task.id} ("${task.title}") is currently ${task.status} and cannot be started again.`);
+      return { launched: false, taskId: task.id };
+    } catch {
+      // Task no longer exists; fall through to board lookup
+    }
+  }
+
+  if (claimable.length === 1) return launchAndReply(board, claimable[0], options);
+  if (claimable.length > 1) {
+    const view = formatBacklogList(claimable);
+    await options.reply(view.text, view.markdown);
+    return { launched: false };
+  }
+  if (running.length > 0) {
+    await options.reply(`Active run${running.length === 1 ? '' : 's'}: ${running.map((r) => `\`${r.id}\` ("${r.title}")`).join('; ')}. There are no additional queued or backlog tasks ready to execute right now.`);
+  } else {
+    await options.reply('There are no queued or backlog tasks ready to execute right now.');
+  }
+  return { launched: false };
+}
+
 /**
  * Executes an explicit user execution/backlog command truthfully: never claims work started
  * unless `board.run()` actually returns an `initiativeId`.
  */
 export async function handleExecutionRequest(options: ExecuteRequestOptions): Promise<{ launched: boolean; taskId?: string; initiativeId?: string }> {
-  const { req, board, threadKey, reply } = options;
+  const { req, board, reply } = options;
   if (req.kind === 'run_graphify') {
     const res = await runGraphifyRefresh();
     await reply(res.text, res.markdown);
@@ -293,44 +434,7 @@ export async function handleExecutionRequest(options: ExecuteRequestOptions): Pr
     return { launched: false };
   }
 
-  if (req.kind === 'create_and_run') {
-    const targetApp = options.defaultApp || 'godlion';
-    const dup = findDuplicateBoardTask(board, req.title, targetApp, { now: options.now });
-    if (dup) {
-      rememberThreadTask(threadKey, dup.task.id, dup.task.title, options.now);
-      if (CLAIMABLE_STATUSES.has(dup.task.status)) {
-        const res = tryLaunchTask(board, dup.task);
-        await reply(
-          res.ok ? `Reused existing task "${dup.task.title}" (${dup.task.id}) and started run ${res.initiativeId}.` : res.text,
-          res.ok ? res.markdown : undefined
-        );
-        return res.ok ? { launched: true, taskId: dup.task.id, initiativeId: res.initiativeId } : { launched: false, taskId: dup.task.id };
-      }
-      await replyWithReusedTask(board, dup.task, false, reply);
-      return { launched: false, taskId: dup.task.id };
-    }
-    if (!board.create) {
-      await reply('This board handle cannot create new tasks directly.');
-      return { launched: false };
-    }
-    const created = board.create(targetApp, {
-      title: req.title,
-      description: req.description,
-      status: 'todo',
-      createdBy: options.createdBy || 'human',
-    });
-    rememberThreadTask(threadKey, created.id, created.title, options.now);
-    const res = tryLaunchTask(board, created);
-    if (res.ok) {
-      await reply(
-        `Created and started "${created.title}" (${created.id}, run ${res.initiativeId}, profile: ${created.app}).`,
-        `🚀 **Created & Started** \`${created.id}\` — **${created.title}**\n- **Run ID:** \`${res.initiativeId}\`\n- **Profile:** \`${created.app}\``
-      );
-      return { launched: true, taskId: created.id, initiativeId: res.initiativeId };
-    }
-    await reply(`Created "${created.title}" (${created.id}), but ${res.text.charAt(0).toLowerCase()}${res.text.slice(1)}`);
-    return { launched: false, taskId: created.id };
-  }
+  if (req.kind === 'create_and_run') return handleCreateAndRun(req, board, options);
 
   if (req.kind === 'run_task') {
     let task: BoardTask;
@@ -350,100 +454,10 @@ export async function handleExecutionRequest(options: ExecuteRequestOptions): Pr
   const backlog = allTasks.filter((t) => t.status === 'backlog');
   const todo = allTasks.filter((t) => t.status === 'todo');
 
-  if (req.kind === 'disambiguate_do_it') {
-    return await handleDisambiguateDoIt(running, [...todo, ...backlog], reply);
-  }
-
-  if (req.kind === 'auto_pick') {
-    const candidates = [...todo, ...backlog];
-    if (candidates.length === 0) {
-      if (running.length > 0) {
-        await reply(`Active run${running.length === 1 ? '' : 's'}: ${running.map((r) => `\`${r.id}\` ("${r.title}")`).join('; ')}. There are no additional To Do or backlog tasks ready to pick right now.`);
-      } else {
-        await reply('Nothing was queued — there are no To Do or backlog tasks ready to pick right now.');
-      }
-      return { launched: false };
-    }
-    // Prefer queued To Do tasks first, then concrete blockers/fixes over generic ideation proposals
-    const score = (t: BoardTask): number => {
-      const hay = `${t.title} ${t.description ?? ''}`.toLowerCase();
-      let s = t.status === 'todo' ? 100 : 0;
-      if (/\b(?:tsconfig|typescript|tsc\b|build\s+error|blocker|typecheck)\b/.test(hay)) s += 30;
-      else if (/\b(?:fix|bug|error|broken|crash|test|guard)\b/.test(hay)) s += 20;
-      else if (/\b(?:ideation|propos)\b/.test(hay)) s += 10;
-      return s;
-    };
-    const [target] = [...candidates].sort((a, b) => score(b) - score(a));
-    rememberThreadTask(threadKey, target.id, target.title, options.now);
-    const res = tryLaunchTask(board, target);
-    await reply(res.text, res.ok ? res.markdown : undefined);
-    return res.ok ? { launched: true, taskId: target.id, initiativeId: res.initiativeId } : { launched: false, taskId: target.id };
-  }
-
-  if (req.kind === 'run_backlog') {
-    if (backlog.length === 0) {
-      if (todo.length === 1) {
-        await reply(`The backlog is empty, but there is 1 task in To Do: ${todo[0].id} ("${todo[0].title}"). Say "run ${todo[0].id}" to start it.`);
-      } else {
-        await reply('There are no tasks in the backlog right now.');
-      }
-      return { launched: false };
-    }
-    if (backlog.length === 1 || req.pickFirst) {
-      const target = backlog[0];
-      rememberThreadTask(threadKey, target.id, target.title, options.now);
-      const res = tryLaunchTask(board, target);
-      await reply(res.text, res.ok ? res.markdown : undefined);
-      return res.ok ? { launched: true, taskId: target.id, initiativeId: res.initiativeId } : { launched: false, taskId: target.id };
-    }
-    const view = formatBacklogList(backlog);
-    await reply(view.text, view.markdown);
-    return { launched: false };
-  }
-
-  // execute_latest: check thread's most recently created/reused task first, then prior assistant TASK-... recommendation
-  const recent = getRecentThreadTask(threadKey, options.now);
-  const assistantMentionedId = !recent && options.lastAssistant
-    ? /\b(TASK-[A-Z0-9]{3,})\b/.exec(options.lastAssistant)?.[1]?.toUpperCase()
-    : undefined;
-  const candidateTaskId = recent?.taskId ?? assistantMentionedId;
-  if (candidateTaskId) {
-    try {
-      const task = board.get(candidateTaskId);
-      if (CLAIMABLE_STATUSES.has(task.status)) {
-        rememberThreadTask(threadKey, task.id, task.title, options.now);
-        const res = tryLaunchTask(board, task);
-        await reply(res.text, res.ok ? res.markdown : undefined);
-        return res.ok ? { launched: true, taskId: task.id, initiativeId: res.initiativeId } : { launched: false, taskId: task.id };
-      }
-      await reply(`Task ${task.id} ("${task.title}") is currently ${task.status} and cannot be started again.`);
-      return { launched: false, taskId: task.id };
-    } catch {
-      // Task no longer exists; fall through to board lookup
-    }
-  }
-
-  // Fall back to a single claimable task on the board
-  const claimable = [...todo, ...backlog];
-  if (claimable.length === 1) {
-    const target = claimable[0];
-    rememberThreadTask(threadKey, target.id, target.title, options.now);
-    const res = tryLaunchTask(board, target);
-    await reply(res.text, res.ok ? res.markdown : undefined);
-    return res.ok ? { launched: true, taskId: target.id, initiativeId: res.initiativeId } : { launched: false, taskId: target.id };
-  }
-  if (claimable.length > 1) {
-    const view = formatBacklogList(claimable);
-    await reply(view.text, view.markdown);
-    return { launched: false };
-  }
-
-  if (running.length > 0) {
-    await reply(`Active run${running.length === 1 ? '' : 's'}: ${running.map((r) => `\`${r.id}\` ("${r.title}")`).join('; ')}. There are no additional queued or backlog tasks ready to execute right now.`);
-  } else {
-    await reply('There are no queued or backlog tasks ready to execute right now.');
-  }
-  return { launched: false };
+  if (req.kind === 'disambiguate_do_it') return handleDisambiguateDoIt(running, [...todo, ...backlog], reply);
+  if (req.kind === 'auto_pick') return handleAutoPick(board, running, [...todo, ...backlog], options);
+  if (req.kind === 'run_backlog') return handleRunBacklog(board, backlog, todo, req.pickFirst, options);
+  return handleExecuteLatest(board, running, [...todo, ...backlog], options);
 }
 
 /** Handles reusing an existing duplicate board task (optionally launching it immediately). */

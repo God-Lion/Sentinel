@@ -41,6 +41,10 @@ export interface GitHubListenerConfig {
   branch?: string;
   enablePrReview?: boolean;
   enableIssueTriage?: boolean;
+  /** GitHub REST API base URL (default `https://api.github.com`). */
+  apiBaseUrl?: string;
+  /** Optional injected fetch for tests or custom egress proxy. */
+  fetch?: typeof fetch;
 }
 
 export interface GitHubEventPayload {
@@ -80,10 +84,14 @@ export interface EmailPollerConfig {
   port?: number;
   user?: string;
   password?: string;
+  tls?: boolean;
+  mailbox?: string;
   pollIntervalMs?: number;
   filterKeywords?: string[];
   autoTriage?: boolean;
   mock?: boolean;
+  /** Injectable IMAP/mail client (defaults to `ImapInboundClient` when `host` is set). */
+  inboundClient?: { fetchUnread(config: EmailPollerConfig): Promise<EmailMessage[]> };
 }
 
 export type HealthStatus = 'HEALTHY' | 'DEGRADED' | 'UNHEALTHY';

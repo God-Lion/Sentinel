@@ -60,7 +60,7 @@ describe('Phase 0 Integrity & No-Silent-Mocks', () => {
       expect(approved.status).toBe('APPROVED');
       expect(approved.metadata?.lastUpdatedBy).toBe('bob');
     } finally {
-      await mgr.bulkDeleteProposals([proposal.id]);
+      await mgr.bulkDeleteProposals([proposal.id], 'alice');
     }
   });
 });

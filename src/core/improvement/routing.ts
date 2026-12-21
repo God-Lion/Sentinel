@@ -130,6 +130,48 @@ export interface RoutingCheck {
   proposed: string;
 }
 
+function validateEscalations(was: Doc, now: Doc, errors: string[], warnings: string[]): void {
+  const wasEscalations: unknown[] = Array.isArray(was.escalations) ? was.escalations : [];
+  const nowEscalations: unknown[] = Array.isArray(now.escalations) ? now.escalations : [];
+  const remaining = nowEscalations.map(canonical);
+  for (const [i, escalation] of wasEscalations.entries()) {
+    const at = remaining.indexOf(canonical(escalation));
+    if (at < 0) errors.push(`it removes or changes escalation ${i + 1} ("${String((escalation as Doc)?.reason ?? '').slice(0, 60)}"); escalations may only be added`);
+    else remaining.splice(at, 1);
+  }
+  if (remaining.length > 0) warnings.push(`it adds ${remaining.length} escalation(s)`);
+}
+
+function validateArchetypes(was: Doc, now: Doc, errors: string[], warnings: string[]): void {
+  const wasArchetypes = isMap(was.archetypes) ? was.archetypes : {};
+  const nowArchetypes = isMap(now.archetypes) ? now.archetypes : {};
+  for (const id of Object.keys(wasArchetypes)) if (!(id in nowArchetypes)) errors.push(`it removes archetype ${id}`);
+  for (const id of Object.keys(nowArchetypes)) if (!(id in wasArchetypes)) errors.push(`it adds archetype ${id}; archetypes cannot be added`);
+  for (const [id, archetype] of Object.entries<any>(wasArchetypes)) {
+    const next = nowArchetypes[id];
+    if (!isMap(next)) continue;
+    if (canonical(archetype?.approval) !== canonical(next.approval)) errors.push(`it changes the approval rule of ${id}`);
+    const stages: Doc = isMap(archetype?.stages) ? archetype.stages : {};
+    const nextStages: Doc = isMap(next.stages) ? next.stages : {};
+    for (const [stage, on] of Object.entries(stages)) {
+      if (!(stage in nextStages)) errors.push(`it removes stage ${stage} from ${id}`);
+      else if (canonical(on) !== canonical(nextStages[stage]) && nextStages[stage] !== true) errors.push(`it weakens stage ${stage} of ${id} (stages may only be added or switched on)`);
+    }
+    for (const stage of Object.keys(nextStages)) if (!(stage in stages)) warnings.push(`it adds stage ${stage} to ${id}`);
+  }
+}
+
+function validatePatterns(was: Doc, now: Doc, errors: string[], warnings: string[]): void {
+  const wasPatterns: Doc = isMap(was.patterns) ? was.patterns : {};
+  const nowPatterns: Doc = isMap(now.patterns) ? now.patterns : {};
+  for (const [name, source] of Object.entries(nowPatterns)) {
+    if (wasPatterns[name] === source) continue;
+    const problem = typeof source === 'string' ? unsafePattern(source) : 'must be a regular expression string';
+    if (problem) errors.push(`pattern ${name} ${problem}`);
+  }
+  for (const name of Object.keys(wasPatterns)) if (!(name in nowPatterns)) warnings.push(`it removes pattern ${name}`);
+}
+
 export function validateRoutingProposal(check: RoutingCheck): RoutingValidation {
   const errors: string[] = [];
   const warnings: string[] = [];
@@ -180,44 +222,9 @@ export function validateRoutingProposal(check: RoutingCheck): RoutingValidation 
     if (canonical(was[key]) !== canonical(now[key])) errors.push(`routing.${key} must not change`);
   }
 
-  // Escalations: every existing one stays as it is; new ones may be added
-  const wasEscalations: unknown[] = Array.isArray(was.escalations) ? was.escalations : [];
-  const nowEscalations: unknown[] = Array.isArray(now.escalations) ? now.escalations : [];
-  const remaining = nowEscalations.map(canonical);
-  for (const [i, escalation] of wasEscalations.entries()) {
-    const at = remaining.indexOf(canonical(escalation));
-    if (at < 0) errors.push(`it removes or changes escalation ${i + 1} ("${String((escalation as Doc)?.reason ?? '').slice(0, 60)}"); escalations may only be added`);
-    else remaining.splice(at, 1);
-  }
-  if (remaining.length > 0) warnings.push(`it adds ${remaining.length} escalation(s)`);
-
-  // Archetypes: the same set, the same approval rule, stages only added or switched on
-  const wasArchetypes = isMap(was.archetypes) ? was.archetypes : {};
-  const nowArchetypes = isMap(now.archetypes) ? now.archetypes : {};
-  for (const id of Object.keys(wasArchetypes)) if (!(id in nowArchetypes)) errors.push(`it removes archetype ${id}`);
-  for (const id of Object.keys(nowArchetypes)) if (!(id in wasArchetypes)) errors.push(`it adds archetype ${id}; archetypes cannot be added`);
-  for (const [id, archetype] of Object.entries<any>(wasArchetypes)) {
-    const next = nowArchetypes[id];
-    if (!isMap(next)) continue;
-    if (canonical(archetype?.approval) !== canonical(next.approval)) errors.push(`it changes the approval rule of ${id}`);
-    const stages: Doc = isMap(archetype?.stages) ? archetype.stages : {};
-    const nextStages: Doc = isMap(next.stages) ? next.stages : {};
-    for (const [stage, on] of Object.entries(stages)) {
-      if (!(stage in nextStages)) errors.push(`it removes stage ${stage} from ${id}`);
-      else if (canonical(on) !== canonical(nextStages[stage]) && nextStages[stage] !== true) errors.push(`it weakens stage ${stage} of ${id} (stages may only be added or switched on)`);
-    }
-    for (const stage of Object.keys(nextStages)) if (!(stage in stages)) warnings.push(`it adds stage ${stage} to ${id}`);
-  }
-
-  // Patterns: a new or changed expression must be safe to run on every request
-  const wasPatterns: Doc = isMap(was.patterns) ? was.patterns : {};
-  const nowPatterns: Doc = isMap(now.patterns) ? now.patterns : {};
-  for (const [name, source] of Object.entries(nowPatterns)) {
-    if (wasPatterns[name] === source) continue;
-    const problem = typeof source === 'string' ? unsafePattern(source) : 'must be a regular expression string';
-    if (problem) errors.push(`pattern ${name} ${problem}`);
-  }
-  for (const name of Object.keys(wasPatterns)) if (!(name in nowPatterns)) warnings.push(`it removes pattern ${name}`);
+  validateEscalations(was, now, errors, warnings);
+  validateArchetypes(was, now, errors, warnings);
+  validatePatterns(was, now, errors, warnings);
 
   if (canonical(was.rules) !== canonical(now.rules)) warnings.push('it changes the routing rules');
   if (canonical(was.features) !== canonical(now.features)) warnings.push('it changes the routing features');

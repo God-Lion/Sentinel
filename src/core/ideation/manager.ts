@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Proposal, ProposalStatus, ProposalRequest, IdeationManager } from './types';
 import { ProposalRepository } from './repository/proposal.repository';
 import { validateProposal } from './validation/schema';
@@ -10,17 +11,17 @@ export class IdeationManagerImpl implements IdeationManager {
   }
 
   async submitProposal(request: ProposalRequest): Promise<Proposal> {
-    const { isValid, errors } = validateProposal(request);
+    const { isValid, errors, sanitized } = validateProposal(request);
     if (!isValid) {
       throw new Error(`Validation failed: ${errors.join(', ')}`);
     }
 
     const proposal: Proposal = {
-      id: `${Date.now()}-${Math.random().toString(36).substring(2, 15)}`,
-      title: request.title,
-      content: request.content,
+      id: `${Date.now()}-${randomUUID()}`,
+      title: sanitized.title,
+      content: sanitized.content,
       status: 'DRAFT' as ProposalStatus,
-      submittedBy: request.submittedBy,
+      submittedBy: sanitized.submittedBy,
       createdAt: new Date(),
       updatedAt: new Date(),
       metadata: request.metadata,
@@ -69,7 +70,23 @@ export class IdeationManagerImpl implements IdeationManager {
     return proposals;
   }
 
-  async bulkDeleteProposals(ids: string[]): Promise<void> {
-    await this.repository.bulkDelete(ids);
+  async bulkDeleteProposals(ids: string[], userId: string, options?: { isAdmin?: boolean }): Promise<void> {
+    const actor = userId?.trim();
+    if (!actor) {
+      throw new Error('Unauthorized: userId is required to delete proposals');
+    }
+
+    const authorizedIds: string[] = [];
+    for (const id of ids) {
+      const proposal = await this.repository.findById(id);
+      if (!proposal) continue;
+      const owner = proposal.submittedBy?.trim();
+      if (!options?.isAdmin && owner && owner !== actor) {
+        throw new Error(`Forbidden: user "${actor}" does not own proposal "${id}"`);
+      }
+      authorizedIds.push(id);
+    }
+
+    await this.repository.bulkDelete(authorizedIds);
   }
 }

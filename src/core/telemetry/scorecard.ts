@@ -67,20 +67,25 @@ function percentile(sorted: number[], p: number): number | null {
   return Math.round(sorted[idx]!);
 }
 
-/** Computes the 3-metric scorecard and per-archetype latency/retry telemetry over a rolling window. */
-export function computeRunScorecard(
-  traces: readonly RunTrace[],
-  runs: readonly ScorecardRunInput[],
-  window = 20
-): RunScorecard {
+interface ArchetypeBucket {
+  runs: number;
+  passed: number;
+  firstPassPassed: number;
+  retriedRuns: number;
+  totalAttempts: number;
+  durations: number[];
+}
+
+function aggregateRunMetrics(runs: readonly ScorecardRunInput[], window: number): {
+  passed: number;
+  firstPassPassed: number;
+  evaluated: number;
+  byArchetype: ArchetypeTelemetry[];
+} {
   const evaluatedRuns = runs.filter((r) => !EXCLUDED_STATUSES.has(r.status)).slice(0, window);
   let passed = 0;
   let firstPassPassed = 0;
-
-  const archetypeBuckets = new Map<
-    string,
-    { runs: number; passed: number; firstPassPassed: number; retriedRuns: number; totalAttempts: number; durations: number[] }
-  >();
+  const archetypeBuckets = new Map<string, ArchetypeBucket>();
 
   for (const r of evaluatedRuns) {
     const ok = r.gatePassed === true || (r.gatePassed === undefined && (r.status === 'EXECUTED_SUCCESSFULLY' || r.status === 'completed'));
@@ -107,7 +112,6 @@ export function computeRunScorecard(
       bucket.durations.push(r.durationMs);
     }
   }
-  const evaluated = evaluatedRuns.length;
 
   const byArchetype: ArchetypeTelemetry[] = [...archetypeBuckets.entries()]
     .map(([archetype, b]) => {
@@ -128,6 +132,17 @@ export function computeRunScorecard(
     })
     .sort((a, b) => b.runs - a.runs || a.archetype.localeCompare(b.archetype));
 
+  return { passed, firstPassPassed, evaluated: evaluatedRuns.length, byArchetype };
+}
+
+function aggregateSpanMetrics(traces: readonly RunTrace[], window: number): {
+  totalCalls: number;
+  failedCalls: number;
+  repeatedCalls: number;
+  agentDurations: number[];
+  cachedNodes: number;
+  totalNodes: number;
+} {
   let totalCalls = 0;
   let failedCalls = 0;
   let repeatedCalls = 0;
@@ -162,8 +177,18 @@ export function computeRunScorecard(
       }
     }
   }
-
   agentDurations.sort((a, b) => a - b);
+  return { totalCalls, failedCalls, repeatedCalls, agentDurations, cachedNodes, totalNodes };
+}
+
+/** Computes the 3-metric scorecard and per-archetype latency/retry telemetry over a rolling window. */
+export function computeRunScorecard(
+  traces: readonly RunTrace[],
+  runs: readonly ScorecardRunInput[],
+  window = 20
+): RunScorecard {
+  const { passed, firstPassPassed, evaluated, byArchetype } = aggregateRunMetrics(runs, window);
+  const { totalCalls, failedCalls, repeatedCalls, agentDurations, cachedNodes, totalNodes } = aggregateSpanMetrics(traces, window);
   const wasted = Math.min(totalCalls, failedCalls + repeatedCalls);
 
   return {

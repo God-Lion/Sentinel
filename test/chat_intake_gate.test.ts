@@ -133,7 +133,7 @@ describe('Chat Intake Gate (Analyze -> Clarify -> Scope -> Board Task)', () => {
   });
 
   it('supports multi-turn refinement, explicit confirm, cancel, and /clear without duplicate board tasks', async () => {
-    const adapter = new WebhookAdapter();
+    const adapter = new WebhookAdapter({ allowUnsigned: true });
     const gateway = new ChannelGateway({
       adapters: [adapter],
       board,
@@ -184,7 +184,7 @@ describe('Chat Intake Gate (Analyze -> Clarify -> Scope -> Board Task)', () => {
   });
 
   it('answers read-only status commands without dropping a pending intake draft', async () => {
-    const adapter = new WebhookAdapter();
+    const adapter = new WebhookAdapter({ allowUnsigned: true });
     const gateway = new ChannelGateway({
       adapters: [adapter],
       board,
@@ -229,7 +229,7 @@ describe('Chat Intake Gate (Analyze -> Clarify -> Scope -> Board Task)', () => {
       contextFor: () => ({ trace_id: 'trace-ambig' }),
     } as any);
 
-    const adapter = new WebhookAdapter();
+    const adapter = new WebhookAdapter({ allowUnsigned: true });
     const gateway = new ChannelGateway({
       adapters: [adapter],
       board,
@@ -348,7 +348,7 @@ describe('Chat Intake Gate (Analyze -> Clarify -> Scope -> Board Task)', () => {
     ];
 
     // 1. Without a classifier on WebhookAdapter (previously fell through to initiativeAction)
-    const webhook = new WebhookAdapter();
+    const webhook = new WebhookAdapter({ allowUnsigned: true });
     const webhookGateway = new ChannelGateway({
       adapters: [webhook],
       board,

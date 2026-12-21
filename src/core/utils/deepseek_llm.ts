@@ -665,64 +665,80 @@ export class DeepSeekLlm extends BaseLlm {
       }
       return { ...r, customMetadata: { ...existing, provider: this.provider, prefixHash } } as LlmResponse;
     };
-    const toolSchemas = new Map<string, ToolJsonSchema>();
-    for (const t of tools ?? []) {
-      if (t?.function?.name && t.function.parameters) {
-        toolSchemas.set(t.function.name, t.function.parameters as ToolJsonSchema);
-      }
-    }
+    const toolSchemas = buildToolSchemaMap(tools);
     if (streaming && res.body) {
       for await (const r of readChatStream(res.body, Date.now, abortSignal, toolSchemas)) yield tag(r);
       return;
     }
     const data: any = await res.json();
     let finalResp = completion(data.choices?.[0]?.message ?? {}, data.usage, toolSchemas);
-    const repairFailures = (finalResp as any)?.customMetadata?.toolRepairFailures as
-      | Array<{ tool: string; errors: string[] }>
-      | undefined;
-    if (local && repairFailures && repairFailures.length > 0) {
-      const summary = repairFailures.map((f) => `${f.tool}: ${f.errors.join('; ')}`).join(' | ');
-      console.warn(`[ToolRepair] Schema validation failed (${summary}); running 1 focused schema-correction pass...`);
-      const correctionMsgs = [
-        ...messages,
-        {
-          role: 'user',
-          content: `Your previous tool call had invalid JSON/schema arguments (${summary}). Re-emit the tool call with strict valid JSON matching all required parameters.`,
-        },
-      ];
-      try {
-        const retryRes = await postChat(this.baseUrl, key, makeBody(correctionMsgs, true), abortSignal);
-        if (retryRes.ok) {
-          const retryData: any = await retryRes.json();
-          const retryResp = completion(retryData.choices?.[0]?.message ?? {}, retryData.usage, toolSchemas);
-          const stillFailing = (retryResp as any)?.customMetadata?.toolRepairFailures as unknown[] | undefined;
-          if (!stillFailing || stillFailing.length === 0) {
-            finalResp = retryResp;
-          } else {
-            const fallback = localToolCallFallback(this.baseUrl);
-            if (fallback && (fallback.model !== this.model || fallback.baseUrl !== this.baseUrl)) {
-              console.warn(`[ToolRepair] Repair failed twice on ${this.model}; escalating tool call to ${fallback.model}`);
-              const fbRes = await postChat(
-                fallback.baseUrl,
-                key,
-                makeBody(correctionMsgs, false, false, false, fallback.model),
-                abortSignal
-              );
-              if (fbRes.ok) {
-                const fbData: any = await fbRes.json();
-                finalResp = completion(fbData.choices?.[0]?.message ?? {}, fbData.usage, toolSchemas);
-              }
-            }
-          }
-        }
-      } catch (err) {
-        if (abortSignal?.aborted) throw err;
-      }
+    if (local) {
+      finalResp = await this.repairToolCallIfNeeded(finalResp, messages, key, makeBody, toolSchemas, abortSignal);
     }
     yield tag(finalResp);
+  }
+
+  private async repairToolCallIfNeeded(
+    initialResp: LlmResponse,
+    messages: any[],
+    key: string,
+    makeBody: (msgs: any[], retry?: boolean, aggressive?: boolean, dropTools?: boolean, model?: string) => any,
+    toolSchemas: Map<string, ToolJsonSchema>,
+    abortSignal?: AbortSignal
+  ): Promise<LlmResponse> {
+    const repairFailures = (initialResp as any)?.customMetadata?.toolRepairFailures as
+      | Array<{ tool: string; errors: string[] }>
+      | undefined;
+    if (!repairFailures || repairFailures.length === 0) return initialResp;
+
+    const summary = repairFailures.map((f) => `${f.tool}: ${f.errors.join('; ')}`).join(' | ');
+    console.warn(`[ToolRepair] Schema validation failed (${summary}); running 1 focused schema-correction pass...`);
+    const correctionMsgs = [
+      ...messages,
+      {
+        role: 'user',
+        content: `Your previous tool call had invalid JSON/schema arguments (${summary}). Re-emit the tool call with strict valid JSON matching all required parameters.`,
+      },
+    ];
+    try {
+      const retryRes = await postChat(this.baseUrl, key, makeBody(correctionMsgs, true), abortSignal);
+      if (!retryRes.ok) return initialResp;
+      const retryData: any = await retryRes.json();
+      const retryResp = completion(retryData.choices?.[0]?.message ?? {}, retryData.usage, toolSchemas);
+      const stillFailing = (retryResp as any)?.customMetadata?.toolRepairFailures as unknown[] | undefined;
+      if (!stillFailing || stillFailing.length === 0) return retryResp;
+
+      const fallback = localToolCallFallback(this.baseUrl);
+      if (fallback && (fallback.model !== this.model || fallback.baseUrl !== this.baseUrl)) {
+        console.warn(`[ToolRepair] Repair failed twice on ${this.model}; escalating tool call to ${fallback.model}`);
+        const fbRes = await postChat(
+          fallback.baseUrl,
+          key,
+          makeBody(correctionMsgs, false, false, false, fallback.model),
+          abortSignal
+        );
+        if (fbRes.ok) {
+          const fbData: any = await fbRes.json();
+          return completion(fbData.choices?.[0]?.message ?? {}, fbData.usage, toolSchemas);
+        }
+      }
+    } catch (err) {
+      if (abortSignal?.aborted) throw err;
+    }
+    return initialResp;
   }
 
   async connect(_req: LlmRequest): Promise<BaseLlmConnection> {
     throw new Error('DeepSeekLlm does not support live connections');
   }
+}
+
+function buildToolSchemaMap(tools?: any[]): Map<string, ToolJsonSchema> {
+  const toolSchemas = new Map<string, ToolJsonSchema>();
+  for (const t of tools ?? []) {
+    if (t?.function?.name && t.function.parameters) {
+      toolSchemas.set(t.function.name, t.function.parameters as ToolJsonSchema);
+    }
+  }
+  return toolSchemas;
 }

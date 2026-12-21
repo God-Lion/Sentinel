@@ -238,7 +238,7 @@ describe('Tier-1 intent classifier (local SLM)', () => {
         run: vi.fn(),
         decide: vi.fn(),
       };
-      const adapter = new WebhookAdapter();
+      const adapter = new WebhookAdapter({ allowUnsigned: true });
       const gateway = new ChannelGateway({ adapters: [adapter], board: board as any, defaultApp: 'godlion', intentClassifier: classifier, log: () => {} });
       return { board, adapter, gateway };
     };

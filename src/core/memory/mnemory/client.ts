@@ -14,6 +14,7 @@ import { telemetryPipeline } from '../../telemetry/event_stream.js';
 import { sanitizeLogValue } from '../../telemetry/log_sanitizer.js';
 import { getMnemoryEngine, peekMnemoryEngine, MNEMORY_ENGINE_USER } from './engine.js';
 import { normalizeStoreArtifactInput, findDedupeArtifact, buildArtifactRecord } from './artifact_helpers.js';
+import { MemoryTokenIndex, findCompactionMergePairs } from './token_index.js';
 
 /** Share of words two texts have in common (the proxy `remember` uses to treat two entries as the same fact). */
 export function wordOverlap(a: string, b: string): number {
@@ -90,6 +91,7 @@ export class MnemoryClient {
   private config: MnemoryServerConfig;
   private localStore = new DurableMap<MnemoryEntry>();
   private artifactStore = new DurableMap<MnemoryArtifact>();
+  private tokenIndex = new MemoryTokenIndex();
   private isLiveConnected: boolean = false;
   private lastHealthCheckTime: number = 0;
 
@@ -115,6 +117,7 @@ export class MnemoryClient {
     if (!store) return;
     this.localStore.attach(store.entrySink(), store.loadEntries());
     this.artifactStore.attach(store.artifactSink(), store.loadArtifacts());
+    this.tokenIndex.rebuild(this.localStore.values());
   }
 
   /** What this client can promise: whether memories outlive the process, and what it holds. */
@@ -190,22 +193,9 @@ export class MnemoryClient {
       throw new Error('Mnemory Security Violation: Potential prompt injection detected in memory payload.');
     }
 
-    // Contradiction resolution & Deduplication
-    let targetEntry: MnemoryEntry | undefined;
-    for (const [_, entry] of this.localStore.entries()) {
-      if (entry.agentId === agentId && entry.category === category) {
-        // Simple semantic similarity proxy: high word overlap
-        const wordsA = new Set(cleanContent.toLowerCase().split(/\s+/));
-        const wordsB = new Set(entry.content.toLowerCase().split(/\s+/));
-        const intersection = [...wordsA].filter((w) => wordsB.has(w)).length;
-        const overlap = intersection / Math.max(wordsA.size, wordsB.size);
-
-        if (overlap > 0.65) {
-          targetEntry = entry;
-          break;
-        }
-      }
-    }
+    // Contradiction resolution & Deduplication via inverted token index
+    const matchId = this.tokenIndex.findOverlappingId(agentId, category, cleanContent, 0.65);
+    const targetEntry = matchId ? this.localStore.get(matchId) : undefined;
 
     const now = new Date().toISOString();
     let result: MnemoryEntry;
@@ -219,6 +209,7 @@ export class MnemoryClient {
         targetEntry.metadata = { ...targetEntry.metadata, ...input.metadata };
       }
       this.localStore.save(targetEntry.id);
+      this.tokenIndex.index(targetEntry);
       result = { ...targetEntry, metadata: { ...targetEntry.metadata } };
     } else {
       const id = `mem-${Math.random().toString(36).substring(2, 9)}`;
@@ -234,6 +225,7 @@ export class MnemoryClient {
         updatedAt: now,
       };
       this.localStore.set(id, storedEntry);
+      this.tokenIndex.index(storedEntry);
       result = { ...storedEntry, metadata: { ...storedEntry.metadata } };
     }
 
@@ -474,24 +466,22 @@ export class MnemoryClient {
 
     let merged = 0;
     const gone = new Set<string>();
-    for (let i = 0; i < old.length; i++) {
+    const pairs = findCompactionMergePairs(old, similarity, options.signal);
+    for (const [i, j] of pairs) {
       if (options.signal?.aborted) break;
       const a = old[i];
-      if (gone.has(a.id)) continue;
-      for (let j = i + 1; j < old.length; j++) {
-        const b = old[j];
-        if (gone.has(b.id) || b.category !== a.category || wordOverlap(a.content, b.content) < similarity) continue;
-        // The more trusted one stays (the newer, on a tie); the other is folded into it
-        const [keep, drop] = a.confidence > b.confidence ? [a, b] : [b, a];
-        keep.memoryLayer = 'consolidated';
-        const absorbed = Array.isArray(keep.metadata.absorbed) ? (keep.metadata.absorbed as string[]) : [];
-        keep.metadata = { ...keep.metadata, absorbed: [...absorbed, drop.id].slice(-20), absorbedAgents: [...new Set([...((keep.metadata.absorbedAgents as string[]) ?? []), keep.agentId, drop.agentId])] };
-        this.localStore.save(keep.id);
-        this.localStore.delete(drop.id);
-        gone.add(drop.id);
-        merged++;
-        if (drop === a) break;
-      }
+      const b = old[j];
+      if (gone.has(a.id) || gone.has(b.id)) continue;
+      // The more trusted one stays (the newer, on a tie); the other is folded into it
+      const [keep, drop] = a.confidence > b.confidence ? [a, b] : [b, a];
+      keep.memoryLayer = 'consolidated';
+      const absorbed = Array.isArray(keep.metadata.absorbed) ? (keep.metadata.absorbed as string[]) : [];
+      keep.metadata = { ...keep.metadata, absorbed: [...absorbed, drop.id].slice(-20), absorbedAgents: [...new Set([...((keep.metadata.absorbedAgents as string[]) ?? []), keep.agentId, drop.agentId])] };
+      this.localStore.save(keep.id);
+      this.localStore.delete(drop.id);
+      this.tokenIndex.remove(drop.id);
+      gone.add(drop.id);
+      merged++;
     }
 
     let evicted = 0;
@@ -503,6 +493,7 @@ export class MnemoryClient {
       for (const victim of victims) {
         if (over-- <= 0) break;
         this.localStore.delete(victim.id);
+        this.tokenIndex.remove(victim.id);
         evicted++;
       }
     }
@@ -513,6 +504,7 @@ export class MnemoryClient {
    * Deletes a memory by ID.
    */
   public async deleteMemory(id: string): Promise<boolean> {
+    this.tokenIndex.remove(id);
     return this.localStore.delete(id);
   }
 
@@ -520,7 +512,9 @@ export class MnemoryClient {
    * Directly upserts a memory entry preserving its ID, timestamps, and metadata (used by snapshot import).
    */
   public putMemoryEntry(entry: MnemoryEntry): void {
-    this.localStore.set(entry.id, { ...entry, metadata: { ...(entry.metadata ?? {}) } });
+    const copy = { ...entry, metadata: { ...(entry.metadata ?? {}) } };
+    this.localStore.set(entry.id, copy);
+    this.tokenIndex.index(copy);
   }
 
   /**
@@ -570,6 +564,7 @@ export class MnemoryClient {
     const removed = { memories: this.localStore.size, artifacts: this.artifactStore.size };
     this.localStore.clear();
     this.artifactStore.clear();
+    this.tokenIndex.clear();
     return removed;
   }
 

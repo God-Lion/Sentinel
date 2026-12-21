@@ -25,6 +25,8 @@ prompt-injection corpus.
 
 | Where | What |
 |---|---|
+| `src/core/kernel/` | Microkernel + Lego Brick runtime: topological boot, capability/egress guard, and composable kits (`minimal`, `headless`, `full`, `daemon`). |
+| `src/core/memory/` | Cognitive memory & Hippocampus bus: in-process Mnemory engine with SQLite FTS5 + `int8`-quantized hybrid vector search (`vectors.db`) and local artifact/lesson stores. |
 | `src/core/pipelines/` | The workflow engine: it interprets a profile's `pipeline.yaml` (stages, routing, `repeat` loops, approval gates). Knows nothing about what a workflow is for. [README](src/core/pipelines/README.md) |
 | `src/profiles/godlion/`, `src/profiles/serafort/`, `src/profiles/assistant/` | The built-in profiles (an engineering team; an enterprise one with executive sign-off; Seraph, the personal assistant). Built-in profiles are read-only in the UI; yours go in `profiles/`. |
 | `src/core/app/` | The application layer: builds a profile into something runnable (agents, host operations, quality gate, schemas). |
@@ -70,7 +72,7 @@ history, proposals, routine cooldowns), `lessons.db`, `memory.db` (what the agen
 
 ## Known limits
 
-- The Mnemory server is only probed for health; the agents' memory is the local `memory.db`, not that server.
+- Mnemory runs fully in-process by default using SQLite FTS5 + `int8`-quantized dense hybrid vector search (`db/vectors.db` + `db/memory.db`); an external Qdrant server is optional (`QDRANT_HOST`).
 - The self-improvement loop (agents proposing prompt changes) has been built and tested with stubbed models but has not yet produced a
   proposal from a live run.
 - A run that fails its quality gate because a database is down is reported failed and rolled back (it stops early now, but there is no

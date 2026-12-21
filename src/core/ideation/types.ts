@@ -22,5 +22,5 @@ export interface IdeationManager {
   submitProposal(request: ProposalRequest): Promise<Proposal>;
   updateProposalStatus(id: string, status: ProposalStatus, userId: string): Promise<Proposal>;
   listProposals(status?: ProposalStatus): Promise<Proposal[]>;
-  bulkDeleteProposals(ids: string[]): Promise<void>;
+  bulkDeleteProposals(ids: string[], userId: string, options?: { isAdmin?: boolean }): Promise<void>;
 }
