@@ -27,6 +27,30 @@ export interface WebhookAdapterOptions {
 const DEFAULT_IDEMPOTENCY_TTL_MS = 15 * 60_000;
 const MAX_IDEMPOTENCY_KEYS = 2_000;
 
+function extractWebhookText(body: unknown, b: Record<string, unknown>): string {
+  if (typeof b.text === 'string' && b.text) return b.text;
+  if (typeof b.message === 'string' && b.message) return b.message;
+  if (typeof b.prompt === 'string' && b.prompt) return b.prompt;
+  return typeof body === 'string' ? body : '';
+}
+
+function classifyWebhookCommand(b: Record<string, unknown>, hasSecret: boolean) {
+  const rawSource = b.commandSource;
+  const isSuppressedSource =
+    rawSource === 'external_artifact' || rawSource === 'internal_digest' || rawSource === 'quoted_reply';
+  const commandSource: CommandSource = isSuppressedSource ? rawSource : 'webhook';
+  const commandInterpretationSuppressed = b.commandInterpretationSuppressed === true || isSuppressedSource;
+  const trustTier = resolveTrustTier(commandSource === 'external_artifact' || !hasSecret ? 'external_artifact' : 'webhook');
+  return { commandSource, commandInterpretationSuppressed, trustTier };
+}
+
+function resolveWebhookKind(b: Record<string, unknown>, text: string): MessageKind {
+  if (b.kind === 'voice' || b.kind === 'image' || b.kind === 'file' || b.kind === 'command') {
+    return b.kind;
+  }
+  return text.trim().startsWith('/') ? 'command' : 'text';
+}
+
 export class WebhookAdapter implements ChannelAdapter {
   readonly id = 'webhook' as const;
   readonly name = 'Inbound / Outbound Webhook';
@@ -168,25 +192,9 @@ export class WebhookAdapter implements ChannelAdapter {
     }
 
     const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
-    const text =
-      (typeof b.text === 'string' && b.text) ||
-      (typeof b.message === 'string' && b.message) ||
-      (typeof b.prompt === 'string' && b.prompt) ||
-      (typeof body === 'string' ? body : '');
-
-    const rawSource = b.commandSource;
-    const isSuppressedSource =
-      rawSource === 'external_artifact' || rawSource === 'internal_digest' || rawSource === 'quoted_reply';
-    const commandSource: CommandSource = isSuppressedSource ? rawSource : 'webhook';
-    const commandInterpretationSuppressed = b.commandInterpretationSuppressed === true || isSuppressedSource;
-    const trustTier = resolveTrustTier(commandSource === 'external_artifact' || !this.secret ? 'external_artifact' : 'webhook');
-
-    const kind: MessageKind =
-      b.kind === 'voice' || b.kind === 'image' || b.kind === 'file' || b.kind === 'command'
-        ? b.kind
-        : text.trim().startsWith('/')
-          ? 'command'
-          : 'text';
+    const text = extractWebhookText(body, b);
+    const { commandSource, commandInterpretationSuppressed, trustTier } = classifyWebhookCommand(b, Boolean(this.secret));
+    const kind = resolveWebhookKind(b, text);
 
     await this.onMessage({
       channel: 'webhook',

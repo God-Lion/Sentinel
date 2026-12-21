@@ -53,117 +53,93 @@ function formatStatusVitals(): string {
   ].join('\n');
 }
 
+const HELP_MESSAGE = [
+  '🤖 *Agent Pipeline — Registered Commands*',
+  '',
+  '• `/help` — Prints registered commands (/help, /status, /slm, /task, /clear)',
+  '• `/status` — Returns current server vitals, active run IDs, and Autopilot state',
+  '• `/slm` — Queries SLM Dispatcher health (Primary: LM Studio, Secondary: Ollama)',
+  '• `/graphify` — Extracts/refreshes the workspace code graph (`graphify-out/graph.json`)',
+  '• `/task [title]` — Explicit manual trigger to create a task, `/task create` to transform chat, or `/task` to list active tasks',
+  '• `/clear` — Clear current conversation context',
+  '• `/run <id>` — Launch a board task or schedule',
+  '• `/stop <id>` — Cancel a running initiative or task',
+  '• `/approve <id> [reason]` — Approve a task awaiting human sign-off',
+  '• `/reject <id> [reason]` — Reject a task at an approval gate',
+  '• `/extend [usd]` — Add to the budget for today; `/trust` — What waits for you, and the standing permissions in force',
+  '',
+  'Or enter any natural-language request to initiate an autonomous task.',
+].join('\n');
+
+function handleTaskBoardCommand(cmd: string, args: Record<string, unknown>): string {
+  const board = getBoardService();
+  if (!board) return '📋 Task board is not enabled or available.';
+  const textArg = String(args.text ?? '').trim();
+  if (cmd === 'task' && textArg && textArg.toLowerCase() !== 'create') {
+    try {
+      const task = board.create('default', {
+        title: textArg,
+        description: `Manual task created via slash command: /task ${textArg}`,
+        origin: 'human',
+        requestedBy: 'chat',
+        status: 'todo',
+      });
+      const assigneeName = task.assignee?.kind === 'agent' ? task.assignee.agentId : 'team';
+      return `✅ Created Task \`${task.id}\` on the Board (To Do: Assigned to ${assigneeName})`;
+    } catch (err: any) {
+      return `Failed to create task on board: ${err?.message ?? err}`;
+    }
+  }
+  return `📋 *Tasks*\n\n${formatTaskList(board.snapshot().tasks)}`;
+}
+
+function createImproverTaskCommand(
+  kind: 'improve' | 'audit',
+  args: Record<string, unknown>
+): string {
+  const board = getBoardService();
+  if (!board) return '📋 Task board is not enabled or available.';
+  const textArg = String(args.text ?? '').trim();
+  const isImprove = kind === 'improve';
+  const defaultTitle = isImprove ? 'Pipeline self-improvement audit' : 'Pipeline audit';
+  const description = isImprove
+    ? `Self-improvement proposal via /improve: ${textArg || 'Audit the pipeline, propose prompt/route upgrades, and submit for human approval.'}`
+    : `Audit via /audit: ${textArg || 'Review pipeline health, failure patterns, and improvement opportunities; propose changes for human approval.'}`;
+  const label = isImprove ? 'Improvement' : 'Audit';
+  try {
+    const task = board.create('improver', {
+      title: textArg || defaultTitle,
+      description,
+      origin: 'human',
+      requestedBy: 'chat',
+      status: 'todo',
+      isHighImpact: true,
+      assignee: { kind: 'agent', agentId: 'improver' },
+    } as Record<string, unknown>);
+    return `✅ Created ${label} Task \`${task.id}\` on the Board (To Do: Assigned to improver, high impact — requires human approval before any changes to \`src/core\`)`;
+  } catch (err: any) {
+    return `Failed to create ${label.toLowerCase()} task: ${err?.message ?? err}`;
+  }
+}
+
+const SLASH_HANDLERS = new Map<string, (cmd: string, args: Record<string, unknown>) => Promise<string> | string>([
+  ['help', () => HELP_MESSAGE],
+  ['status', () => formatStatusVitals()],
+  ['slm', () => checkSlmHealth()],
+  ['graphify', async () => (await runGraphifyRefresh()).markdown],
+  ['task', (cmd, args) => handleTaskBoardCommand(cmd, args)],
+  ['tasks', (cmd, args) => handleTaskBoardCommand(cmd, args)],
+  ['board', (cmd, args) => handleTaskBoardCommand(cmd, args)],
+  ['improve', (_cmd, args) => createImproverTaskCommand('improve', args)],
+  ['audit', (_cmd, args) => createImproverTaskCommand('audit', args)],
+  ['clear', () => '🧹 Conversation context and session buffers cleared.'],
+]);
+
 export async function handleSlashCommand(command: string, args: Record<string, unknown> = {}): Promise<string> {
   const cmd = command.toLowerCase().replace(/^\//, '');
-  switch (cmd) {
-    case 'help': {
-      return [
-        '🤖 *Agent Pipeline — Registered Commands*',
-        '',
-        '• `/help` — Prints registered commands (/help, /status, /slm, /task, /clear)',
-        '• `/status` — Returns current server vitals, active run IDs, and Autopilot state',
-        '• `/slm` — Queries SLM Dispatcher health (Primary: LM Studio, Secondary: Ollama)',
-        '• `/graphify` — Extracts/refreshes the workspace code graph (`graphify-out/graph.json`)',
-        '• `/task [title]` — Explicit manual trigger to create a task, `/task create` to transform chat, or `/task` to list active tasks',
-        '• `/clear` — Clear current conversation context',
-        '• `/run <id>` — Launch a board task or schedule',
-        '• `/stop <id>` — Cancel a running initiative or task',
-        '• `/approve <id> [reason]` — Approve a task awaiting human sign-off',
-        '• `/reject <id> [reason]` — Reject a task at an approval gate',
-        '• `/extend [usd]` — Add to the budget for today; `/trust` — What waits for you, and the standing permissions in force',
-        '',
-        'Or enter any natural-language request to initiate an autonomous task.',
-      ].join('\n');
-    }
-
-    case 'status':
-      return formatStatusVitals();
-
-    case 'slm': {
-      return await checkSlmHealth();
-    }
-
-    case 'graphify': {
-      const res = await runGraphifyRefresh();
-      return res.markdown;
-    }
-
-    case 'task':
-    case 'tasks':
-    case 'board': {
-      const board = getBoardService();
-      if (!board) {
-        return '📋 Task board is not enabled or available.';
-      }
-      const textArg = String(args.text ?? '').trim();
-      if (cmd === 'task' && textArg && textArg.toLowerCase() !== 'create') {
-        try {
-          const task = board.create('default', {
-            title: textArg,
-            description: `Manual task created via slash command: /task ${textArg}`,
-            origin: 'human',
-            requestedBy: 'chat',
-            status: 'todo',
-          });
-          const assigneeName = task.assignee?.kind === 'agent' ? task.assignee.agentId : 'team';
-          return `✅ Created Task \`${task.id}\` on the Board (To Do: Assigned to ${assigneeName})`;
-        } catch (err: any) {
-          return `Failed to create task on board: ${err?.message ?? err}`;
-        }
-      }
-
-      return `📋 *Tasks*\n\n${formatTaskList(board.snapshot().tasks)}`;
-    }
-
-    case 'improve': {
-      const board = getBoardService();
-      if (!board) {
-        return '📋 Task board is not enabled or available.';
-      }
-      const textArg = String(args.text ?? '').trim();
-      try {
-        const task = board.create('improver', {
-          title: textArg || 'Pipeline self-improvement audit',
-          description: `Self-improvement proposal via /improve: ${textArg || 'Audit the pipeline, propose prompt/route upgrades, and submit for human approval.'}`,
-          origin: 'human',
-          requestedBy: 'chat',
-          status: 'todo',
-          isHighImpact: true,
-          assignee: { kind: 'agent', agentId: 'improver' },
-        } as Record<string, unknown>);
-        return `✅ Created Improvement Task \`${task.id}\` on the Board (To Do: Assigned to improver, high impact — requires human approval before any changes to \`src/core\`)`;
-      } catch (err: any) {
-        return `Failed to create improvement task: ${err?.message ?? err}`;
-      }
-    }
-
-    case 'audit': {
-      const board = getBoardService();
-      if (!board) {
-        return '📋 Task board is not enabled or available.';
-      }
-      const textArg = String(args.text ?? '').trim();
-      try {
-        const task = board.create('improver', {
-          title: textArg || 'Pipeline audit',
-          description: `Audit via /audit: ${textArg || 'Review pipeline health, failure patterns, and improvement opportunities; propose changes for human approval.'}`,
-          origin: 'human',
-          requestedBy: 'chat',
-          status: 'todo',
-          isHighImpact: true,
-          assignee: { kind: 'agent', agentId: 'improver' },
-        } as Record<string, unknown>);
-        return `✅ Created Audit Task \`${task.id}\` on the Board (To Do: Assigned to improver, high impact — requires human approval before any changes to \`src/core\`)`;
-      } catch (err: any) {
-        return `Failed to create audit task: ${err?.message ?? err}`;
-      }
-    }
-
-    case 'clear': {
-      return '🧹 Conversation context and session buffers cleared.';
-    }
-
-    default:
-      return `Unknown command "/${cmd}". Send /help for available commands.`;
+  const handler = SLASH_HANDLERS.get(cmd);
+  if (!handler) {
+    return `Unknown command "/${cmd}". Send /help for available commands.`;
   }
+  return await handler(cmd, args);
 }

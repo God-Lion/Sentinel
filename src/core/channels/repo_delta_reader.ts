@@ -281,6 +281,46 @@ function extractTopHubs(raw: Record<string, unknown>, reportPath: string): strin
   return [];
 }
 
+async function readGraphFreshness(
+  root: string,
+  git: GitExec,
+  builtAtCommit: string | undefined,
+  updatedAt: string
+): Promise<{ headCommit?: string; commitsBehind?: number; freshness: string }> {
+  let headCommit: string | undefined;
+  let commitsBehind: number | undefined;
+  try {
+    headCommit = (await git(root, ['rev-parse', '--short', 'HEAD'])).trim() || undefined;
+    if (builtAtCommit) {
+      const n = Number((await git(root, ['rev-list', '--count', `${builtAtCommit}..HEAD`])).trim());
+      if (Number.isFinite(n)) commitsBehind = n;
+    }
+  } catch {
+    // Non-git or shallow clone
+  }
+  const freshness =
+    builtAtCommit && headCommit
+      ? commitsBehind === 0
+        ? `up to date at \`${headCommit}\``
+        : `built at \`${builtAtCommit.slice(0, 8)}\`, ${commitsBehind ?? '?'} commit(s) behind \`${headCommit}\``
+      : `last modified ${updatedAt.slice(0, 10)}`;
+  return { headCommit, commitsBehind, freshness };
+}
+
+function emptyGraphifyBrief(graphPath: string, exists: boolean, markdown: string): GraphifyStatsBrief {
+  return {
+    exists,
+    graphPath,
+    nodes: 0,
+    edges: 0,
+    hyperedges: 0,
+    communities: 0,
+    topHubs: [],
+    text: markdown.replace(/\*\*/g, '').replace(/`/g, ''),
+    markdown,
+  };
+}
+
 /** Reads real `graphify-out/graph.json` stats (nodes, edges, communities, freshness) or reports honestly if missing. */
 export async function readGraphifyStatsBrief(options: { root?: string; git?: GitExec } = {}): Promise<GraphifyStatsBrief> {
   const root = options.root ?? getWorkspaceRoot();
@@ -294,35 +334,14 @@ export async function readGraphifyStatsBrief(options: { root?: string; git?: Git
       '- **Status:** Not generated yet in this workspace.',
       '- **Generate / Refresh:** Run `pnpm graphify:extract` locally or `pnpm colab:update -- --refresh-graph` on Colab.',
     ].join('\n');
-    return {
-      exists: false,
-      graphPath,
-      nodes: 0,
-      edges: 0,
-      hyperedges: 0,
-      communities: 0,
-      topHubs: [],
-      text: md.replace(/\*\*/g, '').replace(/`/g, ''),
-      markdown: md,
-    };
+    return emptyGraphifyBrief(graphPath, false, md);
   }
 
   let parsed: Record<string, unknown> = {};
   try {
     parsed = JSON.parse(readFileSync(graphPath, 'utf8')) as Record<string, unknown>;
   } catch (err: any) {
-    const md = `\`graphify-out/graph.json\` exists but could not be parsed: ${err?.message ?? String(err)}.`;
-    return {
-      exists: true,
-      graphPath,
-      nodes: 0,
-      edges: 0,
-      hyperedges: 0,
-      communities: 0,
-      topHubs: [],
-      text: md.replace(/`/g, ''),
-      markdown: md,
-    };
+    return emptyGraphifyBrief(graphPath, true, `\`graphify-out/graph.json\` exists but could not be parsed: ${err?.message ?? String(err)}.`);
   }
 
   const nodesArr = Array.isArray(parsed.nodes) ? parsed.nodes : [];
@@ -334,27 +353,8 @@ export async function readGraphifyStatsBrief(options: { root?: string; git?: Git
   }
   const builtAtCommit = typeof parsed.built_at_commit === 'string' && parsed.built_at_commit.trim() ? parsed.built_at_commit.trim() : undefined;
   const updatedAt = statSync(graphPath).mtime.toISOString();
-
-  let headCommit: string | undefined;
-  let commitsBehind: number | undefined;
-  try {
-    headCommit = (await git(root, ['rev-parse', '--short', 'HEAD'])).trim() || undefined;
-    if (builtAtCommit) {
-      const countRaw = (await git(root, ['rev-list', '--count', `${builtAtCommit}..HEAD`])).trim();
-      const n = Number(countRaw);
-      if (Number.isFinite(n)) commitsBehind = n;
-    }
-  } catch {
-    // Non-git or shallow clone
-  }
-
+  const { headCommit, commitsBehind, freshness } = await readGraphFreshness(root, git, builtAtCommit, updatedAt);
   const topHubs = extractTopHubs(parsed, reportPath);
-  const freshness =
-    builtAtCommit && headCommit
-      ? commitsBehind === 0
-        ? `up to date at \`${headCommit}\``
-        : `built at \`${builtAtCommit.slice(0, 8)}\`, ${commitsBehind ?? '?'} commit(s) behind \`${headCommit}\``
-      : `last modified ${updatedAt.slice(0, 10)}`;
 
   const mdLines = [
     '**Graphify Code Graph (`graphify-out/graph.json`)**',
@@ -519,30 +519,20 @@ export interface MemorySynthesisBrief {
   markdown: string;
 }
 
-/**
- * Read-first synthesis of Mnemory memories, lessons, artifacts, and recent board tasks into concrete
- * daily-help / roadmap ideas — without automatically creating duplicate `godlion` board tasks.
- */
-export async function buildMemorySynthesisBrief(options: {
-  query: string;
-  root?: string;
-  board?: Pick<BoardService, 'snapshot'>;
-}): Promise<MemorySynthesisBrief> {
-  const root = options.root ?? getWorkspaceRoot();
+async function collectMemorySignals(query: string, root: string, board?: Pick<BoardService, 'snapshot'>) {
   const memories: string[] = [];
   const lessons: string[] = [];
   const recentTasks: MemorySynthesisBrief['recentTasks'] = [];
   const artifacts: MemorySynthesisBrief['artifacts'] = [];
+  let lastFailedRun: string | undefined;
 
   try {
-    const recalled = await mnemoryClient.recall({ query: options.query, limit: 4 });
+    const recalled = await mnemoryClient.recall({ query, limit: 4 });
     for (const m of recalled.memories.slice(0, 4)) {
       const clean = m.content.replace(/\s+/g, ' ').trim().slice(0, 140);
       if (clean) memories.push(clean);
     }
-  } catch {
-    // Optional Mnemory recall
-  }
+  } catch { /* Optional Mnemory recall */ }
 
   try {
     const store = getLessonStore();
@@ -553,60 +543,69 @@ export async function buildMemorySynthesisBrief(options: {
         if (list.length >= 4) break;
       }
     }
-    for (const l of list) {
-      lessons.push(`${l.title}: ${l.text.replace(/\s+/g, ' ').trim().slice(0, 120)}`);
-    }
-  } catch {
-    // Optional lessons
-  }
+    for (const l of list) lessons.push(`${l.title}: ${l.text.replace(/\s+/g, ' ').trim().slice(0, 120)}`);
+  } catch { /* Optional lessons */ }
 
-  let lastFailedRun: string | undefined;
   try {
-    const failed = getImprovementStore()
-      .recentRunsAll(10)
-      .find((r) => /fail|rollback|rolled_back|error/i.test(r.status));
+    const failed = getImprovementStore().recentRunsAll(10).find((r) => /fail|rollback|rolled_back|error/i.test(r.status));
     if (failed) {
       lastFailedRun = `${failed.profile} — ${(failed.title ?? failed.initiativeId).replace(/\s+/g, ' ').trim().slice(0, 100)} (${failed.status})`;
     }
-  } catch {
-    // Optional improvement store
-  }
+  } catch { /* Optional improvement store */ }
 
   try {
-    const listed = await mnemoryClient.listArtifacts();
-    for (const a of listed.slice(0, 3)) {
+    for (const a of (await mnemoryClient.listArtifacts()).slice(0, 3)) {
       artifacts.push({ id: a.artifactId, title: a.title || a.artifactId });
     }
-  } catch {
-    // Optional artifacts
-  }
+  } catch { /* Optional artifacts */ }
 
   try {
-    const tasks = options.board?.snapshot().tasks ?? [];
-    for (const t of tasks.slice(0, 5)) {
+    for (const t of (board?.snapshot().tasks ?? []).slice(0, 5)) {
       recentTasks.push({ id: t.id, title: t.title, status: t.status });
     }
-  } catch {
-    // Optional board
-  }
+  } catch { /* Optional board */ }
 
+  return { memories, lessons, recentTasks, artifacts, lastFailedRun };
+}
+
+function deriveSynthesisIdeas(signals: {
+  memories: string[];
+  lessons: string[];
+  recentTasks: MemorySynthesisBrief['recentTasks'];
+  artifacts: MemorySynthesisBrief['artifacts'];
+}): string[] {
   const ideas: string[] = [];
-  if (recentTasks.some((t) => t.status === 'backlog' || t.status === 'todo')) {
-    const open = recentTasks.filter((t) => t.status === 'backlog' || t.status === 'todo');
+  const open = signals.recentTasks.filter((t) => t.status === 'backlog' || t.status === 'todo');
+  if (open.length > 0) {
     ideas.push(`Clear your queued work first: ${open.slice(0, 2).map((t) => `${t.id} (${t.title})`).join(', ')} — say "execute it" or "run what's in the backlog".`);
   }
-  if (lessons.length > 0) {
-    ideas.push(`Turn recent operational lessons into automated checks (${lessons[0].split(':')[0]}).`);
+  if (signals.lessons.length > 0) {
+    ideas.push(`Turn recent operational lessons into automated checks (${signals.lessons[0].split(':')[0]}).`);
   }
-  if (memories.length > 0) {
-    ideas.push(`Build a daily morning briefing anchored on your stored context (${memories[0].slice(0, 70)}…).`);
+  if (signals.memories.length > 0) {
+    ideas.push(`Build a daily morning briefing anchored on your stored context (${signals.memories[0].slice(0, 70)}…).`);
   }
-  if (artifacts.length > 0) {
-    ideas.push(`Follow up on recent artifact "${artifacts[0].title}" (${artifacts[0].id}) instead of starting from scratch.`);
+  if (signals.artifacts.length > 0) {
+    ideas.push(`Follow up on recent artifact "${signals.artifacts[0].title}" (${signals.artifacts[0].id}) instead of starting from scratch.`);
   }
   if (ideas.length === 0) {
     ideas.push('Set up a daily morning digest of open board items, recent git commits, and overnight alerts (via `project-management`).');
   }
+  return ideas;
+}
+
+/**
+ * Read-first synthesis of Mnemory memories, lessons, artifacts, and recent board tasks into concrete
+ * daily-help / roadmap ideas — without automatically creating duplicate `godlion` board tasks.
+ */
+export async function buildMemorySynthesisBrief(options: {
+  query: string;
+  root?: string;
+  board?: Pick<BoardService, 'snapshot'>;
+}): Promise<MemorySynthesisBrief> {
+  const root = options.root ?? getWorkspaceRoot();
+  const { memories, lessons, recentTasks, artifacts, lastFailedRun } = await collectMemorySignals(options.query, root, options.board);
+  const ideas = deriveSynthesisIdeas({ memories, lessons, recentTasks, artifacts });
 
   const mdLines = [
     '**Grounded Memory & History Synthesis**',
