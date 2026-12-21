@@ -31,7 +31,7 @@ param(
 
   [switch]$HighMem,
 
-  [ValidateSet('AUTO', 'L4', 'A100_G4')]
+  [ValidateSet('AUTO', 'L4', 'A100_G4', 'A100_80G')]
   [string]$Profile = 'AUTO',
 
   [string]$PrimaryModel = '',
@@ -39,6 +39,9 @@ param(
   [string]$ContextLength = '',
   [string]$KvCacheType = 'q8_0',
   [string]$FlashAttention = '1',
+  [string]$NumParallel = '',
+  [string]$MaxLoadedModels = '2',
+  [string]$KeepAlive = '-1',
   [string]$OverwriteEnv = '1',
   [string]$InstallVoiceModels = '',
   [string]$GeminiApiKey = '',
@@ -91,7 +94,8 @@ function Cmd-New {
   try {
     & colab status -s $Session 2>&1 | Out-Null
     $exists = ($LASTEXITCODE -eq 0)
-  } finally {
+  }
+  finally {
     $ErrorActionPreference = $prevEap
   }
   if ($exists) {
@@ -119,6 +123,9 @@ export SECONDARY_SLM_MODEL='$SecondaryModel'
 export OLLAMA_CONTEXT_LENGTH='$ContextLength'
 export OLLAMA_KV_CACHE_TYPE='$KvCacheType'
 export OLLAMA_FLASH_ATTENTION='$FlashAttention'
+export OLLAMA_NUM_PARALLEL='$NumParallel'
+export OLLAMA_MAX_LOADED_MODELS='$MaxLoadedModels'
+export OLLAMA_KEEP_ALIVE='$KeepAlive'
 export OVERWRITE_ENV='$OverwriteEnv'
 export INSTALL_VOICE_MODELS='$InstallVoiceModels'
 export GEMINI_API_KEY='$GeminiApiKey'
@@ -136,26 +143,39 @@ detect_vram_gb() {
 VRAM_GB=`$(detect_vram_gb)
 PROFILE="`$GPU_PROFILE"
 if [[ "`$PROFILE" == "AUTO" ]]; then
-  if awk "BEGIN { exit !(`$VRAM_GB >= 35.0) }"; then PROFILE="A100_G4"; else PROFILE="L4"; fi
+  if awk "BEGIN { exit !(`$VRAM_GB >= 70.0) }"; then
+    PROFILE="A100_80G"
+  elif awk "BEGIN { exit !(`$VRAM_GB >= 35.0) }"; then
+    PROFILE="A100_G4"
+  else
+    PROFILE="L4"
+  fi
 fi
 
-if [[ "`$PROFILE" == "A100_G4" ]]; then
+if [[ "`$PROFILE" == "A100_80G" ]]; then
+  PRIMARY_SLM_MODEL="`${PRIMARY_SLM_MODEL:-gemma4:12b-it-q8_0}"
+  SECONDARY_SLM_MODEL="`${SECONDARY_SLM_MODEL:-qwen3:8b-q8_0}"
+  OLLAMA_CONTEXT_LENGTH="`${OLLAMA_CONTEXT_LENGTH:-65536}"
+  OLLAMA_NUM_PARALLEL="`${OLLAMA_NUM_PARALLEL:-4}"
+elif [[ "`$PROFILE" == "A100_G4" ]]; then
   PRIMARY_SLM_MODEL="`${PRIMARY_SLM_MODEL:-gemma4:12b-it-q8_0}"
   SECONDARY_SLM_MODEL="`${SECONDARY_SLM_MODEL:-qwen3:8b-q8_0}"
   OLLAMA_CONTEXT_LENGTH="`${OLLAMA_CONTEXT_LENGTH:-32768}"
+  OLLAMA_NUM_PARALLEL="`${OLLAMA_NUM_PARALLEL:-2}"
 else
   PRIMARY_SLM_MODEL="`${PRIMARY_SLM_MODEL:-gemma4:12b}"
   SECONDARY_SLM_MODEL="`${SECONDARY_SLM_MODEL:-qwen3:8b}"
   OLLAMA_CONTEXT_LENGTH="`${OLLAMA_CONTEXT_LENGTH:-8192}"
+  OLLAMA_NUM_PARALLEL="`${OLLAMA_NUM_PARALLEL:-2}"
 fi
 
-export PRIMARY_SLM_MODEL SECONDARY_SLM_MODEL OLLAMA_CONTEXT_LENGTH OLLAMA_KV_CACHE_TYPE OLLAMA_FLASH_ATTENTION
+export PRIMARY_SLM_MODEL SECONDARY_SLM_MODEL OLLAMA_CONTEXT_LENGTH OLLAMA_KV_CACHE_TYPE OLLAMA_FLASH_ATTENTION OLLAMA_NUM_PARALLEL OLLAMA_MAX_LOADED_MODELS OLLAMA_KEEP_ALIVE
 [[ -n "`$OVERWRITE_ENV" ]] && export OVERWRITE_ENV || unset OVERWRITE_ENV
 [[ -n "`$INSTALL_VOICE_MODELS" ]] && export INSTALL_VOICE_MODELS || unset INSTALL_VOICE_MODELS
 [[ -n "`$GEMINI_API_KEY" ]] && export GEMINI_API_KEY || unset GEMINI_API_KEY
 
 echo "Detected VRAM: `${VRAM_GB} GB -> Profile: `$PROFILE"
-echo "Primary: `$PRIMARY_SLM_MODEL | Secondary: `$SECONDARY_SLM_MODEL | Context: `$OLLAMA_CONTEXT_LENGTH | KV: `$OLLAMA_KV_CACHE_TYPE"
+echo "Primary: `$PRIMARY_SLM_MODEL | Secondary: `$SECONDARY_SLM_MODEL | Context: `$OLLAMA_CONTEXT_LENGTH | KV: `$OLLAMA_KV_CACHE_TYPE | Parallel: `$OLLAMA_NUM_PARALLEL | KeepAlive: `$OLLAMA_KEEP_ALIVE"
 
 if [[ -d "`$REPO_DIR/.git" ]]; then
   git -C "`$REPO_DIR" pull --ff-only
@@ -217,7 +237,8 @@ function Cmd-Status {
   try {
     & colab status -s $Session
     $statusExit = $LASTEXITCODE
-  } finally {
+  }
+  finally {
     $ErrorActionPreference = $prevEap
   }
   if ($statusExit -ne 0) {
@@ -308,17 +329,17 @@ function Cmd-Stop {
 }
 
 switch ($Command) {
-  'up'            { Cmd-New; Cmd-Setup; Cmd-Start }
-  'new'           { Cmd-New }
-  'setup'         { Cmd-Setup }
-  'start'         { Cmd-Start }
-  'status'        { Cmd-Status }
-  'doctor'        { Cmd-Doctor }
-  'diagnose'      { Cmd-Diagnose }
-  'ssh'           { Cmd-Ssh }
-  'logs'          { Cmd-Logs }
+  'up' { Cmd-New; Cmd-Setup; Cmd-Start }
+  'new' { Cmd-New }
+  'setup' { Cmd-Setup }
+  'start' { Cmd-Start }
+  'status' { Cmd-Status }
+  'doctor' { Cmd-Doctor }
+  'diagnose' { Cmd-Diagnose }
+  'ssh' { Cmd-Ssh }
+  'logs' { Cmd-Logs }
   'switch-models' { Cmd-SwitchModels }
-  'colibri'       { Cmd-Colibri }
-  'stop'          { Cmd-Stop }
-  'help'          { Get-Help $PSCommandPath -Examples }
+  'colibri' { Cmd-Colibri }
+  'stop' { Cmd-Stop }
+  'help' { Get-Help $PSCommandPath -Examples }
 }

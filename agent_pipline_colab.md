@@ -2,6 +2,8 @@
 
 
 # Provision L4 GPU VM, run setup, and start the UI tunnel
+.\colab.ps1 up -Session agent-pipline -Gpu A100 -HighMem
+
 .\colab.ps1 up -Session agent-pipline -Gpu L4
 
 .\colab.ps1 start -Session agent-pipline

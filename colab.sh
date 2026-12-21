@@ -14,7 +14,7 @@
 #   ./colab.sh up [--session NAME] [--gpu L4|A100|G4|T4|H100] [--high-mem]
 #   ./colab.sh new [options]        # Provision GPU session only
 #   ./colab.sh setup [options]      # Clone/pull repo, auto-detect VRAM, run setup.sh
-#   ./colab.sh start [options]      # Launch start.py --no-tunnel + cloudflared UI link
+#   ./colab.sh start [options]      # Launch start.py --tunnel + cloudflared UI link
 #   ./colab.sh status [options]     # colab sessions/status + health, logs, ollama, GPU
 #   ./colab.sh ssh [options]        # Open interactive CLI SSH shell in /content/agent_pipline
 #   ./colab.sh logs [options]       # Tail pipeline, ollama, and cloudflared logs
@@ -38,6 +38,9 @@ SECONDARY_SLM_MODEL="${SECONDARY_SLM_MODEL:-}"
 OLLAMA_CONTEXT_LENGTH="${OLLAMA_CONTEXT_LENGTH:-}"
 OLLAMA_KV_CACHE_TYPE="${OLLAMA_KV_CACHE_TYPE:-q8_0}"
 OLLAMA_FLASH_ATTENTION="${OLLAMA_FLASH_ATTENTION:-1}"
+OLLAMA_NUM_PARALLEL="${OLLAMA_NUM_PARALLEL:-}"
+OLLAMA_MAX_LOADED_MODELS="${OLLAMA_MAX_LOADED_MODELS:-2}"
+OLLAMA_KEEP_ALIVE="${OLLAMA_KEEP_ALIVE:--1}"
 OVERWRITE_ENV="${OVERWRITE_ENV:-1}"
 INSTALL_VOICE_MODELS="${INSTALL_VOICE_MODELS:-}"
 GEMINI_API_KEY="${GEMINI_API_KEY:-}"
@@ -91,6 +94,9 @@ remote_env_exports() {
   printf 'export OLLAMA_CONTEXT_LENGTH=%q\n' "$OLLAMA_CONTEXT_LENGTH"
   printf 'export OLLAMA_KV_CACHE_TYPE=%q\n' "$OLLAMA_KV_CACHE_TYPE"
   printf 'export OLLAMA_FLASH_ATTENTION=%q\n' "$OLLAMA_FLASH_ATTENTION"
+  printf 'export OLLAMA_NUM_PARALLEL=%q\n' "$OLLAMA_NUM_PARALLEL"
+  printf 'export OLLAMA_MAX_LOADED_MODELS=%q\n' "$OLLAMA_MAX_LOADED_MODELS"
+  printf 'export OLLAMA_KEEP_ALIVE=%q\n' "$OLLAMA_KEEP_ALIVE"
   printf 'export OVERWRITE_ENV=%q\n' "$OVERWRITE_ENV"
   printf 'export INSTALL_VOICE_MODELS=%q\n' "$INSTALL_VOICE_MODELS"
   printf 'export GEMINI_API_KEY=%q\n' "$GEMINI_API_KEY"
@@ -138,33 +144,47 @@ detect_vram_gb() {
 VRAM_GB=\$(detect_vram_gb)
 PROFILE=\"\$GPU_PROFILE\"
 if [[ \"\$PROFILE\" == \"AUTO\" ]]; then
-  if awk \"BEGIN { exit !(\$VRAM_GB >= 35.0) }\"; then PROFILE=\"A100_G4\"; else PROFILE=\"L4\"; fi
+  if awk \"BEGIN { exit !(\$VRAM_GB >= 70.0) }\"; then
+    PROFILE=\"A100_80G\"
+  elif awk \"BEGIN { exit !(\$VRAM_GB >= 35.0) }\"; then
+    PROFILE=\"A100_G4\"
+  else
+    PROFILE=\"L4\"
+  fi
 fi
 
-if [[ \"\$PROFILE\" == \"A100_G4\" ]]; then
+if [[ \"\$PROFILE\" == \"A100_80G\" ]]; then
+  # Option C: Heavy primary coder/deliberation + fast parallel secondary + generous KV cache headroom
+  PRIMARY_SLM_MODEL=\"\${PRIMARY_SLM_MODEL:-gemma4:12b-it-q8_0}\"
+  SECONDARY_SLM_MODEL=\"\${SECONDARY_SLM_MODEL:-qwen3:8b-q8_0}\"
+  OLLAMA_CONTEXT_LENGTH=\"\${OLLAMA_CONTEXT_LENGTH:-65536}\"
+  OLLAMA_NUM_PARALLEL=\"\${OLLAMA_NUM_PARALLEL:-4}\"
+elif [[ \"\$PROFILE\" == \"A100_G4\" ]]; then
   PRIMARY_SLM_MODEL=\"\${PRIMARY_SLM_MODEL:-gemma4:12b-it-q8_0}\"
   SECONDARY_SLM_MODEL=\"\${SECONDARY_SLM_MODEL:-qwen3:8b-q8_0}\"
   OLLAMA_CONTEXT_LENGTH=\"\${OLLAMA_CONTEXT_LENGTH:-32768}\"
+  OLLAMA_NUM_PARALLEL=\"\${OLLAMA_NUM_PARALLEL:-2}\"
 else
   PRIMARY_SLM_MODEL=\"\${PRIMARY_SLM_MODEL:-gemma4:12b}\"
   SECONDARY_SLM_MODEL=\"\${SECONDARY_SLM_MODEL:-qwen3:8b}\"
   OLLAMA_CONTEXT_LENGTH=\"\${OLLAMA_CONTEXT_LENGTH:-8192}\"
+  OLLAMA_NUM_PARALLEL=\"\${OLLAMA_NUM_PARALLEL:-2}\"
 fi
 
-export PRIMARY_SLM_MODEL SECONDARY_SLM_MODEL OLLAMA_CONTEXT_LENGTH OLLAMA_KV_CACHE_TYPE OLLAMA_FLASH_ATTENTION
+export PRIMARY_SLM_MODEL SECONDARY_SLM_MODEL OLLAMA_CONTEXT_LENGTH OLLAMA_KV_CACHE_TYPE OLLAMA_FLASH_ATTENTION OLLAMA_NUM_PARALLEL OLLAMA_MAX_LOADED_MODELS OLLAMA_KEEP_ALIVE
 [[ -n \"\$OVERWRITE_ENV\" ]] && export OVERWRITE_ENV || unset OVERWRITE_ENV
 [[ -n \"\$INSTALL_VOICE_MODELS\" ]] && export INSTALL_VOICE_MODELS || unset INSTALL_VOICE_MODELS
 [[ -n \"\$GEMINI_API_KEY\" ]] && export GEMINI_API_KEY || unset GEMINI_API_KEY
 
 echo \"Detected VRAM: \${VRAM_GB} GB -> Profile: \$PROFILE\"
-echo \"Primary: \$PRIMARY_SLM_MODEL | Secondary: \$SECONDARY_SLM_MODEL | Context: \$OLLAMA_CONTEXT_LENGTH | KV: \$OLLAMA_KV_CACHE_TYPE\"
+echo \"Primary: \$PRIMARY_SLM_MODEL | Secondary: \$SECONDARY_SLM_MODEL | Context: \$OLLAMA_CONTEXT_LENGTH | KV: \$OLLAMA_KV_CACHE_TYPE | Parallel: \$OLLAMA_NUM_PARALLEL | KeepAlive: \$OLLAMA_KEEP_ALIVE\"
 
 if [[ -d \"\$REPO_DIR/.git\" ]]; then
   git -C \"\$REPO_DIR\" pull --ff-only
 else
   git clone https://github.com/God-Lion/agent_pipline.git /content/agent_pipline
 fi
-cd "\$REPO_DIR"
+cd \"\$REPO_DIR\"
 bash deploy/colab/setup.sh
 "
 }
