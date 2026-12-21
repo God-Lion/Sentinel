@@ -27,6 +27,7 @@
     "build": "tsc && node scripts/copy-assets.mjs",
     "typecheck": "tsc --noEmit",
     "complexity": "node scripts/complexity_budget.mjs",
+    "boundaries": "node scripts/boundary_check.mjs",
     "demo": "tsx scripts/demo.ts",
     "test": "vitest run",
     "test:brief": "node scripts/test_brief.mjs",

@@ -9,6 +9,7 @@
  * - Consciousness state transitions
  */
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import type { BoardService } from '../board/service.js';
 import type { BoardStore } from '../board/store.js';
 import type { AppDirectory } from '../server/app_directory.js';
@@ -519,17 +520,14 @@ export class Entity {
     }
   }
 
-  /** The folder the newest unresolved failure ran in; the process workspace when that is not known. */
   private failedWorkspace(): string {
     try {
       const baseline = Number(getImprovementStore().getMeta(COHERENCE_BASELINE_KEY)) || 0;
       const failed = getImprovementStore()
         .recentRunsAll(30, { excludeSelfMaintenance: true })
         .find((r) => r.id > baseline && (r.status === 'FAILED_EXECUTION' || r.status === 'failed') && r.workspace);
-      if (failed) return failed.workspace;
-    } catch {
-      // The run history is a convenience here
-    }
+      if (failed && existsSync(failed.workspace)) return failed.workspace;
+    } catch {}
     return getWorkspaceRoot();
   }
 

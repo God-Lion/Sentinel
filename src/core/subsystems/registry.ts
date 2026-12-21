@@ -208,8 +208,9 @@ export function getServerSubsystemRegistry(server: http.Server): SubsystemRegist
 }
 
 /**
- * Registers a teardown callback against `server`'s single-owner `SubsystemRegistry` when present,
- * or falls back to a single `server.once('close', ...)` listener for standalone test servers.
+ * Registers a teardown callback against `server`'s single-owner `SubsystemRegistry`
+ * (lazily attaching one if needed), guaranteeing at most ONE `close` listener per `http.Server`
+ * and preventing `MaxListenersExceededWarning` when many bricks/subsystems register disposers.
  */
 export function registerServerDisposer(
   server: http.Server,
@@ -217,15 +218,6 @@ export function registerServerDisposer(
   dispose: () => void | Promise<void>,
   kind: SubsystemKind = 'server'
 ): () => void {
-  const registry = SERVER_REGISTRIES.get(server);
-  if (registry) {
-    return registry.registerDisposer(name, dispose, kind);
-  }
-  const fn = () => {
-    void dispose();
-  };
-  server.once('close', fn);
-  return () => {
-    server.removeListener('close', fn);
-  };
+  const registry = ensureServerSubsystemRegistry(server);
+  return registry.registerDisposer(name, dispose, kind);
 }

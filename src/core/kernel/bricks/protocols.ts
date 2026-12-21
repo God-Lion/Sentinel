@@ -1,0 +1,175 @@
+/**
+ * Lazy LegoBrick descriptors for protocol & edge leaf subsystems:
+ * `proto:mcp-server`, `proto:lsp`, `proto:acp`, `voice:duplex`, and `home:actuator`.
+ */
+import { z } from 'zod';
+import type { LazyBrickDescriptor, LegoBrick } from '../contracts.js';
+
+export const mcpServerBrick: LazyBrickDescriptor<{
+  requireCapability: boolean;
+  capabilitySecret?: string;
+  workspaceRoot?: string;
+}> = {
+  id: 'proto:mcp-server',
+  version: '1.0.0',
+  provides: ['proto:mcp-server'],
+  activation: 'lazy',
+  permissions: [{ kind: 'fs', mode: 'read', globs: ['src/**'] }],
+  envKeys: ['PIPELINE_A2A_CONTEXT_SECRET'],
+  load: async (): Promise<LegoBrick<any>> => {
+    const { createAgentPipelineMcpServer } = await import('../../tools/mcp/server.js');
+    return {
+      id: 'proto:mcp-server',
+      version: '1.0.0',
+      provides: ['proto:mcp-server'],
+      activation: 'lazy',
+      permissions: [{ kind: 'fs', mode: 'read', globs: ['src/**'] }],
+      envKeys: ['PIPELINE_A2A_CONTEXT_SECRET'],
+      configSchema: z
+        .object({
+          requireCapability: z.boolean().default(false),
+          capabilitySecret: z.string().optional(),
+          workspaceRoot: z.string().optional(),
+        })
+        .default({ requireCapability: false }),
+      async mount(ctx) {
+        const server = createAgentPipelineMcpServer(ctx.config);
+        return {
+          exports: { 'proto:mcp-server': server },
+          health: () => ({ status: 'ok' }),
+          dispose: async () => {
+            await server.close();
+          },
+        };
+      },
+    };
+  },
+};
+
+export const lspBrick: LazyBrickDescriptor<{ requestTimeoutMs: number }> = {
+  id: 'proto:lsp',
+  version: '1.0.0',
+  provides: ['proto:lsp'],
+  activation: 'lazy',
+  permissions: [{ kind: 'fs', mode: 'read', globs: ['**'] }],
+  load: async (): Promise<LegoBrick<any>> => {
+    const { LspClient } = await import('../../tools/lsp/client.js');
+    return {
+      id: 'proto:lsp',
+      version: '1.0.0',
+      provides: ['proto:lsp'],
+      activation: 'lazy',
+      permissions: [{ kind: 'fs', mode: 'read', globs: ['**'] }],
+      configSchema: z.object({ requestTimeoutMs: z.number().int().positive().default(10_000) }).default({ requestTimeoutMs: 10_000 }),
+      async mount(ctx) {
+        const activeClients: Array<{ shutdown(): Promise<void> }> = [];
+        const factory = {
+          spawn(command: string, args: string[], cwd?: string) {
+            const client = LspClient.spawn(command, args, cwd, ctx.config.requestTimeoutMs);
+            activeClients.push(client);
+            return client;
+          },
+        };
+        return {
+          exports: { 'proto:lsp': factory },
+          health: () => ({ status: 'ok', detail: `${activeClients.length} active LSP client(s)` }),
+          dispose: async () => {
+            await Promise.all(activeClients.splice(0).map((c) => c.shutdown()));
+          },
+        };
+      },
+    };
+  },
+};
+
+export const acpLedgerBrick: LazyBrickDescriptor<{ dbPath: string }> = {
+  id: 'proto:acp',
+  version: '1.0.0',
+  provides: ['proto:acp'],
+  activation: 'lazy',
+  permissions: [{ kind: 'db', tables: ['acp_events'] }],
+  load: async (): Promise<LegoBrick<any>> => {
+    const { AcpReplayLedger } = await import('../../acp/ledger.js');
+    return {
+      id: 'proto:acp',
+      version: '1.0.0',
+      provides: ['proto:acp'],
+      activation: 'lazy',
+      permissions: [{ kind: 'db', tables: ['acp_events'] }],
+      configSchema: z.object({ dbPath: z.string().default(':memory:') }).default({ dbPath: ':memory:' }),
+      async mount(ctx) {
+        ctx.assertPermission({ kind: 'db', table: 'acp_events' });
+        const ledger = new AcpReplayLedger(ctx.config.dbPath);
+        return {
+          exports: { 'proto:acp': ledger },
+          health: () => ({ status: 'ok' }),
+          dispose: () => {
+            ledger.close();
+          },
+        };
+      },
+    };
+  },
+};
+
+export const voiceDuplexBrick: LazyBrickDescriptor<Record<string, never>> = {
+  id: 'voice:duplex',
+  version: '1.0.0',
+  provides: ['voice:duplex'],
+  activation: 'lazy',
+  permissions: [],
+  envKeys: ['PIPELINE_VOICE_STT', 'PIPELINE_VOICE_TTS'],
+  load: async (): Promise<LegoBrick<any>> => {
+    const voiceMod = await import('../../voice/index.js');
+    return {
+      id: 'voice:duplex',
+      version: '1.0.0',
+      provides: ['voice:duplex'],
+      activation: 'lazy',
+      permissions: [],
+      envKeys: ['PIPELINE_VOICE_STT', 'PIPELINE_VOICE_TTS'],
+      configSchema: z.object({}).default({}),
+      async mount() {
+        return {
+          exports: { 'voice:duplex': voiceMod },
+          health: () => ({ status: 'ok' }),
+          dispose: () => {},
+        };
+      },
+    };
+  },
+};
+
+export const homeActuatorBrick: LazyBrickDescriptor<Record<string, never>> = {
+  id: 'home:actuator',
+  version: '1.0.0',
+  provides: ['home:actuator'],
+  activation: 'lazy',
+  permissions: [],
+  load: async (): Promise<LegoBrick<any>> => {
+    const homeMod = await import('../../home/index.js');
+    return {
+      id: 'home:actuator',
+      version: '1.0.0',
+      provides: ['home:actuator'],
+      activation: 'lazy',
+      permissions: [],
+      configSchema: z.object({}).default({}),
+      async mount() {
+        return {
+          exports: { 'home:actuator': homeMod },
+          health: () => ({ status: 'ok' }),
+          dispose: () => {},
+        };
+      },
+    };
+  },
+};
+
+export const PROTOCOL_AND_EDGE_LEAF_BRICKS: readonly LazyBrickDescriptor<any>[] = [
+  mcpServerBrick,
+  lspBrick,
+  acpLedgerBrick,
+  voiceDuplexBrick,
+  homeActuatorBrick,
+];

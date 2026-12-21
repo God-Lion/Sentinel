@@ -18,6 +18,8 @@ jobs:
       - run: pnpm typecheck
       # Functions and files may not grow past the budget in scripts/complexity_baseline.json (old offenders may stay, none may get worse)
       - run: pnpm complexity
+      # Architectural DAG boundary gate: kernel, foundation layers, and UI import-type boundaries
+      - run: pnpm boundaries
       - run: pnpm test
       # Synthetic prompt-injection attacks against the input screen; no model, no network. Fails the build below the thresholds
       # in src/core/evals/gate.ts, and uploads the report.
