@@ -166,10 +166,66 @@ export const homeActuatorBrick: LazyBrickDescriptor<Record<string, never>> = {
   },
 };
 
+export const daemonBrick: LazyBrickDescriptor<Record<string, never>> = {
+  id: 'proc:daemon',
+  version: '1.0.0',
+  provides: ['proc:daemon'],
+  activation: 'lazy',
+  permissions: [],
+  envKeys: ['PIPELINE_DAEMON', 'GITHUB_REPOSITORY', 'EMAIL_HOST'],
+  load: async (): Promise<LegoBrick<any>> => {
+    const daemonMod = await import('../../daemon/index.js');
+    return {
+      id: 'proc:daemon',
+      version: '1.0.0',
+      provides: ['proc:daemon'],
+      activation: 'lazy',
+      permissions: [],
+      envKeys: ['PIPELINE_DAEMON', 'GITHUB_REPOSITORY', 'EMAIL_HOST'],
+      configSchema: z.object({}).default({}),
+      async mount() {
+        return {
+          exports: { 'proc:daemon': daemonMod },
+          health: () => ({ status: 'ok' }),
+          dispose: () => {},
+        };
+      },
+    };
+  },
+};
+
+export const teachingBrick: LazyBrickDescriptor<Record<string, never>> = {
+  id: 'ext:teaching',
+  version: '1.0.0',
+  provides: ['ext:teaching'],
+  activation: 'lazy',
+  permissions: [],
+  load: async (): Promise<LegoBrick<any>> => {
+    const teachingMod = await import('../../teaching/index.js');
+    return {
+      id: 'ext:teaching',
+      version: '1.0.0',
+      provides: ['ext:teaching'],
+      activation: 'lazy',
+      permissions: [],
+      configSchema: z.object({}).default({}),
+      async mount() {
+        return {
+          exports: { 'ext:teaching': teachingMod },
+          health: () => ({ status: 'ok' }),
+          dispose: () => {},
+        };
+      },
+    };
+  },
+};
+
 export const PROTOCOL_AND_EDGE_LEAF_BRICKS: readonly LazyBrickDescriptor<any>[] = [
   mcpServerBrick,
   lspBrick,
   acpLedgerBrick,
   voiceDuplexBrick,
   homeActuatorBrick,
+  daemonBrick,
+  teachingBrick,
 ];

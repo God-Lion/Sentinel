@@ -24,14 +24,15 @@ import {
 import { getEntity } from '../entity/index.js';
 import { currentLane, getSlmScheduler, resetSlmScheduler, sharesLocalSlmOrigin, type SlmLane, type SlmLease } from '../models/slm_lanes.js';
 import { getActivitySource, isChannelIdle, pinnedVoiceEngine } from '../models/vram_policy.js';
+import {
+  DEFAULT_BUSY_TTL_MS,
+  MAX_IN_FLIGHT_CALL_DURATION_MS,
+  hasPrimarySlmBusyLease,
+  setPrimarySlmBusy,
+  withPrimarySlmBusy,
+} from '../models/slm_busy.js';
 
-export const DEFAULT_BUSY_TTL_MS = 20_000;
-export const MAX_IN_FLIGHT_CALL_DURATION_MS = 60_000;
-
-let isPrimaryBusy = false;
-let primaryBusyExpiresAt = 0;
-let inFlightCallSeq = 0;
-const activePrimaryCalls = new Map<number, number>();
+export { DEFAULT_BUSY_TTL_MS, MAX_IN_FLIGHT_CALL_DURATION_MS, setPrimarySlmBusy, withPrimarySlmBusy };
 
 export interface DispatchOptions {
   /**
@@ -85,24 +86,7 @@ export interface DispatchResult {
 
 /** Returns true if Primary SLM (LM Studio) is busy executing inference or Orient routine */
 export function isPrimarySlmBusy(): boolean {
-  const now = Date.now();
-
-  // Auto-expire busy lease if TTL elapsed (prevents state latching / lock leaks)
-  if (isPrimaryBusy && now > primaryBusyExpiresAt) {
-    isPrimaryBusy = false;
-    primaryBusyExpiresAt = 0;
-  }
-
-  // Guard against lost promises or stuck in-flight counters per individual call
-  if (activePrimaryCalls.size > 0) {
-    for (const [id, startedAt] of activePrimaryCalls.entries()) {
-      if (now - startedAt > MAX_IN_FLIGHT_CALL_DURATION_MS) {
-        activePrimaryCalls.delete(id);
-      }
-    }
-  }
-
-  if (isPrimaryBusy || activePrimaryCalls.size > 0) return true;
+  if (hasPrimarySlmBusyLease()) return true;
 
   try {
     const entity = getEntity();
@@ -113,36 +97,6 @@ export function isPrimarySlmBusy(): boolean {
     // Entity might not be initialized yet
   }
   return false;
-}
-
-/** Explicitly mark Primary SLM busy state with an auto-expiring lease (TTL) */
-export function setPrimarySlmBusy(busy: boolean, ttlMs: number = DEFAULT_BUSY_TTL_MS): void {
-  if (busy) {
-    isPrimaryBusy = true;
-    primaryBusyExpiresAt = Date.now() + ttlMs;
-  } else {
-    isPrimaryBusy = false;
-    primaryBusyExpiresAt = 0;
-  }
-}
-
-/** Wrap an async operation so Primary SLM is tracked as busy during execution */
-export async function withPrimarySlmBusy<T>(fn: () => Promise<T>): Promise<T> {
-  const now = Date.now();
-  const callId = ++inFlightCallSeq;
-  isPrimaryBusy = true;
-  primaryBusyExpiresAt = now + DEFAULT_BUSY_TTL_MS;
-  activePrimaryCalls.set(callId, now);
-
-  try {
-    return await fn();
-  } finally {
-    activePrimaryCalls.delete(callId);
-    if (activePrimaryCalls.size === 0) {
-      isPrimaryBusy = false;
-      primaryBusyExpiresAt = 0;
-    }
-  }
 }
 
 /**

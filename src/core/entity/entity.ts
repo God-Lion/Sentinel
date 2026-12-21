@@ -24,7 +24,7 @@ import { canRunProactiveIdeation, verifyWorkspace, type WorkspaceCheck } from '.
 import { BREAKER_THRESHOLD, MAX_OUTCOMES, ROUTINE_COOLDOWN_MS, YIELD_WINDOW, backoffMs, isSuspended, isUnproductive, routineDue, type RoutineName, type RoutineStore } from './routine_policy.js';
 import { dedupeIdeationCard, ideationBacklogCard, ideationSettings, mayAutoExecute, readOnlyIdeationBrief, READ_ONLY_ARCHETYPE } from './ideation.js';
 import { getWorkspaceRoot } from '../runtime/tools.js';
-import { setPrimarySlmBusy } from '../channels/slm_dispatcher.js';
+import { setPrimarySlmBusy } from '../models/slm_busy.js';
 import { runInLane } from '../models/slm_lanes.js';
 import { areFrontierModelsEnabled } from '../config/env.js';
 import type {

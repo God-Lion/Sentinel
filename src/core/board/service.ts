@@ -16,7 +16,7 @@ import type { RunReport } from '../server/app.js';
 import { mnemoryClient } from '../memory/mnemory/client.js';
 import { BoardStore, CLAIMABLE, type NewTaskRecord, type TaskPatch, type TaskRecord } from './store.js';
 import { checkCreate, DraftError, sanitizeDraft, type DraftRecord, type TaskDraft } from './guards.js';
-import { setPrimarySlmBusy } from '../channels/slm_dispatcher.js';
+import { setPrimarySlmBusy } from '../models/slm_busy.js';
 import type { Alerts } from './alerts.js';
 import { buildDigest, clipForChat, digestWindow, parseDigestTime, renderDigest, renderDigestSlack, type Digest, type DigestTime } from './digest.js';
 
