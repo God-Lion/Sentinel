@@ -106,9 +106,20 @@ export class HealthMonitor {
         status: wd.status,
         restarts: wd.restarts,
         lastHeartbeat: wd.lastHeartbeat,
+        lastProgressAt: wd.lastProgressAt,
+        progressSeq: wd.progressSeq,
+        progressStalled: wd.progressStalled,
+        loopDetected: wd.loopDetected,
+        draining: wd.draining,
       };
       if (wd.status === 'recovering') {
         warnings.push('Watchdog is currently executing recovery');
+      } else if (wd.draining) {
+        warnings.push(`Watchdog is draining${wd.drainReason ? ` (${wd.drainReason})` : ''}`);
+      } else if (wd.loopDetected) {
+        warnings.push('Watchdog detected repeated progress fingerprint (possible tool loop)');
+      } else if (wd.progressStalled) {
+        warnings.push('Watchdog progress plane is stalled');
       }
     }
 

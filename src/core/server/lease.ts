@@ -62,6 +62,11 @@ export interface ServerLease {
   /** Optional lease TTL in ms; when expired, startup sweeps treat the lease as stale even if PID was recycled. */
   ttlMs?: number;
   expiresAtMs?: number;
+  /** Persistent drain state written before SIGTERM / self-upgrade reload to avoid racing lease teardown. */
+  state?: 'active' | 'draining';
+  drainingSince?: string;
+  drainReason?: string;
+  handoffToPid?: number;
 }
 
 export interface LeaseInspection {
@@ -106,6 +111,10 @@ export function readServerLease(env: NodeJS.ProcessEnv = process.env): LeaseInsp
       ...(typeof parsed.command === 'string' ? { command: parsed.command } : {}),
       ...(typeof parsed.ttlMs === 'number' ? { ttlMs: parsed.ttlMs } : {}),
       ...(typeof parsed.expiresAtMs === 'number' ? { expiresAtMs: parsed.expiresAtMs } : {}),
+      ...(parsed.state === 'active' || parsed.state === 'draining' ? { state: parsed.state } : {}),
+      ...(typeof parsed.drainingSince === 'string' ? { drainingSince: parsed.drainingSince } : {}),
+      ...(typeof parsed.drainReason === 'string' ? { drainReason: parsed.drainReason } : {}),
+      ...(typeof parsed.handoffToPid === 'number' ? { handoffToPid: parsed.handoffToPid } : {}),
     };
     const expired = typeof lease.expiresAtMs === 'number' && Date.now() >= lease.expiresAtMs;
     const alive = !expired && isProcessAlive(lease.pid);
@@ -166,6 +175,49 @@ export function releaseServerLease(instanceId?: string, env: NodeJS.ProcessEnv =
     return true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Atomically marks the current server lease as `draining` before SIGTERM/exit so
+ * supervisors pause new assignments instead of racing a teardown or self-upgrade reload.
+ * Returns `null` if no lease exists or if `instanceId` does not match the current owner.
+ */
+export function markServerLeaseDraining(
+  opts: { instanceId?: string; reason?: string; handoffToPid?: number; graceMs?: number } = {},
+  env: NodeJS.ProcessEnv = process.env
+): ServerLease | null {
+  const inspection = readServerLease(env);
+  if (!inspection.lease) return null;
+  if (opts.instanceId && inspection.lease.instanceId !== opts.instanceId) {
+    return null;
+  }
+
+  const now = Date.now();
+  const updated: ServerLease = {
+    ...inspection.lease,
+    state: 'draining',
+    drainingSince: inspection.lease.drainingSince ?? new Date(now).toISOString(),
+    ...(opts.reason ? { drainReason: opts.reason } : {}),
+    ...(typeof opts.handoffToPid === 'number' ? { handoffToPid: opts.handoffToPid } : {}),
+    ...(typeof opts.graceMs === 'number' && opts.graceMs > 0
+      ? { expiresAtMs: Math.max(inspection.lease.expiresAtMs ?? 0, now + opts.graceMs) }
+      : {}),
+  };
+
+  mkdirSync(dirname(inspection.leasePath), { recursive: true });
+  const lockPath = `${inspection.leasePath}.lock`;
+  const lockFd = acquireLockFile(lockPath);
+  try {
+    const tmpPath = `${inspection.leasePath}.${process.pid}.${now}.drain.tmp`;
+    writeFileSync(tmpPath, `${JSON.stringify(updated, null, 2)}\n`, 'utf8');
+    renameSync(tmpPath, inspection.leasePath);
+    return updated;
+  } finally {
+    if (lockFd !== undefined) {
+      try { closeSync(lockFd); } catch { /* ignore */ }
+      try { rmSync(lockPath, { force: true }); } catch { /* ignore */ }
+    }
   }
 }
 

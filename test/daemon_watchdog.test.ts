@@ -299,6 +299,91 @@ describe('Phase 5: Persistent Background Daemon & Event Supervision', () => {
       watchdog.stop();
       expect(watchdog.getStatus().running).toBe(false);
     });
+
+    it('separates control-plane heartbeats from progress proofs, detects loops, and gates lease renewal', () => {
+      const watchdog = new ProcessWatchdog({
+        heartbeatIntervalMs: 50,
+        progressStallMs: 1000,
+        maxRepeatedFingerprint: 3,
+      });
+
+      watchdog.start();
+      expect(watchdog.canRenewLease().renewable).toBe(true);
+
+      // Distinct progress advances progressSeq and keeps lease renewable
+      const p1 = watchdog.recordProgress({ kind: 'tool', fingerprint: 'read:a.ts', activeToolSpan: 'read_file' });
+      expect(p1.accepted).toBe(true);
+      expect(p1.loopDetected).toBe(false);
+      expect(p1.seq).toBe(1);
+
+      // Repeating the same fingerprint does not advance seq; 3rd hit flags loopDetected
+      const p2 = watchdog.recordProgress({ kind: 'tool', fingerprint: 'read:a.ts' });
+      expect(p2.accepted).toBe(false);
+      expect(p2.loopDetected).toBe(false);
+      expect(p2.seq).toBe(1);
+
+      const p3 = watchdog.recordProgress({ kind: 'tool', fingerprint: 'read:a.ts' });
+      expect(p3.accepted).toBe(false);
+      expect(p3.loopDetected).toBe(true);
+      expect(watchdog.getSnapshot().status).toBe('degraded');
+      expect(watchdog.canRenewLease()).toEqual({ renewable: false, reason: 'loop_detected' });
+
+      // New distinct progress clears the loop flag
+      const p4 = watchdog.recordProgress({ kind: 'checkpoint', fingerprint: 'diff:b.ts' });
+      expect(p4.accepted).toBe(true);
+      expect(p4.seq).toBe(2);
+      expect(watchdog.getSnapshot().status).toBe('ok');
+      expect(watchdog.canRenewLease().renewable).toBe(true);
+
+      // Stalled progress blocks lease renewal even while control plane is alive
+      const future = Date.now() + 2000;
+      expect(watchdog.getSnapshot(future).processAlive).toBe(true);
+      expect(watchdog.getSnapshot(future).progressStalled).toBe(true);
+      expect(watchdog.canRenewLease(future)).toEqual({ renewable: false, reason: 'progress_stalled' });
+
+      watchdog.stop();
+    });
+
+    it('persists draining state to server.lease.json via onDrain hook and honors instanceId ownership', async () => {
+      const { mkdtempSync, rmSync } = await import('node:fs');
+      const { tmpdir } = await import('node:os');
+      const { join } = await import('node:path');
+      const { acquireServerLease, markServerLeaseDraining, readServerLease } = await import('../src/core/server/lease.js');
+
+      const dir = mkdtempSync(join(tmpdir(), 'wd-lease-'));
+      const env = { ...process.env, PIPELINE_LEASE_FILE: join(dir, 'server.lease.json') };
+      try {
+        const lease = acquireServerLease({ port: 8787, ttlMs: 5000 }, env);
+
+        // Wrong instanceId must not mark another owner as draining
+        expect(markServerLeaseDraining({ instanceId: 'wrong-id', reason: 'stale' }, env)).toBeNull();
+        expect(readServerLease(env).lease?.state).toBeUndefined();
+
+        const watchdog = new ProcessWatchdog({
+          onDrain: (reason) => {
+            markServerLeaseDraining({ instanceId: lease.instanceId, reason, graceMs: 15_000 }, env);
+          },
+        });
+        watchdog.start();
+        await watchdog.enterDrain('self-upgrade');
+
+        const snap = watchdog.getSnapshot();
+        expect(snap.draining).toBe(true);
+        expect(snap.status).toBe('draining');
+        expect(snap.drainReason).toBe('self-upgrade');
+        expect(watchdog.canRenewLease()).toEqual({ renewable: false, reason: 'draining' });
+
+        const persisted = readServerLease(env).lease;
+        expect(persisted?.state).toBe('draining');
+        expect(persisted?.drainReason).toBe('self-upgrade');
+        expect(persisted?.drainingSince).toBeDefined();
+        expect(persisted?.expiresAtMs).toBeGreaterThanOrEqual(lease.expiresAtMs ?? 0);
+
+        watchdog.stop();
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
   });
 
   describe('HealthMonitor Telemetry Aggregator', () => {

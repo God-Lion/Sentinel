@@ -4,15 +4,37 @@
  * Provides heartbeat health checks, unhandled crash interception,
  * automatic recovery hooks, and process uptime monitoring.
  */
-import type { WatchdogOptions } from './types.js';
+import type {
+  ProgressProofKind,
+  WatchdogOptions,
+  WatchdogSnapshot,
+  WatchdogState,
+} from './types.js';
+
+export interface ProgressProofInput {
+  kind: ProgressProofKind;
+  fingerprint?: string;
+  activeToolSpan?: string;
+  at?: number;
+}
 
 export class ProcessWatchdog {
   private readonly options: Required<WatchdogOptions>;
   private heartbeatTimer?: NodeJS.Timeout;
   private lastHeartbeat: number = Date.now();
+  private lastProgressAt: number = Date.now();
+  private progressSeq: number = 0;
+  private lastProgressKind?: ProgressProofKind;
+  private activeToolSpan?: string;
+  private lastFingerprint?: string;
+  private repeatedFingerprintCount: number = 0;
+  private loopDetected: boolean = false;
+  private draining: boolean = false;
+  private drainReason?: string;
+  private drainingSince?: number;
   private restarts: number = 0;
   private consecutiveErrors: number = 0;
-  private status: 'ok' | 'recovering' = 'ok';
+  private status: WatchdogState = 'ok';
   private running: boolean = false;
 
   private boundUncaughtHandler?: (err: Error) => void;
@@ -21,10 +43,13 @@ export class ProcessWatchdog {
   constructor(options: WatchdogOptions = {}) {
     this.options = {
       heartbeatIntervalMs: options.heartbeatIntervalMs ?? 5000,
+      progressStallMs: options.progressStallMs ?? 120_000,
+      maxRepeatedFingerprint: Math.max(2, options.maxRepeatedFingerprint ?? 3),
       maxConsecutiveErrors: options.maxConsecutiveErrors ?? 5,
       autoRecover: options.autoRecover ?? true,
       onCrash: options.onCrash ?? (() => {}),
       onRecover: options.onRecover ?? (() => {}),
+      onDrain: options.onDrain ?? (() => {}),
     };
   }
 
@@ -33,8 +58,15 @@ export class ProcessWatchdog {
    */
   start(): void {
     if (this.running) return;
+    const now = Date.now();
     this.running = true;
-    this.lastHeartbeat = Date.now();
+    this.lastHeartbeat = now;
+    this.lastProgressAt = now;
+    this.draining = false;
+    this.drainReason = undefined;
+    this.drainingSince = undefined;
+    this.loopDetected = false;
+    this.repeatedFingerprintCount = 0;
     this.status = 'ok';
 
     this.heartbeatTimer = setInterval(() => {
@@ -61,6 +93,85 @@ export class ProcessWatchdog {
   }
 
   /**
+   * Records an execution/inference-plane progress proof.
+   *
+   * Repeating the same `fingerprint` consecutively does NOT advance `progressSeq` or
+   * refresh `lastProgressAt`; once `maxRepeatedFingerprint` is hit, `loopDetected`
+   * flips true and the watchdog enters `degraded` so lease renewals stop masking loops.
+   */
+  recordProgress(input: ProgressProofInput): {
+    accepted: boolean;
+    loopDetected: boolean;
+    seq: number;
+  } {
+    const now = input.at ?? Date.now();
+    this.activeToolSpan = input.activeToolSpan;
+
+    if (input.fingerprint && input.fingerprint === this.lastFingerprint) {
+      this.repeatedFingerprintCount++;
+      if (this.repeatedFingerprintCount >= this.options.maxRepeatedFingerprint) {
+        this.loopDetected = true;
+        if (this.status === 'ok') {
+          this.status = 'degraded';
+        }
+      }
+      return {
+        accepted: false,
+        loopDetected: this.loopDetected,
+        seq: this.progressSeq,
+      };
+    }
+
+    this.lastFingerprint = input.fingerprint;
+    this.repeatedFingerprintCount = input.fingerprint ? 1 : 0;
+    this.loopDetected = false;
+    this.progressSeq++;
+    this.lastProgressAt = now;
+    this.lastProgressKind = input.kind;
+
+    if (this.status === 'degraded') {
+      this.status = 'ok';
+    }
+
+    return {
+      accepted: true,
+      loopDetected: false,
+      seq: this.progressSeq,
+    };
+  }
+
+  /**
+   * Transitions to `draining` and awaits `onDrain` so persistent state
+   * (e.g. `server.lease.json`) is updated BEFORE SIGTERM / process exit.
+   */
+  async enterDrain(reason?: string): Promise<void> {
+    if (this.draining) return;
+    this.draining = true;
+    this.drainReason = reason;
+    this.drainingSince = Date.now();
+    this.status = 'draining';
+    try {
+      await this.options.onDrain(reason);
+    } catch {
+      // Best effort persistence hook; caller still inspects lease state on exit.
+    }
+  }
+
+  /**
+   * Gates SQLite/Redis lease renewal on honest forward progress rather than
+   * control-plane `setInterval` ticks.
+   */
+  canRenewLease(now: number = Date.now()): { renewable: boolean; reason?: string } {
+    if (this.draining) return { renewable: false, reason: 'draining' };
+    if (this.status === 'recovering') return { renewable: false, reason: 'recovering' };
+    if (this.loopDetected) return { renewable: false, reason: 'loop_detected' };
+    if (now - this.lastProgressAt >= this.options.progressStallMs) {
+      return { renewable: false, reason: 'progress_stalled' };
+    }
+    return { renewable: true };
+  }
+
+  /**
    * Records an intercepted error and determines if recovery is needed.
    */
   async handleFailure(error: Error): Promise<{ recovered: boolean; restarts: number }> {
@@ -70,6 +181,10 @@ export class ProcessWatchdog {
       await this.options.onCrash(error);
     } catch {
       // Best effort notification
+    }
+
+    if (this.draining) {
+      return { recovered: false, restarts: this.restarts };
     }
 
     if (this.options.autoRecover && this.consecutiveErrors <= this.options.maxConsecutiveErrors) {
@@ -82,7 +197,7 @@ export class ProcessWatchdog {
         // Recovery failed
       }
 
-      this.status = 'ok';
+      this.status = this.draining ? 'draining' : this.loopDetected ? 'degraded' : 'ok';
       return { recovered: true, restarts: this.restarts };
     }
 
@@ -97,22 +212,37 @@ export class ProcessWatchdog {
   }
 
   /**
-   * Returns current watchdog status telemetry.
+   * Returns the full two-plane heartbeat snapshot (control plane + progress plane + drain state).
    */
-  getStatus(): {
-    status: 'ok' | 'recovering';
-    restarts: number;
-    lastHeartbeat: number;
-    consecutiveErrors: number;
-    running: boolean;
-  } {
+  getSnapshot(now: number = Date.now()): WatchdogSnapshot {
+    const progressStalled = this.loopDetected || now - this.lastProgressAt >= this.options.progressStallMs;
+    const effectiveStatus: WatchdogState =
+      this.status === 'ok' && progressStalled ? 'degraded' : this.status;
+
     return {
-      status: this.status,
-      restarts: this.restarts,
+      status: effectiveStatus,
+      processAlive: this.running,
       lastHeartbeat: this.lastHeartbeat,
+      lastProgressAt: this.lastProgressAt,
+      progressSeq: this.progressSeq,
+      progressStalled,
+      loopDetected: this.loopDetected,
+      ...(this.lastProgressKind ? { lastProgressKind: this.lastProgressKind } : {}),
+      ...(this.activeToolSpan ? { activeToolSpan: this.activeToolSpan } : {}),
+      draining: this.draining,
+      ...(this.drainReason ? { drainReason: this.drainReason } : {}),
+      ...(this.drainingSince !== undefined ? { drainingSince: this.drainingSince } : {}),
+      restarts: this.restarts,
       consecutiveErrors: this.consecutiveErrors,
       running: this.running,
     };
+  }
+
+  /**
+   * Returns current watchdog status telemetry (alias preserving the existing contract).
+   */
+  getStatus(): WatchdogSnapshot {
+    return this.getSnapshot();
   }
 
   private attachProcessListeners(): void {

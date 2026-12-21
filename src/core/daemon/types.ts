@@ -96,6 +96,40 @@ export interface EmailPollerConfig {
 
 export type HealthStatus = 'HEALTHY' | 'DEGRADED' | 'UNHEALTHY';
 
+export type WatchdogState = 'ok' | 'degraded' | 'recovering' | 'draining';
+
+export type ProgressProofKind = 'token' | 'tool' | 'checkpoint' | 'test';
+
+export interface ProgressProof {
+  /** Monotonic sequence incremented only on non-repeating forward progress. */
+  seq: number;
+  at: number;
+  kind: ProgressProofKind;
+  /** Optional action/target digest used to detect identical repeating loops. */
+  fingerprint?: string;
+  activeToolSpan?: string;
+}
+
+export interface WatchdogSnapshot {
+  status: WatchdogState;
+  /** Control-plane liveness (timer loop is running). */
+  processAlive: boolean;
+  lastHeartbeat: number;
+  /** Inference/execution-plane progress (gated against loops and stalls). */
+  lastProgressAt: number;
+  progressSeq: number;
+  progressStalled: boolean;
+  loopDetected: boolean;
+  lastProgressKind?: ProgressProofKind;
+  activeToolSpan?: string;
+  draining: boolean;
+  drainReason?: string;
+  drainingSince?: number;
+  restarts: number;
+  consecutiveErrors: number;
+  running: boolean;
+}
+
 export interface SubsystemHealth {
   server?: {
     running: boolean;
@@ -116,9 +150,14 @@ export interface SubsystemHealth {
     pollers: Record<string, PollerStatus>;
   };
   watchdog?: {
-    status: 'ok' | 'recovering';
+    status: WatchdogState;
     restarts: number;
     lastHeartbeat: number;
+    lastProgressAt?: number;
+    progressSeq?: number;
+    progressStalled?: boolean;
+    loopDetected?: boolean;
+    draining?: boolean;
   };
   githubAuth?: {
     installed: boolean;
@@ -147,10 +186,16 @@ export interface DaemonHealth {
 
 export interface WatchdogOptions {
   heartbeatIntervalMs?: number;
+  /** Max time without accepted forward progress before `progressStalled` flips true. Default: 120_000 ms. */
+  progressStallMs?: number;
+  /** Consecutive identical progress fingerprints required to flag `loopDetected`. Default: 3. */
+  maxRepeatedFingerprint?: number;
   maxConsecutiveErrors?: number;
   autoRecover?: boolean;
   onCrash?: (error: Error) => Promise<void> | void;
   onRecover?: () => Promise<void> | void;
+  /** Called synchronously during `enterDrain()` so lease files persist `draining` before SIGTERM/exit. */
+  onDrain?: (reason?: string) => Promise<void> | void;
 }
 
 export interface DaemonOptions {
