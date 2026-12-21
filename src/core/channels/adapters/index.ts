@@ -7,12 +7,16 @@ import { WebhookAdapter } from './webhook.js';
 import { SlackAdapter } from './slack.js';
 import { TeamsAdapter } from './teams.js';
 import { WebAdapter } from './web.js';
+import { DiscordAdapter } from './discord.js';
+import { WhatsAppAdapter } from './whatsapp.js';
 
 export * from './telegram.js';
 export * from './webhook.js';
 export * from './slack.js';
 export * from './teams.js';
 export * from './web.js';
+export * from './discord.js';
+export * from './whatsapp.js';
 
 export function createAdapters(config: GatewayConfig): ChannelAdapter[] {
   const adapters: ChannelAdapter[] = [];
@@ -53,6 +57,27 @@ export function createAdapters(config: GatewayConfig): ChannelAdapter[] {
             webhookUrl: creds.extra.webhookUrl,
             appId: creds.extra.appId,
             appPassword: creds.secret,
+          })
+        );
+        break;
+
+      case 'discord':
+        adapters.push(
+          new DiscordAdapter({
+            botToken: creds.token,
+            publicKeyHex: creds.secret,
+            alertChannelId: creds.extra.channelId,
+          })
+        );
+        break;
+
+      case 'whatsapp':
+        adapters.push(
+          new WhatsAppAdapter({
+            accessToken: creds.token,
+            phoneNumberId: creds.extra.phoneNumberId,
+            verifyToken: creds.secret,
+            defaultToPhone: creds.extra.toPhoneNumber,
           })
         );
         break;
