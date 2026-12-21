@@ -24,8 +24,9 @@ import {
 import { getEntity } from '../entity/index.js';
 import { currentLane, getSlmScheduler, resetSlmScheduler, sharesLocalSlmOrigin, type SlmLane, type SlmLease } from '../models/slm_lanes.js';
 import { currentTraceId, runTraceCollector } from '../telemetry/trace_store.js';
+import { chooseExecutionRoute, recordAdaptiveRouteDecision } from '../telemetry/adaptive_orchestrator.js';
 import { promptFingerprint } from './chat_prompt.js';
-import { getActivitySource, isChannelIdle, pinnedVoiceEngine } from '../models/vram_policy.js';
+import { getActivitySource, getVramSnapshot, isChannelIdle, pinnedVoiceEngine } from '../models/vram_policy.js';
 import {
   DEFAULT_BUSY_TTL_MS,
   MAX_IN_FLIGHT_CALL_DURATION_MS,
@@ -275,6 +276,7 @@ export async function callOllama(
     signal: options.signal ? AbortSignal.any([options.signal, lease.signal]) : lease.signal,
   };
 
+  let actualModel = secondaryCandidates()[0] ?? (process.env.SECONDARY_SLM_MODEL || SECONDARY_SLM_MODEL);
   try {
     // One budget for all candidate names: a name that is merely missing fails fast, but a slow server must not be
     // given the full timeout again for every alias (that turned a 25 s fallback into minutes).
@@ -285,7 +287,10 @@ export async function callOllama(
       if (remaining <= 0) break;
       try {
         const answer = await askSecondary(baseUrl, model, messages, call, remaining);
-        if (answer) return answer;
+        if (answer) {
+          actualModel = model;
+          return answer;
+        }
       } catch (err) {
         lastError = err;
         // Stopped on purpose, or out of time (or never started): the other names would be too
@@ -297,23 +302,30 @@ export async function callOllama(
   } finally {
     const finishedAt = Date.now();
     if (activeTrace) {
-      const computeMs = ttftMs ?? Math.max(0, finishedAt - startedAt);
+      const totalMs = Math.max(0, finishedAt - startedAt);
+      const computeMs = ttftMs ?? totalMs;
+      const generationMs = ttftMs !== undefined ? Math.max(0, totalMs - ttftMs) : undefined;
       const fingerprint = promptFingerprint(messages);
+      const vram = getVramSnapshot();
       runTraceCollector.recordSpan(activeTrace, {
         name: 'slm:secondary:ttft',
         kind: 'agent',
         startMs: startedAt,
-        endMs: startedAt + computeMs,
-        durationMs: computeMs,
+        endMs: startedAt + totalMs,
+        durationMs: totalMs,
         queueWaitMs: Math.max(0, lease.waitedMs),
         computeMs,
         status: 'completed',
         attributes: {
           engine: 'secondary',
+          model: actualModel,
           lane,
           queueWaitMs: Math.max(0, lease.waitedMs),
           promptFingerprint: fingerprint,
+          totalMs,
           ...(ttftMs !== undefined ? { ttftMs } : {}),
+          ...(generationMs !== undefined ? { generationMs } : {}),
+          ...(vram.sampledAt > 0 ? { vramMb: Math.round(vram.totalVramMb), vramPressure: vram.pressure } : {}),
         },
       });
     }
@@ -508,7 +520,22 @@ export async function callLmStudio(
           : ''));
   const messages = buildLmStudioMessages(prompt, options, directive);
 
-  const guard = guardedRequest(options, timeoutMs);
+  const startedAt = Date.now();
+  const activeTrace = currentTraceId();
+  let ttftMs: number | undefined;
+  const origOnToken = options.onToken;
+  const wrappedOptions: DispatchOptions = origOnToken
+    ? {
+        ...options,
+        onToken: (delta: string) => {
+          if (ttftMs === undefined) ttftMs = Math.max(0, Date.now() - startedAt);
+          origOnToken(delta);
+        },
+      }
+    : options;
+
+  const guard = guardedRequest(wrappedOptions, timeoutMs);
+  let spanStatus: 'completed' | 'failed' = 'failed';
   try {
     const res = await fetch(`${baseUrl}/chat/completions`, {
       method: 'POST',
@@ -537,8 +564,36 @@ export async function callLmStudio(
       const msg = data.choices?.[0]?.message ?? {};
       choice = { content: msg.content, reasoning_content: msg.reasoning_content ?? msg.reasoning };
     }
+    spanStatus = 'completed';
     return extractLmStudioContent(choice);
   } finally {
+    const finishedAt = Date.now();
+    if (activeTrace) {
+      const totalMs = Math.max(0, finishedAt - startedAt);
+      const computeMs = ttftMs ?? totalMs;
+      const generationMs = ttftMs !== undefined ? Math.max(0, totalMs - ttftMs) : undefined;
+      const fingerprint = promptFingerprint(messages);
+      const vram = getVramSnapshot();
+      runTraceCollector.recordSpan(activeTrace, {
+        name: 'slm:primary:ttft',
+        kind: 'agent',
+        startMs: startedAt,
+        endMs: startedAt + totalMs,
+        durationMs: totalMs,
+        computeMs,
+        status: spanStatus,
+        attributes: {
+          engine: 'primary',
+          model,
+          lane: currentLane() ?? 'agent',
+          promptFingerprint: fingerprint,
+          totalMs,
+          ...(ttftMs !== undefined ? { ttftMs } : {}),
+          ...(generationMs !== undefined ? { generationMs } : {}),
+          ...(vram.sampledAt > 0 ? { vramMb: Math.round(vram.totalVramMb), vramPressure: vram.pressure } : {}),
+        },
+      });
+    }
     guard.done();
   }
 }
@@ -687,6 +742,20 @@ function primaryCallOptions(options: DispatchOptions, lease: SlmLease, secondary
  */
 export async function dispatchPrompt(prompt: Prompt, options: DispatchOptions = {}): Promise<DispatchResult> {
   const lane = laneOf(options);
+  const activeTrace = currentTraceId();
+  if (activeTrace) {
+    try {
+      const shadowRoute = chooseExecutionRoute({
+        taskComplexity: lane === 'decision' ? 'simple' : options.requiresTools ? 'complex' : 'moderate',
+        requiresVoice: Boolean(options.voice),
+        vram: getVramSnapshot(),
+        slmLanes: Object.values(getSlmScheduler().modelTelemetry().models),
+      });
+      recordAdaptiveRouteDecision(activeTrace, shadowRoute);
+    } catch {
+      // Shadow telemetry must never affect dispatch
+    }
+  }
   const secondaryPinnedForVoice = !options.voice && pinnedVoiceEngine() === 'secondary';
   const blockSecondarySpillover =
     !options.voice &&

@@ -7,7 +7,7 @@ import { generateOptimizationRecommendations } from '../../telemetry/optimizatio
 import { chooseExecutionRoute, type TaskComplexity } from '../../telemetry/adaptive_orchestrator.js';
 import { buildImprovementDrafts } from '../../telemetry/controlled_improvement.js';
 import type { AuditEventKind } from '../../a2a/audit.js';
-import { getVramSnapshot } from '../../models/vram_policy.js';
+import { refreshVramSample } from '../../models/vram_policy.js';
 import { getSlmScheduler } from '../../models/slm_lanes.js';
 import { getDecisionReceiptStore } from '../../telemetry/decision_receipts.js';
 import { computeRunScorecard } from '../../telemetry/scorecard.js';
@@ -41,7 +41,7 @@ export const observabilityRoutes: ApiHandler = async (rq, deps) => {
     if (req.method !== 'GET') return sendJson(res, 405, { error: 'Use GET' });
     const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 50, 100));
     const traces = runTraceCollector.listTraces(limit);
-    const vram = getVramSnapshot();
+    const vram = await refreshVramSample();
     const slmLanes = Object.values(getSlmScheduler().modelTelemetry().models);
     const profile = buildHardwarePerformanceProfile(traces, { vram });
     const latest = traces[0] ? buildPerformanceBreakdown(traces[0], { vram, slmLanes }) : null;
@@ -52,7 +52,7 @@ export const observabilityRoutes: ApiHandler = async (rq, deps) => {
     if (req.method !== 'GET') return sendJson(res, 405, { error: 'Use GET' });
     const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 50, 100));
     const traces = runTraceCollector.listTraces(limit);
-    const vram = getVramSnapshot();
+    const vram = await refreshVramSample();
     const profile = buildHardwarePerformanceProfile(traces, { vram });
     const advice = generateOptimizationRecommendations(profile);
     return sendJsonUnredacted(res, 200, { timestamp: Date.now(), profile, advice });
@@ -62,7 +62,7 @@ export const observabilityRoutes: ApiHandler = async (rq, deps) => {
     if (req.method !== 'GET') return sendJson(res, 405, { error: 'Use GET' });
     const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 50, 100));
     const traces = runTraceCollector.listTraces(limit);
-    const vram = getVramSnapshot();
+    const vram = await refreshVramSample();
     const profile = buildHardwarePerformanceProfile(traces, { vram });
     const advice = generateOptimizationRecommendations(profile);
     const drafts = buildImprovementDrafts({ traces, recommendations: advice.recommendations, profile });
@@ -76,7 +76,7 @@ export const observabilityRoutes: ApiHandler = async (rq, deps) => {
       rawComplexity === 'simple' || rawComplexity === 'complex' ? rawComplexity : 'moderate';
     const requiresVoice = /^(1|true|yes)$/i.test(url.searchParams.get('voice') ?? '');
     const sensitive = /^(1|true|yes)$/i.test(url.searchParams.get('sensitive') ?? '');
-    const vram = getVramSnapshot();
+    const vram = await refreshVramSample();
     const slmLanes = Object.values(getSlmScheduler().modelTelemetry().models);
     const profile = buildHardwarePerformanceProfile(runTraceCollector.listTraces(50), { vram });
     const decision = chooseExecutionRoute({ taskComplexity, requiresVoice, sensitive, vram, slmLanes, profile });
@@ -90,7 +90,7 @@ export const observabilityRoutes: ApiHandler = async (rq, deps) => {
     const trace = runTraceCollector.getTrace(id);
     if (!trace) return sendJson(res, 404, { error: `Trace not found for '${id}'` });
     const breakdown = buildPerformanceBreakdown(trace, {
-      vram: getVramSnapshot(),
+      vram: await refreshVramSample(),
       slmLanes: Object.values(getSlmScheduler().modelTelemetry().models),
     });
     return sendJsonUnredacted(res, 200, { breakdown });
@@ -114,7 +114,7 @@ export const observabilityRoutes: ApiHandler = async (rq, deps) => {
     const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 12, 50));
     const traces = runTraceCollector.listTraces(limit);
     const diagnostics = traces.map((t) => ({ traceId: t.traceId, initiativeId: t.initiativeId, ...diagnoseTraceSignature(t) }));
-    const vram = getVramSnapshot();
+    const vram = await refreshVramSample();
     const scheduler = getSlmScheduler();
     const lanes = scheduler.modelTelemetry();
     return sendJsonUnredacted(res, 200, {
