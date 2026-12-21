@@ -6,6 +6,7 @@ import { Registry, Gauge, Counter, Histogram } from 'prom-client';
 import type { Config } from './config.js';
 import type { SessionStore } from './storage/session.js';
 import type { VectorStore } from './storage/vector.js';
+import { recordMnemoryStorageError } from './storage/error_counters.js';
 
 export class MetricsCollector {
   private registry: Registry;
@@ -142,7 +143,7 @@ export class MetricsCollector {
         }
 
         this.lastScrape = now;
-      } catch {}
+      } catch (err) { recordMnemoryStorageError('metrics', 'collect', err); }
     }
 
     return this.registry.metrics();
@@ -159,7 +160,7 @@ export class MetricsCollector {
       if (this.vectorStore) {
         totalMemories = await this.vectorStore.count();
       }
-    } catch {}
+    } catch (err) { recordMnemoryStorageError('metrics', 'collect', err); }
 
     return {
       version: '1.15.2',

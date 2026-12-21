@@ -1,23 +1,15 @@
 /**
- * Turns what agents propose about their own prompts into changes a person has decided on, and keeps the means to undo them.
- *
- * An agent never edits a profile. It hands over a proposal (the whole new file), which is validated and kept here as
- * `pending`. Nothing changes until a person approves it; approving writes the file through the profile editor (so the
- * profile is rebuilt and checked exactly as for any edit made by hand), after saving a copy of what was there. Rolling back
- * puts that copy back. Built-in profiles are never touched: a proposal can only be applied to a profile of the user's own,
- * where an inherited agent is overridden rather than changed (and rolling back removes the override).
- *
- * The profile that holds the improving agents is never a target, so the improver cannot be made to rewrite itself.
+ * Turns agent proposals into operator-reviewed changes with versioned rollback.
+ * Built-in profiles and the improver profile itself are never targets.
  */
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync, unlinkSync, mkdirSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, unlinkSync, mkdirSync } from 'node:fs';
+import * as fsPromises from 'node:fs/promises';
 import { join, dirname } from 'node:path';
-import { spawn } from 'node:child_process';
 import { diffText } from '../runtime/diff.js';
 import { evaluatePath } from '../runtime/change_policy.js';
 import { ServiceError } from '../server/initiative_service.js';
-import type { ProfileAdmin } from '../server/app_directory.js';
-import { checkImprovementApplyAllowed, isProductionMode, type WriteProvenance } from '../security/provenance.js';
-import { getImprovementStore, type ImprovementStore, type Proposal, type ProposalQuery, type RunStat } from './store.js';
+import { checkImprovementApplyAllowed, isProductionMode } from '../security/provenance.js';
+import { getImprovementStore, type ImprovementStore, type Proposal, type ProposalQuery } from './store.js';
 import { contentHash, validatePromptProposal, PROMPT_TARGET } from './validate.js';
 import { buildToolPatch, isToolPatch, registerInHost, toolPaths, validateToolProposal } from './tools.js';
 import { serverRoutePaths, validateRouteProposal, registerInRouteIndex } from './routes.js';
@@ -25,252 +17,53 @@ import { validateEngineUpgradeProposal } from './engine_upgrades.js';
 import { getRegisteredRoutes } from '../server/routes/index.js';
 import { WORKFLOW_TARGET, RoutingError, comparePlans, corpusFor, spliceRouting, splitRouting, validateRoutingProposal } from './routing.js';
 import { renderEvidence, renderRoutingEvidence, recentRunsForProfile, PRIOR_SHOWN } from './evidence_render.js';
+import {
+  ApplyQueue,
+  CORPUS_RUNS,
+  IMPROVER_PROFILE,
+  LOSSES_SHOWN,
+  RECENT_RUNS,
+  ROUTING_RUNS,
+  engineDirectoryListing,
+  errorText,
+  extractToolFiles,
+  isDirectory,
+  lineFeeds,
+  matchLineEndings,
+  pnpm,
+  readFileIfPresent,
+  summarizeRuns,
+  type ApplyProposalOptions,
+  type ChangeEffect,
+  type CommandResult,
+  type Evidence,
+  type Judgement,
+  type ProfileAccess,
+  type PromptProposalInput,
+  type RoutingEvidence,
+  type RoutingProposalInput,
+  type RunSummary,
+  type ToolEvidence,
+  type ToolsContext,
+} from './service_helpers.js';
 
-const isDirectory = (path: string): boolean => {
-  try {
-    return statSync(path).isDirectory();
-  } catch {
-    return false;
-  }
-};
-
-/** The file's text, or '' when it does not exist (a new file) or is not a file at all (a directory reads as empty, not as EISDIR). */
-const readFileIfPresent = (path: string): string => (existsSync(path) && !isDirectory(path) ? readFileSync(path, 'utf8') : '');
-
-/** What an engine upgrade is shown for a directory target: the `.ts` files in it, so a proposal can name one. */
-function engineDirectoryListing(target: string, fullPath: string): string {
-  const base = target.replace(/\/+$/, '');
-  const files = readdirSync(fullPath, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && /\.ts$/.test(entry.name) && !/\.test\.ts$/.test(entry.name))
-    .map((entry) => `${base}/${entry.name}`)
-    .sort();
-  return [`// "${target}" is a directory, not a file. An engine upgrade must name one file. Files in it:`, ...files.map((f) => `//   ${f}`)].join('\n');
-}
-
-/** The profile the improving agents live in. It cannot be improved by itself. */
-export const IMPROVER_PROFILE = 'improver';
-
-/** What the service needs of the profile directory; `ProfileManager` provides it. */
-export type ProfileAccess = Pick<ProfileAdmin, 'overview' | 'validate' | 'routePlans' | 'readFile' | 'saveFile' | 'removeFile' | 'reload'>;
-
-export interface RoutingProposalInput {
-  profile: string;
-  /** `workflows/<id>/pipeline.yaml`. */
-  target: string;
-  /** The `routing:` block as the agent proposes it, and nothing else of the file. */
-  routing: string;
-  rationale: string;
-  /** What the proposer was shown. */
-  evidence?: unknown;
-}
-
-/** What a validation of a proposal found. */
-interface Judgement {
-  errors: string[];
-  warnings: string[];
-  large: boolean;
-  changedLines: number;
-}
-
-/** Most of the corpus's losses named in a finding; the rest are counted. */
-const LOSSES_SHOWN = 8;
-/** How many recent runs' titles the routing check tries a change on, besides the canonical requests. */
-const CORPUS_RUNS = 60;
-const ROUTING_RUNS = 200;
-
-export interface PromptProposalInput {
-  profile: string;
-  /** `agents/<name>.md`. */
-  target: string;
-  /** The whole file as the agent proposes it. */
-  newContent: string;
-  rationale: string;
-  /** What the proposer was shown. */
-  evidence?: unknown;
-}
-
-/** The file's own line endings, so a proposal that arrives with others does not turn the whole file into one big change. */
-export function matchLineEndings(base: string, proposed: string): string {
-  const lf = proposed.replace(/\r\n/g, '\n');
-  return base.includes('\r\n') ? lf.replace(/\n/g, '\r\n') : lf;
-}
-
-const lineFeeds = (text: string): string => text.replace(/\r\n/g, '\n');
-
-const errorText = (err: unknown): string => (err as { message?: string })?.message ?? String(err);
-
-/** Arguments that can carry neither a shell metacharacter nor a space; proposal-derived names and paths are checked against it. */
-const SAFE_PNPM_ARG = /^[A-Za-z0-9_:.@/\\=-]+$/;
-
-interface CommandResult {
-  status: number | null;
-  stdout: string;
-  stderr: string;
-}
-
-/** How much of a command's output is kept: far more than the 500 characters that are ever shown. */
-const MAX_CAPTURED_CHARS = 1024 * 1024;
-
-/**
- * Runs `pnpm <args>` for the quality gate without holding up the server while it runs (a typecheck and a test run take
- * seconds to minutes). pnpm is a .cmd shim on Windows and needs a shell there; the command line is then built from arguments
- * checked above (an args array with `shell: true` is deprecated, DEP0190, and unescaped).
- */
-function pnpm(args: string[], cwd: string): Promise<CommandResult> {
-  const unsafe = args.find((a) => !SAFE_PNPM_ARG.test(a));
-  if (unsafe !== undefined) return Promise.resolve({ status: 1, stdout: '', stderr: `Refused: '${unsafe}' is not a safe command argument` });
-  return new Promise((resolve) => {
-    const stdio: ['ignore', 'pipe', 'pipe'] = ['ignore', 'pipe', 'pipe'];
-    const child =
-      process.platform === 'win32' ? spawn(['pnpm', ...args].join(' '), { cwd, shell: true, stdio }) : spawn('pnpm', args, { cwd, stdio });
-    let stdout = '';
-    let stderr = '';
-    // Only the start of the output is ever shown (500 characters of it), so a runaway one is not kept whole
-    child.stdout.setEncoding('utf8').on('data', (chunk: string) => void (stdout.length < MAX_CAPTURED_CHARS && (stdout += chunk)));
-    child.stderr.setEncoding('utf8').on('data', (chunk: string) => void (stderr.length < MAX_CAPTURED_CHARS && (stderr += chunk)));
-    child.on('error', (err) => resolve({ status: null, stdout, stderr: stderr || errorText(err) }));
-    child.on('close', (status) => resolve({ status, stdout, stderr }));
-  });
-}
-
-/**
- * Quality-gated applies take turns. Each one writes files, checks the whole tree with tsc and vitest, and may put the files
- * back; two at once would typecheck each other's half-written files and could restore a file over the other's change. They used
- * to take turns by accident, because the gate blocked the process. It no longer does.
- */
-export class ApplyQueue {
-  private tail: Promise<unknown> = Promise.resolve();
-
-  run<T>(task: () => Promise<T>): Promise<T> {
-    const result = this.tail.then(task);
-    this.tail = result.catch(() => undefined);
-    return result;
-  }
-}
-
-const RECENT_RUNS = 40;
-
-/** How a stretch of runs went, for comparing the runs before a change with the runs after it. */
-export interface RunSummary {
-  runs: number;
-  /** Runs that ended in failure or whose quality gate failed. */
-  failed: number;
-  /** Runs that needed more than one gate attempt. */
-  retried: number;
-  /** Mean gate attempts over the runs that had a gate. */
-  averageAttempts?: number;
-}
-
-/** The runs on either side of an applied change. The statistics are team-wide, so this is a hint to look at, not proof the prompt did it. */
-export interface ChangeEffect {
-  window: number;
-  appliedAt: number;
-  before: RunSummary;
-  after: RunSummary;
-}
-
-const summarizeRuns = (runs: readonly RunStat[]): RunSummary => {
-  const attempts = runs.map((r) => r.attempts).filter((n): n is number => typeof n === 'number');
-  return {
-    runs: runs.length,
-    failed: runs.filter((r) => r.status === 'FAILED_EXECUTION' || r.gatePassed === false).length,
-    retried: runs.filter((r) => (r.attempts ?? 1) > 1).length,
-    averageAttempts: attempts.length > 0 ? Math.round((attempts.reduce((a, b) => a + b, 0) / attempts.length) * 100) / 100 : undefined,
-  };
-};
-
-/** What `evidenceFor` hands the reflect workflow. */
-export interface Evidence {
-  profile: string;
-  agent: string;
-  target: string;
-  /** The agent file as it is now, and whether the profile owns it. */
-  base: string;
-  own: boolean;
-  /** The runs and lessons, as prose for the prompt. */
-  text: string;
-  runs: number;
-}
-
-/** What `routingEvidenceFor` hands the routing workflow. */
-export interface RoutingEvidence {
-  profile: string;
-  workflow: string;
-  target: string;
-  /** The current `routing:` block, and whether the profile owns the workflow file. */
-  block: string;
-  own: boolean;
-  /** How the runs were routed, as prose for the prompt. */
-  text: string;
-  runs: number;
-}
-
-/** What engine tool proposals need: the source tree they are patches for, and the operations it already has. */
-export interface ToolsContext {
-  /** The folder holding `src/` and `test/`. */
-  repoRoot: string;
-  /** Names of the operations the engine's host already provides. */
-  operationNames: () => string[];
-}
-
-/** What `toolEvidenceFor` hands the tools workflow. */
-export interface ToolEvidence {
-  profile: string;
-  /** How the runs went, and what the engine already offers, as prose for the prompt. */
-  text: string;
-  runs: number;
-  /** The operations that exist, which a proposal must not redefine. */
-  existing: string[];
-}
-
-export interface ApplyProposalOptions {
-  decidedBy?: string;
-  note?: string;
-  autoRestart?: boolean;
-  skipQualityGate?: boolean;
-  provenance?: WriteProvenance;
-}
-
-/** Extracts source and test file content from a level 3 proposal, either from evidence or the patch text. */
-export function extractToolFiles(proposal: Proposal, name: string): { source: string; test: string } {
-  const ev = proposal.evidence as { tool?: { source?: string; test?: string } } | undefined;
-  if (ev?.tool?.source && ev?.tool?.test) {
-    return { source: ev.tool.source, test: ev.tool.test };
-  }
-  const patch = proposal.newContent;
-  const sourcePath = `src/core/app/ops/${name}.ts`;
-  const testPath = `test/${name}.test.ts`;
-
-  const extractFromDiff = (fileRelPath: string): string => {
-    const header = `diff --git a/${fileRelPath} b/${fileRelPath}`;
-    const start = patch.indexOf(header);
-    if (start < 0) throw new Error(`Patch does not contain section for ${fileRelPath}`);
-    const nextStart = patch.indexOf('diff --git', start + header.length);
-    const chunk = nextStart >= 0 ? patch.slice(start, nextStart) : patch.slice(start);
-    const lines = chunk.split('\n');
-    const out: string[] = [];
-    let inHunk = false;
-    for (const line of lines) {
-      if (line.startsWith('@@')) {
-        inHunk = true;
-        continue;
-      }
-      if (inHunk) {
-        if (line.startsWith('+') && !line.startsWith('+++')) {
-          out.push(line.slice(1));
-        } else if (line.startsWith(' ') && !line.startsWith('---')) {
-          out.push(line.slice(1));
-        }
-      }
-    }
-    return out.join('\n');
-  };
-
-  return {
-    source: extractFromDiff(sourcePath),
-    test: extractFromDiff(testPath),
-  };
-}
+export {
+  ApplyQueue,
+  IMPROVER_PROFILE,
+  extractToolFiles,
+  matchLineEndings,
+  type ApplyProposalOptions,
+  type ChangeEffect,
+  type CommandResult,
+  type Evidence,
+  type ProfileAccess,
+  type PromptProposalInput,
+  type RoutingEvidence,
+  type RoutingProposalInput,
+  type RunSummary,
+  type ToolEvidence,
+  type ToolsContext,
+} from './service_helpers.js';
 
 export class ImprovementService {
   private readonly proposalListeners: Array<(proposal: Proposal) => void | Promise<void>> = [];
@@ -811,14 +604,14 @@ export class ImprovementService {
       test = test ?? extracted.test;
     }
 
-    const registryBase = existsSync(registryPath) ? readFileSync(registryPath, 'utf8') : '';
+    const registryBase = existsSync(registryPath) ? await fsPromises.readFile(registryPath, 'utf8') : '';
     const patchedRegistry = registerInRouteIndex(routeName, registryBase);
 
-    mkdirSync(dirname(sourcePath), { recursive: true });
-    mkdirSync(dirname(testPath), { recursive: true });
-    writeFileSync(sourcePath, source, 'utf8');
-    writeFileSync(testPath, test, 'utf8');
-    if (registryBase && patchedRegistry !== registryBase) writeFileSync(registryPath, patchedRegistry, 'utf8');
+    await fsPromises.mkdir(dirname(sourcePath), { recursive: true });
+    await fsPromises.mkdir(dirname(testPath), { recursive: true });
+    await fsPromises.writeFile(sourcePath, source, 'utf8');
+    await fsPromises.writeFile(testPath, test, 'utf8');
+    if (registryBase && patchedRegistry !== registryBase) await fsPromises.writeFile(registryPath, patchedRegistry, 'utf8');
 
     await this.runQualityGate(proposal.id, options, tools.repoRoot, {
       testFile: paths.test,
@@ -846,16 +639,16 @@ export class ImprovementService {
     this.assertWritable(targetPath);
 
     if (isDirectory(fullTarget)) throw new ServiceError(400, `Target "${targetPath}" is a directory, not a file; this upgrade cannot be applied.`);
-    const originalContent = existsSync(fullTarget) ? readFileSync(fullTarget, 'utf8') : null;
+    const originalContent = existsSync(fullTarget) ? await fsPromises.readFile(fullTarget, 'utf8') : null;
     const upgradeSource = evidence.engineUpgrade?.source ?? proposal.newContent;
     const upgradeTest = evidence.engineUpgrade?.test;
     const testPath = upgradeTest ? join(tools.repoRoot, `test/engine_${contentHash(targetPath).slice(0, 8)}.test.ts`) : undefined;
 
-    mkdirSync(dirname(fullTarget), { recursive: true });
-    writeFileSync(fullTarget, upgradeSource, 'utf8');
+    await fsPromises.mkdir(dirname(fullTarget), { recursive: true });
+    await fsPromises.writeFile(fullTarget, upgradeSource, 'utf8');
     if (upgradeTest && testPath) {
-      mkdirSync(dirname(testPath), { recursive: true });
-      writeFileSync(testPath, upgradeTest, 'utf8');
+      await fsPromises.mkdir(dirname(testPath), { recursive: true });
+      await fsPromises.writeFile(testPath, upgradeTest, 'utf8');
     }
 
     await this.runQualityGate(proposal.id, options, tools.repoRoot, {

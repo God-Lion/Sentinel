@@ -17,6 +17,8 @@ import { mnemoryClient } from '../memory/mnemory/client.js';
 import { BoardStore, CLAIMABLE, type NewTaskRecord, type TaskPatch, type TaskRecord } from './store.js';
 import { checkCreate, DraftError, sanitizeDraft, type DraftRecord, type TaskDraft } from './guards.js';
 import { setPrimarySlmBusy } from '../models/slm_busy.js';
+import { importBoardTasks } from './board_import.js';
+import { deriveBoardFollowUps } from './board_followups.js';
 import type { Alerts } from './alerts.js';
 import { buildDigest, clipForChat, digestWindow, parseDigestTime, renderDigest, renderDigestSlack, type Digest, type DigestTime } from './digest.js';
 
@@ -760,66 +762,17 @@ export class BoardService {
    * as it is, so importing twice changes nothing. Returns how many tasks were new.
    */
   importTasks(app: string, raw: unknown): { imported: number; skipped: number } {
-    if (!Array.isArray(raw)) throw new ServiceError(400, 'tasks must be an array');
-    const now = this.clock();
-    let imported = 0;
-    let skipped = 0;
-    for (const item of raw.slice(0, 1000)) {
-      const old = asRecord(item);
-      const id = typeof old?.id === 'string' ? old.id : '';
-      if (!old || !/^TASK-[A-Z0-9]+$/.test(id) || typeof old.description !== 'string' || this.store.get(id)) {
-        skipped++;
-        continue;
-      }
-      let status = (['backlog', 'running', 'awaiting_approval', 'done', 'failed'].includes(String(old.status)) ? old.status : 'backlog') as TaskStatus;
-      let note = typeof old.note === 'string' ? old.note : null;
-      if (status === 'running') {
-        status = 'backlog';
-        note = 'Was running when the board moved to the server. Run it again when you are ready.';
-      } else if (status === 'awaiting_approval' && !this.launcher.isActive(id)) {
-        status = 'failed';
-        note = NO_DECISION_NOTE;
-      }
-      const highImpact = old.highImpact === true;
-      const created = Date.parse(String(old.createdAt));
-      const record: NewTaskRecord = {
-        id,
-        app,
-        title: typeof old.title === 'string' && old.title.trim() ? old.title.trim().slice(0, MAX_TITLE_CHARS) : titleFrom(old.description),
-        description: old.description.slice(0, MAX_DESCRIPTION_CHARS),
-        status,
-        assignee: null,
-        priority: 1,
-        highImpact,
-        autonomous: old.autonomous === true && !highImpact,
-        targetDirectory: typeof old.targetDirectory === 'string' ? old.targetDirectory : 'src',
-        workspaceRoot: null,
-        budgetUsd: typeof old.budgetUsd === 'number' && old.budgetUsd >= 0 ? old.budgetUsd : 25000,
-        verificationCommands: Array.isArray(old.verificationCommands) ? old.verificationCommands.filter((c): c is string => typeof c === 'string') : null,
-        requireChanges: old.requireChanges === true,
-        readOnly: old.readOnly === true,
-        referenceArtifactIds: Array.isArray(old.referenceArtifactIds) ? old.referenceArtifactIds.filter((c): c is string => typeof c === 'string') : null,
-        origin: 'import',
-        createdBy: 'operator',
-        parentTaskId: null,
-        rootTaskId: id,
-        depth: 0,
-        sourceArtifactIds: [],
-        fingerprint: null,
-        createdByRunId: null,
-        note,
-        result: (asRecord(old.result) as unknown as TaskResult | undefined) ?? null,
-        artifactIds: Array.isArray(old.artifactIds) ? old.artifactIds.filter((c): c is string => typeof c === 'string') : [],
-        startedAt: Number.isFinite(Date.parse(String(old.startedAt))) ? Date.parse(String(old.startedAt)) : null,
-      };
-      this.store.insert(record, now, Number.isFinite(created) ? created : now);
-      imported++;
-    }
-    if (imported > 0) {
-      this.log('info', `imported ${imported} task(s) from the browser's board`);
-      this.notifyQueueChanged();
-    }
-    return { imported, skipped };
+    return importBoardTasks(
+      {
+        store: this.store,
+        isActive: (id) => this.launcher.isActive(id),
+        clock: this.clock,
+        log: this.log,
+        notifyQueueChanged: () => this.notifyQueueChanged(),
+      },
+      app,
+      raw
+    );
   }
 
   // ---- running ----
@@ -1044,109 +997,23 @@ export class BoardService {
    * charged to the task and its tree like any run.
    */
   private async deriveFollowUps(id: string, runId: number, startedAt: number, outcome: 'completed' | 'failed', report: RunReport | undefined): Promise<void> {
-    const settings = this.store.settings();
-    const plan = this.launcher.planFollowUps;
-    const parent = this.store.get(id);
-    if (!settings.autoDerive || !plan || !parent || !report) return;
-    if (isZeroDiffFailure(report)) return;
-
-    const limits = (askedThisRun: number, duplicate?: TaskRecord) =>
-      checkCreate({
-        settings,
-        parent,
-        askedThisRun,
-        treeSpentUsd: this.store.spentByTree(parent.rootTaskId),
-        openAgentTasks: this.store.openAgentTasks(parent.app),
-        duplicate,
-      });
-    // A task that could not have a child anyway does not cost the planner a turn
-    const blocked = limits(this.store.countCreatedByRun(runId));
-    if (blocked) {
-      this.log('info', `no follow-up work was planned for '${parent.title}' (${id}): ${blocked}`);
-      return;
-    }
-
-    this.planningIds.add(id);
-    try {
-      let artifacts: PlannerArtifact[] = [];
-      try {
-        artifacts = (await this.artifactDocs(id)).filter((a) => a.savedAt >= startedAt - 1000);
-      } catch {
-        // The planner still has the report
-      }
-      let memory = '';
-      try {
-        memory = (await this.recallMemory?.(`${parent.title} ${parent.description}`.slice(0, 600), parent.workspaceRoot ?? undefined)) ?? '';
-      } catch {
-        // The planner still has the report
-      }
-      const prompt = buildPlannerInput({
-        task: parent,
-        outcome,
-        report: report as Record<string, any>,
-        artifacts,
-        memory,
-        tree: this.store.tree(parent.rootTaskId),
-        ready: this.store.nextTodo(parent.app),
-        maxTasks: Math.max(0, settings.maxTasksPerRun - this.store.countCreatedByRun(runId)),
-      });
-      const planned = await plan.call(this.launcher, parent.app, prompt, parent.workspaceRoot ?? undefined);
-      if (!planned) return;
-
-      // Charged like a run: to the day, and to the whole tree of tasks
-      const now = this.clock();
-      const costUsd = (planned.totalTokens / 1_000_000) * settings.usdPerMillionTokens;
-      const trigger = this.store.runsOf(id).find((r) => r.id === runId)?.trigger ?? 'human';
-      const plannerRun = this.store.addRun({ taskId: id, rootTaskId: parent.rootTaskId, initiativeId: null, mode: 'planner', trigger, startedAt: now });
-      this.store.finishRun(plannerRun, { status: 'completed', tokens: planned.totalTokens, costUsd, finishedAt: now, detail: planned.plan.reasoning });
-      this.store.addSpend(id, planned.totalTokens, costUsd, now);
-
-      let created = 0;
-      for (const proposed of planned.plan.tasks) {
-        let record: DraftRecord;
-        try {
-          record = sanitizeDraft(
-            {
-              title: proposed.title,
-              description: `${proposed.description}\n\nWhy: ${proposed.rationale}`,
-              assignee: proposed.assignee || undefined,
-              priority: proposed.priority,
-              targetDirectory: proposed.targetDirectory || undefined,
-              highImpact: proposed.highImpact,
-              dedupKey: proposed.dedupKey || undefined,
-              sourceArtifactIds: proposed.sourceArtifactIds,
-            },
-            {
-              app: parent.app,
-              parent,
-              assignable: this.launcher.assignableAgents(parent.app),
-              origin: 'artifact-derivation',
-              createdBy: 'planner',
-              createdByRunId: runId,
-            }
-          );
-        } catch (err) {
-          if (err instanceof DraftError) {
-            this.log('warn', `the planner proposed a task for '${parent.title}' (${id}) that could not be used: ${err.message}`);
-            continue;
-          }
-          throw err;
-        }
-        const reason = limits(this.store.countCreatedByRun(runId), this.store.findDuplicate(parent.app, record.fingerprint!, parent.rootTaskId));
-        if (reason) {
-          this.log('info', `a follow-up task for '${parent.title}' (${id}) was not added: ${reason}`);
-          continue;
-        }
-        this.store.insert({ ...record, id: newTaskId() }, this.clock());
-        created++;
-      }
-      this.log('info', `the planner read '${parent.title}' (${id}) and added ${created} follow-up task(s): ${planned.plan.reasoning}`);
-    } catch (err) {
-      this.log('warn', `could not plan follow-up work for '${parent.title}' (${id}): ${messageOf(err)}`);
-    } finally {
-      this.planningIds.delete(id);
-      this.notifyQueueChanged();
-    }
+    await deriveBoardFollowUps(
+      {
+        store: this.store,
+        launcher: this.launcher,
+        planningIds: this.planningIds,
+        artifactDocs: this.artifactDocs,
+        recallMemory: this.recallMemory,
+        clock: this.clock,
+        log: this.log,
+        notifyQueueChanged: () => this.notifyQueueChanged(),
+      },
+      id,
+      runId,
+      startedAt,
+      outcome,
+      report
+    );
   }
 
   /** Puts a stopped task's card back to wait when nothing will report the end of its run. */

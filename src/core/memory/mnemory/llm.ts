@@ -7,6 +7,7 @@
 
 import { OpenAI } from 'openai';
 import type { LLMConfig } from './config.js';
+import { recordMnemoryStorageError } from './storage/error_counters.js';
 
 export function cleanResponse(text: string): string {
   // Remove <think>...</think> blocks
@@ -26,13 +27,13 @@ export function parseJsonResponse<T = any>(text: string): T {
 
   try {
     return JSON.parse(cleaned) as T;
-  } catch {}
+  } catch (err) { recordMnemoryStorageError('llm', 'parse_json', err); }
 
   const match = cleaned.match(/\{[\s\S]*\}/);
   if (match) {
     try {
       return JSON.parse(match[0]) as T;
-    } catch {}
+    } catch (err) { recordMnemoryStorageError('llm', 'parse_json', err); }
   }
 
   throw new Error(`Could not parse JSON from LLM response: ${text.slice(0, 200)}`);

@@ -7,6 +7,7 @@ import type { MemoryService } from './memory.js';
 import type { Config } from './config.js';
 import { buildConsolidationPrompt } from './prompts.js';
 import type { ImportanceLevel, MemoryItem, MemoryType, Role } from './types.js';
+import { recordMnemoryStorageError } from './storage/error_counters.js';
 
 export interface ConsolidationResult {
   session_id: string;
@@ -125,7 +126,7 @@ export class ConsolidationService {
                       revision_state: 'superseded',
                     });
                     supersededIds.add(src.id);
-                  } catch {}
+                  } catch (err) { recordMnemoryStorageError('consolidation', 'synthesize', err); }
                 }
               }
             }
@@ -184,7 +185,7 @@ export class ConsolidationService {
                       revision_state: 'superseded',
                     });
                     supersededIds.add(src.id);
-                  } catch {}
+                  } catch (err) { recordMnemoryStorageError('consolidation', 'synthesize', err); }
                 }
               }
             }

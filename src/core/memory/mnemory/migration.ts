@@ -6,6 +6,7 @@
  */
 
 import type { QdrantClient } from '@qdrant/js-client-rest';
+import { recordMnemoryStorageError } from './storage/error_counters.js';
 
 export const META_COLLECTION = '_mnemory_meta';
 export const META_POINT_ID = '00000000-0000-0000-0000-000000000000';
@@ -74,7 +75,7 @@ export class MigrationRunner {
           progress: payload.progress || null,
         };
       }
-    } catch {}
+    } catch (err) { recordMnemoryStorageError('migration', 'run', err); }
 
     return {
       applied: [],
@@ -166,7 +167,7 @@ export function getDefaultMigrations(collectionName: string): Migration[] {
               field_schema: 'keyword',
               wait: true,
             });
-          } catch {}
+          } catch (err) { recordMnemoryStorageError('migration', 'run', err); }
         }
       },
     },

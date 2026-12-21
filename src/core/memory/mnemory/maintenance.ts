@@ -9,6 +9,7 @@ import type { FsckService } from './fsck.js';
 import type { ConsolidationService } from './consolidation.js';
 import type { MetricsCollector } from './metrics.js';
 import type { MemoryService } from './memory.js';
+import { recordMnemoryStorageError } from './storage/error_counters.js';
 
 export class MaintenanceService {
   private config: Config;
@@ -64,7 +65,7 @@ export class MaintenanceService {
       this.fsckTimer = setInterval(async () => {
         try {
           await this.runFsckSweep();
-        } catch {}
+        } catch (err) { recordMnemoryStorageError('maintenance', 'scheduled_job', err); }
         this._nextFsckRun = Date.now() + fsckIntervalMs;
       }, fsckIntervalMs);
     }
@@ -77,7 +78,7 @@ export class MaintenanceService {
       this.consolidationTimer = setInterval(async () => {
         try {
           await this.runConsolidationSweep();
-        } catch {}
+        } catch (err) { recordMnemoryStorageError('maintenance', 'scheduled_job', err); }
         this._nextConsolidationRun = Date.now() + consolidationIntervalMs;
       }, consolidationIntervalMs);
     }

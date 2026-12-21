@@ -1,15 +1,11 @@
 /**
- * Business logic layer for mnemory-ts.
- *
- * Orchestrates the vector store (fast memory) and artifact store (slow memory)
- * to provide a unified memory interface. Handles validation, reranking,
- * core memory assembly, and artifact lifecycle.
+ * Business logic layer for mnemory-ts: orchestrates vector store, artifact store, validation, reranking, and lifecycle.
  */
-
 import crypto from 'node:crypto';
 import type { Config } from './config.js';
 import { VectorStore } from './storage/vector.js';
 import { ArtifactStore } from './storage/artifact.js';
+import { recordMnemoryStorageError } from './storage/error_counters.js';
 import { RevisionService } from './revisions.js';
 import { LLMClient, parseJsonResponse } from './llm.js';
 import {
@@ -231,7 +227,7 @@ export class MemoryService {
             validatedActions.push(...splitActions);
             continue;
           }
-        } catch {}
+        } catch (err) { recordMnemoryStorageError('memory', 'op', err); }
       }
       validatedActions.push(act);
     }
@@ -296,7 +292,7 @@ export class MemoryService {
         }
         if (!importance && parsed.importance) importance = validateImportance(parsed.importance);
         if (pinned === undefined && parsed.pinned !== undefined) pinned = Boolean(parsed.pinned);
-      } catch {}
+      } catch (err) { recordMnemoryStorageError('memory', 'op', err); }
     }
 
     const effectiveType = memType || 'fact';
@@ -672,7 +668,7 @@ export class MemoryService {
         generatedQueries = parsed.queries;
       }
       dateRange = parsed.date_range || null;
-    } catch {}
+    } catch (err) { recordMnemoryStorageError('memory', 'op', err); }
 
     // 2. Search vector store across all queries
     const candidateMap = new Map<string, MemoryItem>();
@@ -715,7 +711,7 @@ export class MemoryService {
           }
         }
       }
-    } catch {}
+    } catch (err) { recordMnemoryStorageError('memory', 'op', err); }
 
     const reranked = Array.from(candidateMap.values())
       .sort((a, b) => (b.score ?? 0) - (a.score ?? 0))
