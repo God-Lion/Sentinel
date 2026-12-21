@@ -11,6 +11,16 @@
  */
 import type Database from 'better-sqlite3';
 import { getDbDir, openDatabase } from '../../../utils/sqlite_file.js';
+import {
+  approxCosineInt8,
+  deleteFts5Row,
+  ensureFts5Table,
+  fuseRrf,
+  quantizeInt8,
+  searchFts5,
+  upsertFts5Row,
+  type QuantizedVec,
+} from './hybrid_index.js';
 
 interface LocalPoint {
   id: string;
@@ -18,6 +28,7 @@ interface LocalPoint {
   dense: number[] | null;
   denseVec: Float32Array | null;
   denseNorm: number;
+  denseQ8: QuantizedVec | null;
   sparse: { indices: number[]; values: number[] } | null;
 }
 
@@ -120,19 +131,25 @@ export class LocalVectorClient {
       this.conn.exec(`CREATE TABLE IF NOT EXISTS vector_points (
         collection TEXT NOT NULL, id TEXT NOT NULL, payload TEXT NOT NULL, dense TEXT, sparse TEXT, PRIMARY KEY (collection, id)
       );`);
+      ensureFts5Table(this.conn);
       const rows = this.conn.prepare('SELECT collection, id, payload, dense, sparse FROM vector_points').all() as Array<Record<string, string | null>>;
+      const ftsCount = (this.conn.prepare('SELECT count(*) as c FROM vector_points_fts').get() as { c: number }).c;
+      const needsFtsBackfill = rows.length > 0 && ftsCount === 0;
       for (const row of rows) {
         try {
           const dense: number[] | null = row.dense ? JSON.parse(row.dense) : null;
           const packed = packDense(dense);
+          const payload = JSON.parse(row.payload as string);
           this.points(row.collection as string).set(row.id as string, {
             id: row.id as string,
-            payload: JSON.parse(row.payload as string),
+            payload,
             dense,
             denseVec: packed.vec,
             denseNorm: packed.norm,
+            denseQ8: quantizeInt8(packed.vec),
             sparse: row.sparse ? JSON.parse(row.sparse) : null,
           });
+          if (needsFtsBackfill) upsertFts5Row(this.conn, row.collection as string, row.id as string, payload);
         } catch {
           // An unreadable row is skipped; the rest still loads
         }
@@ -156,6 +173,7 @@ export class LocalVectorClient {
     this.db
       .prepare('INSERT INTO vector_points (collection, id, payload, dense, sparse) VALUES (?, ?, ?, ?, ?) ON CONFLICT (collection, id) DO UPDATE SET payload = excluded.payload, dense = excluded.dense, sparse = excluded.sparse')
       .run(collection, p.id, JSON.stringify(p.payload), p.dense ? JSON.stringify(p.dense) : null, p.sparse ? JSON.stringify(p.sparse) : null);
+    upsertFts5Row(this.db, collection, p.id, p.payload);
   }
 
   close(): void {
@@ -189,7 +207,15 @@ export class LocalVectorClient {
         const dense: number[] | null = Array.isArray(v) ? v : Array.isArray(v?.['']) ? v[''] : null;
         const packed = packDense(dense);
         const sparse = v && !Array.isArray(v) && isSparse(v.bm25) ? v.bm25 : null;
-        const point: LocalPoint = { id, payload: { ...(p.payload ?? {}) }, dense, denseVec: packed.vec, denseNorm: packed.norm, sparse };
+        const point: LocalPoint = {
+          id,
+          payload: { ...(p.payload ?? {}) },
+          dense,
+          denseVec: packed.vec,
+          denseNorm: packed.norm,
+          denseQ8: quantizeInt8(packed.vec),
+          sparse,
+        };
         m.set(id, point);
         this.persist(collection, point);
       }
@@ -274,6 +300,7 @@ export class LocalVectorClient {
       for (const id of doomed) {
         m.delete(id);
         delStmt.run(collection, id);
+        deleteFts5Row(this.db, collection, id);
       }
     });
     commitBatch();
@@ -291,9 +318,23 @@ export class LocalVectorClient {
     const shape = (p: LocalPoint, score: number) => ({ id: p.id, score, ...(withPayload && { payload: { ...p.payload } }) });
 
     const rank = (spec: { query: any; using?: string; filter?: Condition; limit?: number }): Array<{ p: LocalPoint; score: number }> => {
+      const topK = spec.limit ?? limit;
+      if (spec.using === 'fts5' && typeof spec.query === 'string') {
+        const ftsHits = searchFts5(this.db, collection, spec.query, Math.max(topK * 3, 20));
+        const out: Array<{ p: LocalPoint; score: number }> = [];
+        for (const hit of ftsHits) {
+          const p = m.get(hit.id);
+          if (!p || !matchesFilter(p.payload, spec.filter)) continue;
+          out.push({ p, score: hit.score });
+          if (out.length >= topK) break;
+        }
+        return out;
+      }
+
       const scored: Array<{ p: LocalPoint; score: number }> = [];
       const sparseWeights = isSparse(spec.query) ? buildSparseQueryWeights(spec.query) : null;
       const densePacked = Array.isArray(spec.query) ? packDense(spec.query) : null;
+      const denseQ8 = densePacked?.vec && m.size >= 512 ? quantizeInt8(densePacked.vec) : null;
 
       for (const p of m.values()) {
         if (!matchesFilter(p.payload, spec.filter)) continue;
@@ -303,27 +344,49 @@ export class LocalVectorClient {
           if (s > 0) scored.push({ p, score: s });
         } else if (densePacked?.vec) {
           if (!p.denseVec) continue;
-          scored.push({ p, score: cosinePacked(densePacked.vec, densePacked.norm, p.denseVec, p.denseNorm) });
+          const s = denseQ8 && p.denseQ8
+            ? approxCosineInt8(denseQ8, densePacked.norm, p.denseQ8, p.denseNorm)
+            : cosinePacked(densePacked.vec, densePacked.norm, p.denseVec, p.denseNorm);
+          scored.push({ p, score: s });
         }
       }
-      return scored.sort((a, b) => b.score - a.score).slice(0, spec.limit ?? limit);
+      const candidates = scored.sort((a, b) => b.score - a.score).slice(0, denseQ8 ? Math.max(topK * 4, 32) : topK);
+      if (denseQ8 && densePacked?.vec) {
+        return candidates
+          .map(({ p }) => ({ p, score: cosinePacked(densePacked.vec!, densePacked.norm, p.denseVec!, p.denseNorm) }))
+          .sort((a, b) => b.score - a.score)
+          .slice(0, topK);
+      }
+      return candidates;
     };
 
     if (args.prefetch && args.query?.fusion === 'rrf') {
-      const fused = new Map<string, { p: LocalPoint; score: number }>();
+      const lists: Array<Array<{ id: string; p: LocalPoint }>> = [];
       for (let sIdx = 0; sIdx < args.prefetch.length; sIdx++) {
         if (sIdx > 0 && m.size >= 1024) {
           await new Promise<void>((resolve) => setImmediate(resolve));
         }
-        rank(args.prefetch[sIdx]).forEach(({ p }, i) => {
-          const entry = fused.get(p.id) ?? { p, score: 0 };
-          entry.score += 1 / (60 + i + 1);
-          fused.set(p.id, entry);
-        });
+        lists.push(rank(args.prefetch[sIdx]).map(({ p }) => ({ id: p.id, p })));
       }
-      return { points: [...fused.values()].sort((a, b) => b.score - a.score).slice(0, limit).map(({ p, score }) => shape(p, score)) };
+      return { points: fuseRrf(lists, limit).map(({ item, score }) => shape(item.p, score)) };
     }
 
     return { points: rank({ query: args.query, using: args.using, filter: args.filter, limit }).slice(0, limit).map(({ p, score }) => shape(p, score)) };
+  }
+
+  /** Convenience hybrid search fusing FTS5 BM25 lexical recall with dense vector cosine via RRF. */
+  async hybridSearch(
+    collection: string,
+    args: { text?: string; vector?: number[]; filter?: Condition; limit?: number; with_payload?: boolean }
+  ): Promise<{ points: Array<{ id: string; score: number; payload?: Record<string, any> }> }> {
+    const limit = args.limit ?? 10;
+    const prefetch: any[] = [];
+    if (args.text?.trim()) prefetch.push({ query: args.text, using: 'fts5', filter: args.filter, limit: limit * 2 });
+    if (args.vector?.length) prefetch.push({ query: args.vector, filter: args.filter, limit: limit * 2 });
+    if (prefetch.length === 0) return { points: [] };
+    if (prefetch.length === 1) {
+      return this.query(collection, { ...prefetch[0], limit, with_payload: args.with_payload });
+    }
+    return this.query(collection, { prefetch, query: { fusion: 'rrf' }, limit, with_payload: args.with_payload });
   }
 }

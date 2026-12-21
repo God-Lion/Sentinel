@@ -6,6 +6,7 @@
 import { BaseLlm, type BaseLlmConnection, type LlmRequest, type LlmResponse } from '@google/adk';
 import { computePrefixHash, splitHandoffSystemPrompt } from '../app/handoffs.js';
 import { parseLooseJson } from './loose_json.js';
+import { StreamingToolCallAccumulator } from './streaming_json_parser.js';
 import { repairToolCallArgs, type ToolJsonSchema } from './tool_call_repair.js';
 import { ProviderHttpError, parseRetryAfterHeader } from '../config/model_ring.js';
 import { SlmRefusedError, currentLane, engineForBaseUrl, getSlmScheduler, markQueuedForModel } from '../models/slm_lanes.js';
@@ -298,7 +299,7 @@ export async function* readChatStream(
   let content = '';
   let reasoning = '';
   let usage: any;
-  const calls = new Map<number, { id?: string; name: string; arguments: string }>();
+  const toolCalls = new StreamingToolCallAccumulator();
   let pending = '';
   let lastPartialAt = 0;
   for await (const chunk of sseJson(body, abortSignal)) {
@@ -311,13 +312,7 @@ export async function* readChatStream(
     }
     const rDelta = delta.reasoning_content || delta.reasoning;
     if (rDelta) reasoning += rDelta;
-    for (const tc of delta.tool_calls ?? []) {
-      const call = calls.get(tc.index ?? 0) ?? { name: '', arguments: '' };
-      if (tc.id) call.id = tc.id;
-      if (tc.function?.name) call.name += tc.function.name;
-      if (tc.function?.arguments) call.arguments += tc.function.arguments;
-      calls.set(tc.index ?? 0, call);
-    }
+    toolCalls.pushDeltas(delta.tool_calls);
     const at = now();
     if (at - lastPartialAt >= PARTIAL_EVERY_MS) {
       lastPartialAt = at;
@@ -331,7 +326,7 @@ export async function* readChatStream(
     {
       content,
       reasoning_content: reasoning,
-      tool_calls: [...calls.entries()].sort(([a], [b]) => a - b).map(([, c]) => ({ id: c.id, function: { name: c.name, arguments: c.arguments } })),
+      tool_calls: toolCalls.finalize().map((c) => ({ id: c.id, function: c.function })),
     },
     usage,
     toolSchemas,

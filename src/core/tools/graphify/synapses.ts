@@ -7,6 +7,7 @@
  * - Flags cross-synaptic verification checkpoints to safeguard shared contracts.
  */
 import { graphifyClientFor, type GraphifyClient } from './client.js';
+import { getReverseAdjacencyCache } from './blast_cache.js';
 import type { GraphNode, InterfaceContract } from './types.js';
 import { getWorkspaceRoot } from '../../runtime/tools.js';
 
@@ -47,13 +48,16 @@ const CRITICAL_JUNCTION_PATTERNS = [
  */
 export async function calculateBlastRadius(
   targetFilesOrSymbols: string[],
-  options: { root?: string; maxDepth?: number } = {}
+  options: { root?: string; maxDepth?: number; maxNodes?: number } = {}
 ): Promise<BlastRadiusAssessment> {
   const root = options.root ?? getWorkspaceRoot();
   const graph = graphifyClientFor(root);
-  await graph.loadGraph();
+  const graphData = await graph.loadGraph();
+  const adjCache = getReverseAdjacencyCache(root);
+  if (graphData) adjCache.syncFromGraph(graphData);
 
   const maxDepth = options.maxDepth ?? 2;
+  const maxNodes = options.maxNodes ?? 250;
   const targets = (targetFilesOrSymbols || []).map((t) => t.trim()).filter(Boolean);
 
   if (targets.length === 0) {
@@ -79,7 +83,6 @@ export async function calculateBlastRadius(
 
   // 1. Resolve initial seed nodes
   const seedNodes: GraphNode[] = [];
-  const graphData = await graph.loadGraph();
 
   for (const target of targets) {
     const normTarget = target.replace(/\\/g, '/');
@@ -133,50 +136,39 @@ export async function calculateBlastRadius(
 
   // Deduplicate seed nodes
   const uniqueSeeds = Array.from(new Map(seedNodes.map((n) => [n.id, n])).values());
+  const seedMap = new Map(uniqueSeeds.map((n) => [n.id, n]));
 
-  // 2. Traverse dependencies up to maxDepth
-  let currentLayer = uniqueSeeds;
-  for (let depth = 0; depth < maxDepth && currentLayer.length > 0; depth++) {
-    const nextLayer: GraphNode[] = [];
+  // 2. Bounded local BFS over cached reverse-dependency adjacency lists: O(V_local + E_local)
+  const local = adjCache.traverseLocal(
+    uniqueSeeds.map((n) => n.id),
+    { maxDepth, maxNodes }
+  );
 
-    for (const node of currentLayer) {
-      if (visitedNodeIds.has(node.id)) continue;
-      visitedNodeIds.add(node.id);
+  for (const nodeId of local.visitedIds) {
+    visitedNodeIds.add(nodeId);
+    const node = adjCache.getNode(nodeId) ?? seedMap.get(nodeId);
+    if (!node) continue;
 
-      affectedNodes.push({ id: node.id, label: node.label, file: node.source_file });
-      if (node.source_file) affectedFilesSet.add(node.source_file);
+    affectedNodes.push({ id: node.id, label: node.label, file: node.source_file });
+    if (node.source_file) affectedFilesSet.add(node.source_file);
 
-      // Check dependencies
-      const deps = await graph.findDependencies(node.id, 'both');
-      const inCount = deps.totalInbound;
-      const isCriticalJunction = node.source_file && CRITICAL_JUNCTION_PATTERNS.some((p) => p.test(node.source_file!));
+    const inCount = local.inboundCounts.get(nodeId) ?? 0;
+    const isCriticalJunction = Boolean(node.source_file && CRITICAL_JUNCTION_PATTERNS.some((p) => p.test(node.source_file!)));
 
-      if (inCount >= SHARED_NODE_CALLER_THRESHOLD || isCriticalJunction) {
-        sharedNodesSet.add(node.label || node.id);
-
-        // Flag callers as verification checkpoints
-        for (const dep of deps.inboundDependencies) {
-          if (!visitedNodeIds.has(dep.source.id)) {
-            checkpoints.push({
-              symbol: dep.source.label,
-              file: dep.source.source_file,
-              reason: `Downstream consumer connected to shared contract "${node.label}"`,
-              callersCount: inCount,
-            });
-          }
-        }
-      }
-
-      // Add connected nodes to next layer
-      for (const inDep of deps.inboundDependencies) {
-        if (!visitedNodeIds.has(inDep.source.id)) nextLayer.push(inDep.source);
-      }
-      for (const outDep of deps.outboundDependencies) {
-        if (!visitedNodeIds.has(outDep.target.id)) nextLayer.push(outDep.target);
+    if (inCount >= SHARED_NODE_CALLER_THRESHOLD || isCriticalJunction) {
+      sharedNodesSet.add(node.label || node.id);
+      for (const callerId of local.inboundNeighbors.get(nodeId) ?? []) {
+        if (visitedNodeIds.has(callerId)) continue;
+        const caller = adjCache.getNode(callerId);
+        if (!caller) continue;
+        checkpoints.push({
+          symbol: caller.label,
+          file: caller.source_file,
+          reason: `Downstream consumer connected to shared contract "${node.label}"`,
+          callersCount: inCount,
+        });
       }
     }
-
-    currentLayer = nextLayer;
   }
 
   // 3. Extract relevant interface contracts

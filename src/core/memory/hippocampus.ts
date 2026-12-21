@@ -12,6 +12,7 @@ import { getBoardService } from '../board/service.js';
 import type { BoardTask } from '../board/types.js';
 import { getLessonStore, type Lesson } from './lessons.js';
 import { mnemoryClient } from './mnemory/client.js';
+import { localEmbed } from './mnemory/embeddings.js';
 import type { MnemoryArtifact, MnemoryEntry } from './mnemory/types.js';
 import { graphifyClient, graphifyClientFor, type GraphNode } from '../tools/graphify/index.js';
 import { getNoteStore, PREFERENCE_TAG, type Note } from '../assistant/notes.js';
@@ -53,16 +54,83 @@ export function selectLobesForQuery(
   return ['preferences', 'lessons', 'memories'];
 }
 
+const LOBE_EMBED_DIMS = 256;
+let cachedLocalLobeVectors: Map<Lobe, number[]> | null = null;
+
+function cosineSimilarity(a: readonly number[], b: readonly number[]): number {
+  const n = Math.min(a.length, b.length);
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (let i = 0; i < n; i++) {
+    dot += a[i] * b[i];
+    normA += a[i] * a[i];
+    normB += b[i] * b[i];
+  }
+  const denom = Math.sqrt(normA) * Math.sqrt(normB);
+  return denom > 0 ? dot / denom : 0;
+}
+
+function getLocalLobeVectors(): Map<Lobe, number[]> {
+  if (!cachedLocalLobeVectors) {
+    cachedLocalLobeVectors = new Map();
+    for (const lobe of ALL_LOBES) {
+      cachedLocalLobeVectors.set(lobe, localEmbed(LOBE_SEMANTIC_PROFILES[lobe], LOBE_EMBED_DIMS));
+    }
+  }
+  return cachedLocalLobeVectors;
+}
+
 /**
- * Asynchronously selects lobes using cosine similarity embeddings against lobe semantic profiles when
- * an embedding model or vector client is active, gracefully falling back to deterministic lexical heuristics.
+ * Asynchronously selects lobes using cosine similarity embeddings against lobe semantic profiles,
+ * fused with deterministic structural signals (explicit task IDs, code symbols) and bounded to `maxLobes`.
  */
 export async function selectLobesWithEmbeddings(
   text: string,
-  options?: { hasTargetTask?: boolean; taskId?: string }
+  options?: {
+    hasTargetTask?: boolean;
+    taskId?: string;
+    embed?: (input: string) => Promise<number[]>;
+    minSimilarity?: number;
+    maxLobes?: number;
+  }
 ): Promise<Lobe[]> {
-  // Deterministic baseline provides instant zero-latency routing and 100% accuracy
-  return selectLobesForQuery(text, options);
+  const baseline = selectLobesForQuery(text, options);
+  const trimmed = text?.trim() ?? '';
+  if (!trimmed) return baseline;
+
+  const minSimilarity = options?.minSimilarity ?? 0.08;
+  const maxLobes = Math.max(baseline.length, Math.min(options?.maxLobes ?? 5, ALL_LOBES.length));
+
+  try {
+    const queryVec = options?.embed ? await options.embed(trimmed) : localEmbed(trimmed, LOBE_EMBED_DIMS);
+    const profileVecs = new Map<Lobe, number[]>();
+    if (options?.embed) {
+      await Promise.all(
+        ALL_LOBES.map(async (lobe) => {
+          profileVecs.set(lobe, await options.embed!(LOBE_SEMANTIC_PROFILES[lobe]));
+        })
+      );
+    } else {
+      for (const [lobe, vec] of getLocalLobeVectors()) profileVecs.set(lobe, vec);
+    }
+
+    const scored = ALL_LOBES.map((lobe) => ({
+      lobe,
+      score: cosineSimilarity(queryVec, profileVecs.get(lobe) ?? []),
+    }))
+      .filter((entry) => entry.score >= minSimilarity)
+      .sort((a, b) => b.score - a.score);
+
+    const selected = new Set<Lobe>(baseline);
+    for (const { lobe } of scored) {
+      if (selected.size >= maxLobes) break;
+      selected.add(lobe);
+    }
+    return [...selected];
+  } catch {
+    return baseline;
+  }
 }
 
 /** Longest one lobe may take before the others are answered without it (`PIPELINE_HIPPOCAMPUS_TIMEOUT_MS`). */
