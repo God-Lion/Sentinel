@@ -154,16 +154,25 @@ export function recordAdaptiveRouteDecision(
   opts: {
     actor?: string;
     target?: string;
+    shadow?: boolean;
+    taskComplexity?: TaskComplexity;
+    requiresVoice?: boolean;
+    actualEngine?: AdaptiveEngine;
+    actualLane?: SlmLane;
     collector?: Pick<RunTraceCollector, 'recordSpan'>;
     audit?: AuditSink;
   } = {}
 ): void {
   const collector = opts.collector ?? runTraceCollector;
   const reasonSummary = decision.reasons.join(' | ').slice(0, 480);
+  const disagreed = Boolean(
+    (opts.actualEngine !== undefined && opts.actualEngine !== decision.selectedEngine) ||
+      (opts.actualLane !== undefined && opts.actualLane !== decision.selectedLane)
+  );
 
   if (traceId) {
     collector.recordSpan(traceId, {
-      name: 'AdaptiveOrchestrator',
+      name: opts.shadow ? 'AdaptiveOrchestrator:shadow' : 'AdaptiveOrchestrator',
       kind: 'routing',
       startMs: decision.decidedAt,
       endMs: decision.decidedAt,
@@ -172,6 +181,14 @@ export function recordAdaptiveRouteDecision(
       attributes: {
         selectedEngine: decision.selectedEngine,
         selectedLane: decision.selectedLane,
+        shadowEngine: decision.selectedEngine,
+        shadowLane: decision.selectedLane,
+        ...(opts.shadow ? { shadow: true } : {}),
+        ...(opts.taskComplexity ? { taskComplexity: opts.taskComplexity } : {}),
+        ...(opts.requiresVoice !== undefined ? { requiresVoice: opts.requiresVoice } : {}),
+        ...(opts.actualEngine ? { actualEngine: opts.actualEngine } : {}),
+        ...(opts.actualLane ? { actualLane: opts.actualLane } : {}),
+        ...(opts.actualEngine || opts.actualLane ? { disagreed } : {}),
         serializeVoiceBeforeLlm: decision.serializeVoiceBeforeLlm,
         multiAgentRecommended: decision.multiAgentRecommended,
         degraded: decision.degraded,
@@ -191,6 +208,12 @@ export function recordAdaptiveRouteDecision(
       detail: {
         selectedEngine: decision.selectedEngine,
         selectedLane: decision.selectedLane,
+        ...(opts.shadow ? { shadow: true } : {}),
+        ...(opts.taskComplexity ? { taskComplexity: opts.taskComplexity } : {}),
+        ...(opts.requiresVoice !== undefined ? { requiresVoice: opts.requiresVoice } : {}),
+        ...(opts.actualEngine ? { actualEngine: opts.actualEngine } : {}),
+        ...(opts.actualLane ? { actualLane: opts.actualLane } : {}),
+        ...(opts.actualEngine || opts.actualLane ? { disagreed } : {}),
         serializeVoiceBeforeLlm: decision.serializeVoiceBeforeLlm,
         multiAgentRecommended: decision.multiAgentRecommended,
         degraded: decision.degraded,

@@ -742,20 +742,38 @@ function primaryCallOptions(options: DispatchOptions, lease: SlmLease, secondary
  */
 export async function dispatchPrompt(prompt: Prompt, options: DispatchOptions = {}): Promise<DispatchResult> {
   const lane = laneOf(options);
+  const taskComplexity = lane === 'decision' ? 'simple' : options.requiresTools ? 'complex' : 'moderate';
+  const requiresVoice = Boolean(options.voice);
   const activeTrace = currentTraceId();
+  let shadowRoute: ReturnType<typeof chooseExecutionRoute> | undefined;
   if (activeTrace) {
     try {
-      const shadowRoute = chooseExecutionRoute({
-        taskComplexity: lane === 'decision' ? 'simple' : options.requiresTools ? 'complex' : 'moderate',
-        requiresVoice: Boolean(options.voice),
+      shadowRoute = chooseExecutionRoute({
+        taskComplexity,
+        requiresVoice,
         vram: getVramSnapshot(),
         slmLanes: Object.values(getSlmScheduler().modelTelemetry().models),
       });
-      recordAdaptiveRouteDecision(activeTrace, shadowRoute);
     } catch {
       // Shadow telemetry must never affect dispatch
     }
   }
+  const recordShadow = (result: DispatchResult): DispatchResult => {
+    if (activeTrace && shadowRoute) {
+      try {
+        recordAdaptiveRouteDecision(activeTrace, shadowRoute, {
+          shadow: true,
+          taskComplexity,
+          requiresVoice,
+          actualEngine: result.routedToSecondary ? 'secondary' : 'primary',
+          actualLane: lane,
+        });
+      } catch {
+        // Shadow telemetry must never affect dispatch
+      }
+    }
+    return result;
+  };
   const secondaryPinnedForVoice = !options.voice && pinnedVoiceEngine() === 'secondary';
   const blockSecondarySpillover =
     !options.voice &&
@@ -764,17 +782,17 @@ export async function dispatchPrompt(prompt: Prompt, options: DispatchOptions = 
 
   // 1. Tools are required, or the small model is preferred (e.g. fast voice full-duplex)
   const preferred = await tryPreferredSecondary(prompt, options, blockSecondarySpillover);
-  if (preferred.answer) return preferred.answer;
+  if (preferred.answer) return recordShadow(preferred.answer);
   const secondaryFailed = preferred.failed;
 
   // 2. A latched busy flag with nothing in flight
   const skipSecondary = secondaryFailed || blockSecondarySpillover;
   const flagged = await answerWhileFlaggedBusy(prompt, options, skipSecondary);
-  if (flagged) return flagged;
+  if (flagged) return recordShadow(flagged);
 
   // 3. The primary's slot
   const admitted = await admitToPrimary(prompt, options, skipSecondary);
-  if ('answer' in admitted) return admitted.answer;
+  if ('answer' in admitted) return recordShadow(admitted.answer);
   const { lease } = admitted;
   const startedAt = Date.now();
 
@@ -792,7 +810,7 @@ export async function dispatchPrompt(prompt: Prompt, options: DispatchOptions = 
     if (secondaryFailed) {
       getSlmScheduler().recordEngineOutcome('primary', { fallbackFrom: 'secondary', lane, latencyMs: Date.now() - startedAt });
     }
-    return { content, model: process.env.PRIMARY_SLM_MODEL || PRIMARY_SLM_MODEL, provider: 'lmstudio', routedToSecondary: false, reason: 'direct' };
+    return recordShadow({ content, model: process.env.PRIMARY_SLM_MODEL || PRIMARY_SLM_MODEL, provider: 'lmstudio', routedToSecondary: false, reason: 'direct' });
   }
 
   if (options.signal?.aborted || lease.signal.aborted) throw primaryError;
@@ -802,7 +820,7 @@ export async function dispatchPrompt(prompt: Prompt, options: DispatchOptions = 
   const fallbackStarted = Date.now();
   const fallbackRes = await viaSecondary(prompt, options, 'primary_fallback');
   getSlmScheduler().recordEngineOutcome('secondary', { fallbackFrom: 'primary', lane, latencyMs: Date.now() - fallbackStarted });
-  return fallbackRes;
+  return recordShadow(fallbackRes);
 }
 
 export async function checkSlmHealth(): Promise<string> {

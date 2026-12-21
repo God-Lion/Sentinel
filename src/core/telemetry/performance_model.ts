@@ -109,7 +109,7 @@ const spanDurationOf = (s: TraceSpan): number => {
 };
 
 export function classifySpanBucket(span: TraceSpan): Exclude<LatencyBucket, 'unexplained'> | undefined {
-  if (span.kind === 'run') return undefined;
+  if (span.kind === 'run' || span.attributes?.shadow === true) return undefined;
   const name = span.name.toLowerCase();
   if (span.kind === 'queue') return 'queue_wait';
   if (span.kind === 'voice') {

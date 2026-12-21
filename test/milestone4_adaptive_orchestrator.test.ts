@@ -6,7 +6,7 @@ import {
   chooseExecutionRoute,
   recordAdaptiveRouteDecision,
 } from '../src/core/telemetry/adaptive_orchestrator.js';
-import type { HardwarePerformanceProfile } from '../src/core/telemetry/performance_model.js';
+import { classifySpanBucket, type HardwarePerformanceProfile } from '../src/core/telemetry/performance_model.js';
 import { RunTraceCollector } from '../src/core/telemetry/trace_store.js';
 
 const lane = (overrides: Partial<SlmModelTelemetry>): SlmModelTelemetry => ({
@@ -136,5 +136,42 @@ describe('Milestone 4: adaptive orchestrator', () => {
     expect(events[0]!.detail?.governanceRespected).toBe(true);
 
     audit.close();
+  });
+
+  it('records shadow vs actual divergence fields and excludes shadow spans from latency buckets', () => {
+    const collector = new RunTraceCollector(() => 60_000);
+    const traceId = collector.startTrace('init-m4-shadow', 'assistant');
+    const decision = chooseExecutionRoute({
+      taskComplexity: 'simple',
+      requiresVoice: true,
+      slmLanes: [
+        lane({ id: 'primary', model: 'gemma4:12b' }),
+        lane({ id: 'secondary', model: 'qwen3:8b' }),
+      ],
+      now: 60_000,
+    });
+
+    recordAdaptiveRouteDecision(traceId, decision, {
+      collector,
+      shadow: true,
+      taskComplexity: 'simple',
+      requiresVoice: true,
+      actualEngine: 'primary',
+      actualLane: 'decision',
+    });
+
+    const span = collector.getTrace(traceId)!.spans.find((s) => s.name === 'AdaptiveOrchestrator:shadow')!;
+    expect(span).toBeDefined();
+    expect(span.attributes).toMatchObject({
+      shadow: true,
+      shadowEngine: 'secondary',
+      shadowLane: 'decision',
+      actualEngine: 'primary',
+      actualLane: 'decision',
+      taskComplexity: 'simple',
+      requiresVoice: true,
+      disagreed: true,
+    });
+    expect(classifySpanBucket(span)).toBeUndefined();
   });
 });
