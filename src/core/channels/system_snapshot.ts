@@ -23,6 +23,10 @@ import type { Scheduler } from '../scheduler/scheduler.js';
 import type { AppDirectory } from '../server/app_directory.js';
 import { getA2ARuntime } from '../a2a/state.js';
 import { queryA2AEvidence, queryTraceEvidence } from '../telemetry/evidence_query.js';
+import { buildHardwarePerformanceProfile, buildPerformanceBreakdown } from '../telemetry/performance_model.js';
+import { generateOptimizationRecommendations } from '../telemetry/optimization_advisor.js';
+import { runTraceCollector } from '../telemetry/trace_store.js';
+import { getVramSnapshot } from '../models/vram_policy.js';
 import { getImprovementStore } from '../improvement/store.js';
 import { getLessonStore } from '../memory/lessons.js';
 import { getNoteStore } from '../assistant/notes.js';
@@ -580,7 +584,9 @@ function buildBuilders(options: SnapshotOptions, now: number, topics: readonly S
     traces: (detail) => {
       const items = guarded(() => queryTraceEvidence({ limit: cap(detail, 3, 8) })) ?? [];
       if (!items.length) return undefined;
-      return tableOf(
+      const vram = guarded(() => getVramSnapshot());
+      const rawTraces = guarded(() => runTraceCollector.listTraces(detail === 'full' ? 20 : 5)) ?? [];
+      const rows = tableOf(
         'traces',
         items.map((t) => {
           const dur = t.durationMs !== undefined ? `${Math.round(t.durationMs / 1000)}s` : 'running';
@@ -601,6 +607,24 @@ function buildBuilders(options: SnapshotOptions, now: number, topics: readonly S
           };
         })
       );
+      if (detail === 'full' && rawTraces.length > 0) {
+        const latest = guarded(() => buildPerformanceBreakdown(rawTraces[0]!, { vram }));
+        const hwProfile = guarded(() => buildHardwarePerformanceProfile(rawTraces, { vram }));
+        if (latest) rows.push(latest.summary);
+        if (hwProfile && hwProfile.sampleCount >= 2) {
+          rows.push(
+            `Perf profile (n=${hwProfile.sampleCount}): total p50=${Math.round(hwProfile.totalDuration.p50Ms / 1000)}s p95=${Math.round(hwProfile.totalDuration.p95Ms / 1000)}s; contention=${hwProfile.contentionRatePct}%${hwProfile.missingSignals.length ? ` [missing: ${hwProfile.missingSignals.join(', ')}]` : ''}.`
+          );
+          const advice = guarded(() => generateOptimizationRecommendations(hwProfile));
+          if (advice && advice.recommendations.length > 0) {
+            const top = advice.recommendations[0]!;
+            rows.push(
+              `Advisor (approval required, autoApply=false): ${top.title} — ${clean(top.evidence, 120)} (conf=${top.confidence}).`
+            );
+          }
+        }
+      }
+      return rows;
     },
 
     runs: (detail) => {

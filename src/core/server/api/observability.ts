@@ -2,6 +2,10 @@
 import { NEXT, type ApiHandler } from './types.js';
 import { diagnoseTraceSignature, runTraceCollector, toOtlpPayload } from '../../telemetry/trace_store.js';
 import { queryA2AEvidence } from '../../telemetry/evidence_query.js';
+import { buildHardwarePerformanceProfile, buildPerformanceBreakdown } from '../../telemetry/performance_model.js';
+import { generateOptimizationRecommendations } from '../../telemetry/optimization_advisor.js';
+import { chooseExecutionRoute, type TaskComplexity } from '../../telemetry/adaptive_orchestrator.js';
+import { buildImprovementDrafts } from '../../telemetry/controlled_improvement.js';
 import type { AuditEventKind } from '../../a2a/audit.js';
 import { getVramSnapshot } from '../../models/vram_policy.js';
 import { getSlmScheduler } from '../../models/slm_lanes.js';
@@ -31,6 +35,65 @@ export const observabilityRoutes: ApiHandler = async (rq, deps) => {
 
   if (url.pathname === '/api/observability/receipts') {
     return handleReceiptsRoute(req, res, url, sendJson, sendJsonUnredacted);
+  }
+
+  if (url.pathname === '/api/observability/performance') {
+    if (req.method !== 'GET') return sendJson(res, 405, { error: 'Use GET' });
+    const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 50, 100));
+    const traces = runTraceCollector.listTraces(limit);
+    const vram = getVramSnapshot();
+    const slmLanes = Object.values(getSlmScheduler().modelTelemetry().models);
+    const profile = buildHardwarePerformanceProfile(traces, { vram });
+    const latest = traces[0] ? buildPerformanceBreakdown(traces[0], { vram, slmLanes }) : null;
+    return sendJsonUnredacted(res, 200, { timestamp: Date.now(), profile, latest });
+  }
+
+  if (url.pathname === '/api/observability/optimizations') {
+    if (req.method !== 'GET') return sendJson(res, 405, { error: 'Use GET' });
+    const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 50, 100));
+    const traces = runTraceCollector.listTraces(limit);
+    const vram = getVramSnapshot();
+    const profile = buildHardwarePerformanceProfile(traces, { vram });
+    const advice = generateOptimizationRecommendations(profile);
+    return sendJsonUnredacted(res, 200, { timestamp: Date.now(), profile, advice });
+  }
+
+  if (url.pathname === '/api/observability/improvement-drafts') {
+    if (req.method !== 'GET') return sendJson(res, 405, { error: 'Use GET' });
+    const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 50, 100));
+    const traces = runTraceCollector.listTraces(limit);
+    const vram = getVramSnapshot();
+    const profile = buildHardwarePerformanceProfile(traces, { vram });
+    const advice = generateOptimizationRecommendations(profile);
+    const drafts = buildImprovementDrafts({ traces, recommendations: advice.recommendations, profile });
+    return sendJsonUnredacted(res, 200, { timestamp: Date.now(), ...drafts });
+  }
+
+  if (url.pathname === '/api/observability/routing') {
+    if (req.method !== 'GET') return sendJson(res, 405, { error: 'Use GET' });
+    const rawComplexity = (url.searchParams.get('complexity') ?? 'moderate').trim().toLowerCase();
+    const taskComplexity: TaskComplexity =
+      rawComplexity === 'simple' || rawComplexity === 'complex' ? rawComplexity : 'moderate';
+    const requiresVoice = /^(1|true|yes)$/i.test(url.searchParams.get('voice') ?? '');
+    const sensitive = /^(1|true|yes)$/i.test(url.searchParams.get('sensitive') ?? '');
+    const vram = getVramSnapshot();
+    const slmLanes = Object.values(getSlmScheduler().modelTelemetry().models);
+    const profile = buildHardwarePerformanceProfile(runTraceCollector.listTraces(50), { vram });
+    const decision = chooseExecutionRoute({ taskComplexity, requiresVoice, sensitive, vram, slmLanes, profile });
+    return sendJsonUnredacted(res, 200, { timestamp: Date.now(), decision, vram, slmLanes });
+  }
+
+  const perfTraceMatch = /^\/api\/observability\/performance\/([^/]+)$/.exec(url.pathname);
+  if (perfTraceMatch) {
+    if (req.method !== 'GET') return sendJson(res, 405, { error: 'Use GET' });
+    const id = decodeURIComponent(perfTraceMatch[1]!);
+    const trace = runTraceCollector.getTrace(id);
+    if (!trace) return sendJson(res, 404, { error: `Trace not found for '${id}'` });
+    const breakdown = buildPerformanceBreakdown(trace, {
+      vram: getVramSnapshot(),
+      slmLanes: Object.values(getSlmScheduler().modelTelemetry().models),
+    });
+    return sendJsonUnredacted(res, 200, { breakdown });
   }
 
   if (url.pathname === '/api/observability/a2a') {

@@ -4,3 +4,7 @@ export * from './usage_meter.js';
 export * from './log_file.js';
 export * from './trace_store.js';
 export * from './evidence_query.js';
+export * from './performance_model.js';
+export * from './optimization_advisor.js';
+export * from './adaptive_orchestrator.js';
+export * from './controlled_improvement.js';
