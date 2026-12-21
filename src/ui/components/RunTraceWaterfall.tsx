@@ -1,9 +1,17 @@
 import React, { useEffect, useState } from 'react';
 import { Box, Button, Chip, LinearProgress, Stack, Typography } from '@mui/material';
 import DownloadRoundedIcon from '@mui/icons-material/DownloadRounded';
+import PauseRoundedIcon from '@mui/icons-material/PauseRounded';
+import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded';
 import TimelineRoundedIcon from '@mui/icons-material/TimelineRounded';
 import type { OtlpTracePayload, RunTrace, TraceDiagnostic, TraceSpanKind } from '../../core/telemetry/trace_store.js';
 import { ApiError, apiJson } from '../services/apiClient.js';
+import {
+  downloadTraceCsv,
+  downloadTraceJson,
+  downloadTraceMarkdown,
+  downloadTraceSvg,
+} from '../services/traceExport.js';
 
 const KIND_COLOR: Record<TraceSpanKind, string> = {
   run: '#64748b',
@@ -33,29 +41,37 @@ export const RunTraceWaterfall: React.FC<{ initiativeId: string }> = ({ initiati
   const [trace, setTrace] = useState<RunTrace | null>(null);
   const [diagnostic, setDiagnostic] = useState<TraceDiagnostic | null>(null);
   const [missing, setMissing] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const [selectedSpanId, setSelectedSpanId] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     setTrace(null);
     setDiagnostic(null);
+    setSelectedSpanId(null);
     setMissing(false);
-    apiJson<{ trace: RunTrace; diagnostic?: TraceDiagnostic }>(`/observability/traces/${encodeURIComponent(initiativeId)}`, undefined, 'GET')
-      .then((res) => {
-        if (!cancelled) {
-          setTrace(res.trace);
-          setDiagnostic(res.diagnostic ?? null);
-        }
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        if (err instanceof ApiError && err.status === 404) setMissing(true);
-      });
+    const load = () =>
+      apiJson<{ trace: RunTrace; diagnostic?: TraceDiagnostic }>(`/observability/traces/${encodeURIComponent(initiativeId)}`, undefined, 'GET')
+        .then((res) => {
+          if (!cancelled) {
+            setTrace(res.trace);
+            setDiagnostic(res.diagnostic ?? null);
+          }
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          if (err instanceof ApiError && err.status === 404) setMissing(true);
+        });
+    void load();
     return () => {
       cancelled = true;
     };
   }, [initiativeId]);
 
   if (missing || !trace) return null;
+
+  const hasRunning = trace.spans.some((s) => s.status === 'running');
+  const selectedSpan = selectedSpanId ? trace.spans.find((s) => s.spanId === selectedSpanId) : undefined;
 
   const startBase = trace.startedAt;
   const totalDuration = Math.max(1, trace.durationMs ?? (Date.now() - startBase));
@@ -85,9 +101,33 @@ export const RunTraceWaterfall: React.FC<{ initiativeId: string }> = ({ initiati
             Execution Trace Waterfall ({trace.spans.length} spans)
           </Typography>
         </Box>
-        <Button size='small' variant='outlined' startIcon={<DownloadRoundedIcon />} onClick={() => void downloadOtlp()}>
-          OTLP JSON
-        </Button>
+        <Stack direction='row' spacing={0.5} useFlexGap flexWrap='wrap'>
+          {hasRunning && (
+            <Button
+              size='small'
+              variant='outlined'
+              startIcon={paused ? <PlayArrowRoundedIcon /> : <PauseRoundedIcon />}
+              onClick={() => setPaused((p) => !p)}
+            >
+              {paused ? 'Resume' : 'Pause'}
+            </Button>
+          )}
+          <Button size='small' variant='outlined' onClick={() => downloadTraceJson(trace, diagnostic)}>
+            JSON
+          </Button>
+          <Button size='small' variant='outlined' onClick={() => downloadTraceCsv(trace)}>
+            CSV
+          </Button>
+          <Button size='small' variant='outlined' onClick={() => downloadTraceSvg(trace, diagnostic)}>
+            SVG
+          </Button>
+          <Button size='small' variant='outlined' onClick={() => downloadTraceMarkdown(trace, diagnostic)}>
+            MD
+          </Button>
+          <Button size='small' variant='outlined' startIcon={<DownloadRoundedIcon />} onClick={() => void downloadOtlp()}>
+            OTLP
+          </Button>
+        </Stack>
       </Box>
 
       {(trace.cost || totalQueueWaitMs > 0 || totalComputeMs > 0) && (
@@ -133,8 +173,31 @@ export const RunTraceWaterfall: React.FC<{ initiativeId: string }> = ({ initiati
               : queueWaitMs > 0
                 ? `${spanTotalMs}ms (q:${queueWaitMs}ms / c:${computeMs}ms)`
                 : `${dur}ms`;
+          const isSelected = selectedSpanId === span.spanId;
           return (
-            <Box key={span.spanId} sx={{ display: 'flex', flexDirection: 'column', gap: 0.25 }}>
+            <Box
+              key={span.spanId}
+              role='button'
+              tabIndex={0}
+              onClick={() => setSelectedSpanId((prev) => (prev === span.spanId ? null : span.spanId))}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setSelectedSpanId((prev) => (prev === span.spanId ? null : span.spanId));
+                }
+              }}
+              sx={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 0.25,
+                p: 0.5,
+                borderRadius: 1,
+                cursor: 'pointer',
+                bgcolor: isSelected ? 'action.selected' : 'transparent',
+                transition: 'background-color 120ms ease',
+                '&:hover': { bgcolor: isSelected ? 'action.selected' : 'action.hover' },
+              }}
+            >
               <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1 }}>
                 <Typography variant='caption' noWrap sx={{ fontFamily: 'monospace' }}>
                   [{span.kind}] {span.name}
@@ -154,6 +217,18 @@ export const RunTraceWaterfall: React.FC<{ initiativeId: string }> = ({ initiati
                     borderRadius: 1,
                     display: 'flex',
                     overflow: 'hidden',
+                    transition: 'width 180ms ease, left 180ms ease',
+                    ...(span.status === 'running' && !paused
+                      ? {
+                          '@media (prefers-reduced-motion: no-preference)': {
+                            animation: 'tracePulse 1.2s ease-in-out infinite',
+                          },
+                          '@keyframes tracePulse': {
+                            '0%, 100%': { opacity: 1 },
+                            '50%': { opacity: 0.55 },
+                          },
+                        }
+                      : {}),
                   }}
                 >
                   {queuePctOfBar > 0 && (
@@ -178,8 +253,36 @@ export const RunTraceWaterfall: React.FC<{ initiativeId: string }> = ({ initiati
             </Box>
           );
         })}
-        {trace.spans.some((s) => s.status === 'running') && <LinearProgress sx={{ mt: 0.5, height: 2 }} />}
+        {hasRunning && !paused && <LinearProgress sx={{ mt: 0.5, height: 2 }} />}
       </Box>
+
+      {selectedSpan && (
+        <Box sx={{ mt: 1.25, p: 1, borderRadius: 1.5, bgcolor: 'action.hover', border: '1px solid', borderColor: 'divider' }}>
+          <Typography variant='caption' sx={{ fontFamily: 'monospace', fontWeight: 700, display: 'block', mb: 0.5 }}>
+            {selectedSpan.name} ({selectedSpan.kind} · {selectedSpan.status})
+          </Typography>
+          <Stack direction='row' spacing={1} useFlexGap flexWrap='wrap'>
+            <Typography variant='caption' color='text.secondary' sx={{ fontFamily: 'monospace' }}>
+              duration: {selectedSpan.durationMs ?? 0}ms
+            </Typography>
+            {selectedSpan.queueWaitMs !== undefined && (
+              <Typography variant='caption' color='text.secondary' sx={{ fontFamily: 'monospace' }}>
+                queueWait: {selectedSpan.queueWaitMs}ms
+              </Typography>
+            )}
+            {selectedSpan.computeMs !== undefined && (
+              <Typography variant='caption' color='text.secondary' sx={{ fontFamily: 'monospace' }}>
+                compute: {selectedSpan.computeMs}ms
+              </Typography>
+            )}
+            {Object.entries(selectedSpan.attributes ?? {}).map(([k, v]) => (
+              <Typography key={k} variant='caption' color='text.secondary' sx={{ fontFamily: 'monospace' }}>
+                {k}: {String(v)}
+              </Typography>
+            ))}
+          </Stack>
+        </Box>
+      )}
     </Box>
   );
 };
