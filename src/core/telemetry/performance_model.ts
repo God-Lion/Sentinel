@@ -231,6 +231,12 @@ export function buildPerformanceBreakdown(
   } else if (diagnostic.signature === 'model_reload_or_vram_thrash') {
     primaryBottleneck = 'model_reload_or_vram_thrash';
     bottleneckDetail = diagnostic.reason;
+  } else if (diagnostic.signature === 'incomplete_trace') {
+    primaryBottleneck = 'incomplete_trace';
+    bottleneckDetail = diagnostic.reason;
+  } else if (diagnostic.signature === 'unexplained_latency_gap') {
+    primaryBottleneck = 'unexplained_latency_gap';
+    bottleneckDetail = diagnostic.reason;
   } else if (opts.vram && (opts.vram.pressure === 'high' || opts.vram.partialOffload)) {
     primaryBottleneck = 'gpu_vram_pressure';
     bottleneckDetail = `VRAM pressure=${opts.vram.pressure} (${Math.round(opts.vram.totalVramMb)}MB${opts.vram.budgetMb ? `/${Math.round(opts.vram.budgetMb)}MB` : ''}${opts.vram.partialOffload ? ', partial CPU offload' : ''}).`;

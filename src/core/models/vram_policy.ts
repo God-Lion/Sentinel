@@ -83,6 +83,8 @@ export function evaluateVramPressure(
   return { pressure: 'normal', totalVramMb, partialOffload };
 }
 
+let lastLoggedPsSignature = '';
+
 /** Queries Ollama `/api/ps` for loaded models and their VRAM footprints. Never throws. */
 export async function probeOllamaPs(baseUrl?: string, fetchImpl: typeof fetch = fetch): Promise<OllamaLoadedModel[]> {
   const raw = (baseUrl || process.env.SECONDARY_SLM_BASE_URL || 'http://127.0.0.1:11434').replace(/\/v1\/?$/i, '').replace(/\/+$/, '');
@@ -92,12 +94,23 @@ export async function probeOllamaPs(baseUrl?: string, fetchImpl: typeof fetch = 
   try {
     const res = await fetchImpl(`${raw}/api/ps`, { signal: controller.signal });
     if (!res.ok) return [];
-    const body = (await res.json()) as { models?: Array<{ name?: string; model?: string; size?: number; size_vram?: number }> };
-    return (body.models ?? []).map((m) => ({
+    const body = (await res.json()) as {
+      models?: Array<{ name?: string; model?: string; size?: number; size_vram?: number; expires_at?: string }>;
+    };
+    const parsed = (body.models ?? []).map((m) => ({
       name: String(m.name ?? m.model ?? ''),
       sizeBytes: Number(m.size) || 0,
       sizeVramBytes: Number(m.size_vram) || 0,
     }));
+    const hasSplit = parsed.some((m) => m.sizeBytes > 0 && m.sizeVramBytes < m.sizeBytes * 0.98);
+    if (hasSplit || process.env.PIPELINE_DEBUG_VRAM === '1') {
+      const sig = JSON.stringify(parsed);
+      if (sig !== lastLoggedPsSignature) {
+        lastLoggedPsSignature = sig;
+        console.log(`[VramPolicy] /api/ps raw models=${JSON.stringify(body.models ?? [])}`);
+      }
+    }
+    return parsed;
   } catch {
     return [];
   } finally {

@@ -492,7 +492,9 @@ export type TraceFailureSignature =
   | 'ok'
   | 'scheduler_stall'
   | 'prefix_cache_miss'
-  | 'model_reload_or_vram_thrash';
+  | 'model_reload_or_vram_thrash'
+  | 'unexplained_latency_gap'
+  | 'incomplete_trace';
 
 export interface TraceDiagnostic {
   signature: TraceFailureSignature;
@@ -548,10 +550,16 @@ export function diagnoseTraceSignature(
     gpuUtilPct?: number;
     laneWaitThresholdMs?: number;
     ttftSpikeThresholdMs?: number;
+    unexplainedGapThresholdMs?: number;
+    staleRunningThresholdMs?: number;
+    now?: number;
   } = {}
 ): TraceDiagnostic {
   const laneWaitThresholdMs = opts.laneWaitThresholdMs ?? 500;
   const ttftSpikeThresholdMs = opts.ttftSpikeThresholdMs ?? 2500;
+  const unexplainedGapThresholdMs = opts.unexplainedGapThresholdMs ?? 2000;
+  const staleRunningThresholdMs = opts.staleRunningThresholdMs ?? 30_000;
+  const now = opts.now ?? Date.now();
 
   const queueSpans = trace.spans.filter((s) => s.kind === 'queue');
   const laneWaitMs = queueSpans.reduce((sum, s) => sum + (s.queueWaitMs ?? s.durationMs ?? 0), 0);
@@ -600,6 +608,28 @@ export function diagnoseTraceSignature(
     return {
       signature: 'model_reload_or_vram_thrash',
       reason: `Low lane wait (${laneWaitMs}ms), spiky TTFT (${maxTtftMs}ms), and matching prompt fingerprint: model reload or VRAM thrash.`,
+      laneWaitMs,
+      maxTtftMs,
+      unexplainedMs,
+      promptFingerprintChanged,
+    };
+  }
+
+  if (trace.status === 'running' && trace.finishedAt === undefined && now - trace.startedAt >= staleRunningThresholdMs) {
+    return {
+      signature: 'incomplete_trace',
+      reason: `Trace still marked 'running' after ${Math.round((now - trace.startedAt) / 1000)}s with no finishedAt (possible missing finally span close).`,
+      laneWaitMs,
+      maxTtftMs,
+      unexplainedMs,
+      promptFingerprintChanged,
+    };
+  }
+
+  if (unexplainedMs >= unexplainedGapThresholdMs) {
+    return {
+      signature: 'unexplained_latency_gap',
+      reason: `Unexplained wall-clock gap of ${unexplainedMs}ms (exceeds ${unexplainedGapThresholdMs}ms threshold); missing span coverage between recorded stages.`,
       laneWaitMs,
       maxTtftMs,
       unexplainedMs,
