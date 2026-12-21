@@ -26,6 +26,22 @@ describe('log sanitizer: key patterns', () => {
     expect(sanitizeLogValue({ tokenCount: 'abc123' })).toEqual({ tokenCount: '[REDACTED]' });
   });
 
+  it('keeps voice latency token timing metrics (numeric or undefined) while still hiding strings', () => {
+    expect(
+      sanitizeLogValue({
+        t3_first_token_ms: 1797879890807,
+        ttft_ms: 3405,
+        auth_token: 'secret-value',
+      })
+    ).toEqual({
+      t3_first_token_ms: 1797879890807,
+      ttft_ms: 3405,
+      auth_token: '[REDACTED]',
+    });
+    expect(sanitizeLogValue({ t3_first_token_ms: undefined })).toEqual({ t3_first_token_ms: undefined });
+    expect(sanitizeLogValue({ t3_first_token_ms: 'not-a-timestamp' })).toEqual({ t3_first_token_ms: '[REDACTED]' });
+  });
+
   it('honours a custom marker and walks arrays and nesting', () => {
     expect(redactCwe532Secrets({ a: [{ password: 'x' }] }, { redactionMarker: '***' })).toEqual({ a: [{ password: '***' }] });
   });
