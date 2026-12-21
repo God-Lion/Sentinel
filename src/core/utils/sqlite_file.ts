@@ -3,10 +3,15 @@ import { dirname } from 'node:path';
 import Database from 'better-sqlite3';
 import '../config/load_env.js';
 import { getHardwareProfile } from '../config/hardware.js';
+import { applyDatabaseEncryption, resolveOutOfRepoDataDir } from './encrypted_storage.js';
 
-/** Resolves the SQLite directory from `PIPELINE_DB_DIR` (falling back to `db`). */
+/** Resolves the SQLite directory from `PIPELINE_DB_DIR` (or OS app-data dir when `PIPELINE_DATA_DIR_MODE=appdata`, else `db`). */
 export function getDbDir(env: NodeJS.ProcessEnv = process.env): string {
-  return env.PIPELINE_DB_DIR?.trim() || 'db';
+  if (env.PIPELINE_DB_DIR?.trim()) return env.PIPELINE_DB_DIR.trim();
+  if (env.PIPELINE_DATA_DIR_MODE?.trim().toLowerCase() === 'appdata') {
+    return resolveOutOfRepoDataDir(env);
+  }
+  return 'db';
 }
 
 /** Where the pipeline keeps its SQLite files unless a `PIPELINE_*_DB` setting says otherwise. */
@@ -82,6 +87,7 @@ function memoizePrepare(db: Database.Database): void {
 export function openDatabase(file: string): Database.Database {
   if (file !== ':memory:' && !file.startsWith('file:')) mkdirSync(dirname(file), { recursive: true });
   const db = new Database(file);
+  applyDatabaseEncryption(db, file);
   tuneDatabase(db, file);
   memoizePrepare(db);
   return db;
