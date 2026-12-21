@@ -22,6 +22,7 @@ import { useProfileStore } from '../hooks/useProfileStore.js';
 import { errorMessage } from '../services/apiClient.js';
 import { BackupSnapshotCard } from './BackupSnapshotCard.js';
 import { ColabDbSyncCard } from './ColabDbSyncCard.js';
+import { WatchdogHeartbeatMonitor } from './WatchdogHeartbeatMonitor.js';
 
 export const ServerSubsystemsCard: React.FC = () => {
   const activeProfile = useProfileStore((s) => s.active);
@@ -33,8 +34,8 @@ export const ServerSubsystemsCard: React.FC = () => {
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const fetchStatus = async () => {
-    setLoading(true);
+  const fetchStatus = async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const [dHealth, chOverview] = await Promise.all([
         DaemonApi.getHealth().catch(() => null),
@@ -43,9 +44,9 @@ export const ServerSubsystemsCard: React.FC = () => {
       setDaemonHealth(dHealth);
       setChannels(chOverview);
     } catch (err) {
-      setError(errorMessage(err));
+      if (!silent) setError(errorMessage(err));
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
@@ -146,6 +147,12 @@ export const ServerSubsystemsCard: React.FC = () => {
         </Alert>
       )}
 
+      <WatchdogHeartbeatMonitor
+        watchdog={daemonHealth?.subsystems?.watchdog ?? null}
+        serverLease={daemonHealth?.subsystems?.serverLease ?? null}
+        onPoll={() => void fetchStatus(true)}
+      />
+
       <Grid container spacing={2}>
         {/* Daemon & Pollers */}
         <Grid size={{ xs: 12, md: 4 }}>
@@ -156,13 +163,22 @@ export const ServerSubsystemsCard: React.FC = () => {
               </Typography>
               <Chip
                 size='small'
-                label={daemonHealth?.status ?? (daemonHealth?.running ? 'RUNNING' : 'ONLINE')}
-                color={daemonHealth?.status === 'healthy' || daemonHealth?.running ? 'success' : 'default'}
+                label={(daemonHealth?.status ?? (daemonHealth?.running ? 'RUNNING' : 'ONLINE')).toUpperCase()}
+                color={
+                  daemonHealth?.status === 'HEALTHY' || daemonHealth?.status === 'healthy' || daemonHealth?.running
+                    ? 'success'
+                    : daemonHealth?.status === 'DEGRADED' || daemonHealth?.status === 'degraded'
+                      ? 'warning'
+                      : daemonHealth?.status === 'UNHEALTHY' || daemonHealth?.status === 'down'
+                        ? 'error'
+                        : 'default'
+                }
                 sx={{ height: 20, fontSize: '0.65rem' }}
               />
             </Box>
             <Typography variant='caption' color='text.secondary' sx={{ display: 'block', mb: 1 }}>
-              Pollers: {daemonHealth?.pollersCount ?? 0} active sources · GitHub Webhook: {daemonHealth?.githubListenerEnabled ? 'Enabled' : 'Disabled'}
+              Pollers: {daemonHealth?.subsystems?.pollers?.activeCount ?? daemonHealth?.pollersCount ?? 0} active sources · GitHub Webhook:{' '}
+              {daemonHealth?.githubListenerEnabled || daemonHealth?.subsystems?.pollers?.pollers?.github?.enabled ? 'Enabled' : 'Disabled'}
             </Typography>
             <Typography variant='caption' sx={{ color: 'text.secondary', display: 'block' }}>
               Autonomously ingests repo webhooks, scheduled triggers, and task board reconciliation loops.

@@ -151,13 +151,36 @@ export interface SubsystemHealth {
   };
   watchdog?: {
     status: WatchdogState;
+    processAlive?: boolean;
     restarts: number;
+    consecutiveErrors?: number;
     lastHeartbeat: number;
     lastProgressAt?: number;
     progressSeq?: number;
     progressStalled?: boolean;
     loopDetected?: boolean;
+    lastProgressKind?: ProgressProofKind;
+    activeToolSpan?: string;
     draining?: boolean;
+    drainReason?: string;
+    drainingSince?: number;
+    canRenewLease?: boolean;
+    leaseDenyReason?: string;
+  };
+  serverLease?: {
+    held: boolean;
+    alive: boolean;
+    stale: boolean;
+    state?: 'active' | 'draining';
+    pid?: number;
+    port?: number;
+    instanceId?: string;
+    startedAt?: string;
+    drainingSince?: string;
+    drainReason?: string;
+    handoffToPid?: number;
+    ttlMs?: number;
+    expiresAtMs?: number;
   };
   githubAuth?: {
     installed: boolean;

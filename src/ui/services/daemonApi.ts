@@ -19,14 +19,68 @@ export interface DaemonSourceHealth {
   lastError?: string;
 }
 
+export type WatchdogState = 'ok' | 'degraded' | 'recovering' | 'draining';
+
+export interface WatchdogHealthTelemetry {
+  status: WatchdogState;
+  processAlive?: boolean;
+  restarts: number;
+  consecutiveErrors?: number;
+  lastHeartbeat: number;
+  lastProgressAt?: number;
+  progressSeq?: number;
+  progressStalled?: boolean;
+  loopDetected?: boolean;
+  lastProgressKind?: 'token' | 'tool' | 'checkpoint' | 'test';
+  activeToolSpan?: string;
+  draining?: boolean;
+  drainReason?: string;
+  drainingSince?: number;
+  canRenewLease?: boolean;
+  leaseDenyReason?: string;
+}
+
+export interface ServerLeaseTelemetry {
+  held: boolean;
+  alive: boolean;
+  stale: boolean;
+  state?: 'active' | 'draining';
+  pid?: number;
+  port?: number;
+  instanceId?: string;
+  startedAt?: string;
+  drainingSince?: string;
+  drainReason?: string;
+  handoffToPid?: number;
+  ttlMs?: number;
+  expiresAtMs?: number;
+}
+
 export interface DaemonHealth {
-  status: 'healthy' | 'degraded' | 'down';
-  running: boolean;
-  pollersCount: number;
-  sources: DaemonSourceHealth[];
-  githubListenerEnabled: boolean;
-  activeLeases?: number;
+  status: 'HEALTHY' | 'DEGRADED' | 'UNHEALTHY' | 'healthy' | 'degraded' | 'down';
   uptimeSeconds?: number;
+  startedAt?: number;
+  timestamp?: number;
+  memory?: {
+    rssMb: number;
+    heapUsedMb: number;
+    heapTotalMb: number;
+    externalMb: number;
+  };
+  subsystems?: {
+    server?: { running: boolean; port?: number };
+    channels?: { running: boolean; activeAdapters: number };
+    pollers?: { activeCount: number; pollers: Record<string, { id: string; name: string; enabled: boolean; errorCount: number }> };
+    watchdog?: WatchdogHealthTelemetry;
+    serverLease?: ServerLeaseTelemetry;
+  };
+  warnings?: string[];
+  // Legacy optional fields kept for compatibility with older callers
+  running?: boolean;
+  pollersCount?: number;
+  sources?: DaemonSourceHealth[];
+  githubListenerEnabled?: boolean;
+  activeLeases?: number;
 }
 
 export const DaemonApi = {

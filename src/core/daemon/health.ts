@@ -14,6 +14,7 @@ import type { EventPoller } from './event_poller.js';
 import type { ProcessWatchdog } from './watchdog.js';
 import type { ChannelGateway } from '../channels/gateway.js';
 import type { GitHubAuthMonitor } from './github_auth_guard.js';
+import { readServerLease } from '../server/lease.js';
 
 export interface HealthMonitorOptions {
   server?: http.Server;
@@ -102,15 +103,24 @@ export class HealthMonitor {
     // 4. Watchdog
     if (this.watchdog) {
       const wd = this.watchdog.getStatus();
+      const renewal = this.watchdog.canRenewLease(now);
       subsystems.watchdog = {
         status: wd.status,
+        processAlive: wd.processAlive,
         restarts: wd.restarts,
+        consecutiveErrors: wd.consecutiveErrors,
         lastHeartbeat: wd.lastHeartbeat,
         lastProgressAt: wd.lastProgressAt,
         progressSeq: wd.progressSeq,
         progressStalled: wd.progressStalled,
         loopDetected: wd.loopDetected,
+        lastProgressKind: wd.lastProgressKind,
+        activeToolSpan: wd.activeToolSpan,
         draining: wd.draining,
+        drainReason: wd.drainReason,
+        drainingSince: wd.drainingSince,
+        canRenewLease: renewal.renewable,
+        leaseDenyReason: renewal.reason,
       };
       if (wd.status === 'recovering') {
         warnings.push('Watchdog is currently executing recovery');
@@ -121,6 +131,41 @@ export class HealthMonitor {
       } else if (wd.progressStalled) {
         warnings.push('Watchdog progress plane is stalled');
       }
+    }
+
+    // 4b. Server lease (server.lease.json)
+    try {
+      const leaseInfo = readServerLease();
+      if (leaseInfo.lease) {
+        subsystems.serverLease = {
+          held: true,
+          alive: leaseInfo.alive,
+          stale: leaseInfo.stale,
+          state: leaseInfo.lease.state ?? 'active',
+          pid: leaseInfo.lease.pid,
+          port: leaseInfo.lease.port,
+          instanceId: leaseInfo.lease.instanceId,
+          startedAt: leaseInfo.lease.startedAt,
+          drainingSince: leaseInfo.lease.drainingSince,
+          drainReason: leaseInfo.lease.drainReason,
+          handoffToPid: leaseInfo.lease.handoffToPid,
+          ttlMs: leaseInfo.lease.ttlMs,
+          expiresAtMs: leaseInfo.lease.expiresAtMs,
+        };
+        if (leaseInfo.lease.state === 'draining') {
+          warnings.push(`Server lease is draining${leaseInfo.lease.drainReason ? ` (${leaseInfo.lease.drainReason})` : ''}`);
+        } else if (leaseInfo.stale) {
+          warnings.push('Server lease file is stale');
+        }
+      } else {
+        subsystems.serverLease = {
+          held: false,
+          alive: false,
+          stale: leaseInfo.stale,
+        };
+      }
+    } catch {
+      // Best-effort lease inspection
     }
 
     // 5. GitHub CLI Auth
