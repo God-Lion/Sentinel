@@ -9,6 +9,7 @@ import { TeamsAdapter } from './teams.js';
 import { WebAdapter } from './web.js';
 import { DiscordAdapter } from './discord.js';
 import { WhatsAppAdapter } from './whatsapp.js';
+import { EmailAdapter } from './email.js';
 
 export * from './telegram.js';
 export * from './webhook.js';
@@ -17,6 +18,7 @@ export * from './teams.js';
 export * from './web.js';
 export * from './discord.js';
 export * from './whatsapp.js';
+export * from './email.js';
 
 export function createAdapters(config: GatewayConfig): ChannelAdapter[] {
   const adapters: ChannelAdapter[] = [];
@@ -87,6 +89,24 @@ export function createAdapters(config: GatewayConfig): ChannelAdapter[] {
           new WebhookAdapter({
             secret: creds.secret,
             callbackUrl: creds.extra.callbackUrl,
+          })
+        );
+        break;
+
+      case 'email':
+        adapters.push(
+          new EmailAdapter({
+            fromAddress: creds.extra.fromAddress ?? creds.extra.user,
+            fromName: creds.extra.fromName,
+            allowedSenders: creds.extra.allowedSenders
+              ? creds.extra.allowedSenders.split(',').map((s) => s.trim()).filter(Boolean)
+              : undefined,
+            pollerConfig: {
+              host: creds.extra.host,
+              port: creds.extra.port ? Number(creds.extra.port) : undefined,
+              user: creds.extra.user,
+              password: creds.secret ?? creds.token,
+            },
           })
         );
         break;

@@ -26,6 +26,7 @@ export class EmailPoller implements PollerSource {
   }) => Promise<string | undefined>;
   private readonly inbox: EmailMessage[] = [];
   private readonly processedIds = new Set<string>();
+  private readonly listeners = new Set<(email: EmailMessage) => void | Promise<void>>();
   private hasTestInjection = false;
 
   constructor(
@@ -40,6 +41,17 @@ export class EmailPoller implements PollerSource {
     this.config = config;
     this.intervalMs = config.pollIntervalMs ?? 60000;
     this.dispatcher = dispatcher;
+  }
+
+  /**
+   * Registers a listener invoked for every new, non-duplicate email polled.
+   * Returns an unsubscribe function so channel adapters can reuse EmailPoller without duplicating polling loops.
+   */
+  addListener(listener: (email: EmailMessage) => void | Promise<void>): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
   }
 
   /**
@@ -85,6 +97,9 @@ export class EmailPoller implements PollerSource {
 
     for (const email of unread) {
       try {
+        for (const listener of this.listeners) {
+          await listener(email);
+        }
         if (this.matchesFilter(email)) {
           const taskId = await this.dispatchEmailTask(email);
           if (taskId) {

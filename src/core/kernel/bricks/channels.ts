@@ -1,5 +1,5 @@
 /**
- * Lazy LegoBrick descriptors for all 7 channel adapters.
+ * Lazy LegoBrick descriptors for all 8 channel adapters.
  * Each adapter is dynamically imported ONLY when activated, keeping unplugged
  * channels at zero RAM, zero boot time, and zero attack surface.
  */
@@ -145,6 +145,51 @@ export const whatsappAdapterBrick = makeAdapterBrick({
   },
 });
 
+export const emailAdapterBrick = makeAdapterBrick({
+  id: 'chan:adapter-email',
+  capability: 'channel:email',
+  egressHosts: [],
+  envKeys: ['EMAIL_HOST', 'EMAIL_PORT', 'EMAIL_USER', 'EMAIL_PASSWORD', 'EMAIL_FROM_ADDRESS', 'EMAIL_ALLOWED_SENDERS'],
+  configSchema: z
+    .object({
+      fromAddress: z.string().optional(),
+      fromName: z.string().optional(),
+      allowedSenders: z.array(z.string()).optional(),
+      allowAllSenders: z.boolean().default(false),
+      pollIntervalMs: z.number().int().min(0).default(0),
+      pollerConfig: z
+        .object({
+          host: z.string().optional(),
+          port: z.number().int().positive().optional(),
+          user: z.string().optional(),
+          password: z.string().optional(),
+          pollIntervalMs: z.number().int().positive().optional(),
+          filterKeywords: z.array(z.string()).optional(),
+        })
+        .optional(),
+    })
+    .default({ allowAllSenders: false, pollIntervalMs: 0 }),
+  create: async (cfg) => {
+    const { EmailAdapter } = await import('../../channels/adapters/email.js');
+    const envAllowed = process.env.EMAIL_ALLOWED_SENDERS
+      ? process.env.EMAIL_ALLOWED_SENDERS.split(',').map((s) => s.trim()).filter(Boolean)
+      : undefined;
+    return new EmailAdapter({
+      fromAddress: cfg.fromAddress ?? process.env.EMAIL_FROM_ADDRESS ?? process.env.EMAIL_USER,
+      fromName: cfg.fromName,
+      allowedSenders: cfg.allowedSenders ?? envAllowed,
+      allowAllSenders: cfg.allowAllSenders,
+      pollIntervalMs: cfg.pollIntervalMs,
+      pollerConfig: cfg.pollerConfig ?? {
+        host: process.env.EMAIL_HOST,
+        port: process.env.EMAIL_PORT ? Number(process.env.EMAIL_PORT) : undefined,
+        user: process.env.EMAIL_USER,
+        password: process.env.EMAIL_PASSWORD,
+      },
+    });
+  },
+});
+
 export const CHANNEL_LEAF_BRICKS: readonly LazyBrickDescriptor<any>[] = [
   webAdapterBrick,
   webhookAdapterBrick,
@@ -153,4 +198,5 @@ export const CHANNEL_LEAF_BRICKS: readonly LazyBrickDescriptor<any>[] = [
   telegramAdapterBrick,
   discordAdapterBrick,
   whatsappAdapterBrick,
+  emailAdapterBrick,
 ];
