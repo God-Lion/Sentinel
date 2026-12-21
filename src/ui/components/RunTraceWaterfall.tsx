@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Box, Button, Chip, LinearProgress, Stack, Typography } from '@mui/material';
 import DownloadRoundedIcon from '@mui/icons-material/DownloadRounded';
 import TimelineRoundedIcon from '@mui/icons-material/TimelineRounded';
-import type { OtlpTracePayload, RunTrace, TraceSpanKind } from '../../core/telemetry/trace_store.js';
+import type { OtlpTracePayload, RunTrace, TraceDiagnostic, TraceSpanKind } from '../../core/telemetry/trace_store.js';
 import { ApiError, apiJson } from '../services/apiClient.js';
 
 const KIND_COLOR: Record<TraceSpanKind, string> = {
@@ -31,15 +31,20 @@ const fmtUsd = (n: number) => `$${n.toFixed(n < 0.01 && n > 0 ? 4 : 3)}`;
 
 export const RunTraceWaterfall: React.FC<{ initiativeId: string }> = ({ initiativeId }) => {
   const [trace, setTrace] = useState<RunTrace | null>(null);
+  const [diagnostic, setDiagnostic] = useState<TraceDiagnostic | null>(null);
   const [missing, setMissing] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     setTrace(null);
+    setDiagnostic(null);
     setMissing(false);
-    apiJson<{ trace: RunTrace }>(`/observability/traces/${encodeURIComponent(initiativeId)}`, undefined, 'GET')
+    apiJson<{ trace: RunTrace; diagnostic?: TraceDiagnostic }>(`/observability/traces/${encodeURIComponent(initiativeId)}`, undefined, 'GET')
       .then((res) => {
-        if (!cancelled) setTrace(res.trace);
+        if (!cancelled) {
+          setTrace(res.trace);
+          setDiagnostic(res.diagnostic ?? null);
+        }
       })
       .catch((err) => {
         if (cancelled) return;
@@ -101,6 +106,15 @@ export const RunTraceWaterfall: React.FC<{ initiativeId: string }> = ({ initiati
           )}
           {totalComputeMs > 0 && (
             <Chip size='small' variant='outlined' color='success' label={`Compute ${totalComputeMs}ms`} />
+          )}
+          {diagnostic && diagnostic.signature !== 'ok' && (
+            <Chip
+              size='small'
+              color='warning'
+              variant='outlined'
+              title={diagnostic.reason}
+              label={`Signal: ${diagnostic.signature}`}
+            />
           )}
           <Chip size='small' variant='outlined' label={`${(totalDuration / 1000).toFixed(2)}s`} />
         </Stack>

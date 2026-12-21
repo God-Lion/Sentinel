@@ -24,6 +24,7 @@ import {
 import { getEntity } from '../entity/index.js';
 import { currentLane, getSlmScheduler, resetSlmScheduler, sharesLocalSlmOrigin, type SlmLane, type SlmLease } from '../models/slm_lanes.js';
 import { currentTraceId, runTraceCollector } from '../telemetry/trace_store.js';
+import { promptFingerprint } from './chat_prompt.js';
 import { getActivitySource, isChannelIdle, pinnedVoiceEngine } from '../models/vram_policy.js';
 import {
   DEFAULT_BUSY_TTL_MS,
@@ -297,6 +298,7 @@ export async function callOllama(
     const finishedAt = Date.now();
     if (activeTrace) {
       const computeMs = ttftMs ?? Math.max(0, finishedAt - startedAt);
+      const fingerprint = promptFingerprint(messages);
       runTraceCollector.recordSpan(activeTrace, {
         name: 'slm:secondary:ttft',
         kind: 'agent',
@@ -306,7 +308,13 @@ export async function callOllama(
         queueWaitMs: Math.max(0, lease.waitedMs),
         computeMs,
         status: 'completed',
-        attributes: { engine: 'secondary', lane, queueWaitMs: Math.max(0, lease.waitedMs), ...(ttftMs !== undefined ? { ttftMs } : {}) },
+        attributes: {
+          engine: 'secondary',
+          lane,
+          queueWaitMs: Math.max(0, lease.waitedMs),
+          promptFingerprint: fingerprint,
+          ...(ttftMs !== undefined ? { ttftMs } : {}),
+        },
       });
     }
     noteColdStart(lease, 'secondary', startedAt);

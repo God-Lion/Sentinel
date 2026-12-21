@@ -52,7 +52,7 @@ export function getDynamicSecretsSnapshot(): string[] {
  * when the value is a number, so a real secret stored under a similar key is still hidden.
  */
 const METRIC_KEY_PATTERN =
-  /token.*(count|cost|usage|limit|budget|total|s\b)|(count|cost|usage|limit|budget|total|prompt|completion|candidates).*token/i;
+  /token.*(count|cost|usage|limit|budget|total|ms\b|s\b)|(count|cost|usage|limit|budget|total|prompt|completion|candidates|first).*token/i;
 
 const JWT_REGEX = /eyJ[a-zA-Z0-9_-]{5,}\.eyJ[a-zA-Z0-9_-]{5,}(\.[a-zA-Z0-9_-]{5,})?/g;
 
@@ -130,7 +130,7 @@ export function redactCwe532Secrets<T>(
 
     const result: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(payload as Record<string, unknown>)) {
-      if (preserveMetrics && typeof value === 'number' && METRIC_KEY_PATTERN.test(key)) {
+      if (preserveMetrics && (typeof value === 'number' || value === undefined) && METRIC_KEY_PATTERN.test(key)) {
         result[key] = value;
       } else if (SENSITIVE_KEY_PATTERN.test(key)) {
         result[key] = marker;

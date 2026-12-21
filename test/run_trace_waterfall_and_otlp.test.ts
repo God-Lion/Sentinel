@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { RunTraceCollector, currentTraceId, newOtlpTraceId, runWithTraceId, toOtlpPayload, exportOtlpTrace } from '../src/core/telemetry/trace_store.js';
+import { RunTraceCollector, currentTraceId, diagnoseTraceSignature, newOtlpTraceId, runWithTraceId, toOtlpPayload, exportOtlpTrace } from '../src/core/telemetry/trace_store.js';
 import { estimateDetailedCost } from '../src/core/config/model_pricing.js';
 
 describe('run_trace_waterfall and OTLP export', () => {
@@ -107,5 +107,49 @@ describe('run_trace_waterfall and OTLP export', () => {
     const ttftSpan = spans.find((s) => s.name === 'slm:secondary:ttft')!;
     expect(ttftSpan.attributes.find((a) => a.key === 'queue_wait_ms')?.value.intValue).toBe('80');
     expect(ttftSpan.attributes.find((a) => a.key === 'compute_ms')?.value.intValue).toBe('210');
+  });
+
+  it('classifies scheduler_stall, prefix_cache_miss, and model_reload_or_vram_thrash signatures', () => {
+    const makeTrace = (spans: Array<Record<string, unknown>>) => ({
+      traceId: newOtlpTraceId(),
+      initiativeId: 'diag',
+      profile: 'voice',
+      status: 'COMPLETED',
+      startedAt: 0,
+      spans: spans.map((s, i) => ({ spanId: `s${i}`, status: 'completed' as const, startMs: 0, ...s })) as any,
+    });
+
+    const stall = diagnoseTraceSignature(
+      makeTrace([{ name: 'lane:primary:decision', kind: 'queue', durationMs: 900, queueWaitMs: 900 }]),
+      { gpuUtilPct: 15 }
+    );
+    expect(stall.signature).toBe('scheduler_stall');
+
+    const miss = diagnoseTraceSignature(
+      makeTrace([
+        { name: 'lane:primary:decision', kind: 'queue', durationMs: 20, queueWaitMs: 20 },
+        { name: 'slm:primary:ttft', kind: 'agent', durationMs: 4200, computeMs: 4200, attributes: { ttftMs: 4200, promptFingerprint: 'system bbbbbbbb' } },
+      ]),
+      { previousPromptFingerprint: 'system aaaaaaaa' }
+    );
+    expect(miss.signature).toBe('prefix_cache_miss');
+
+    const reload = diagnoseTraceSignature(
+      makeTrace([
+        { name: 'lane:primary:decision', kind: 'queue', durationMs: 20, queueWaitMs: 20 },
+        { name: 'slm:primary:ttft', kind: 'agent', durationMs: 4200, computeMs: 4200, attributes: { ttftMs: 4200, promptFingerprint: 'system aaaaaaaa' } },
+      ]),
+      { previousPromptFingerprint: 'system aaaaaaaa' }
+    );
+    expect(reload.signature).toBe('model_reload_or_vram_thrash');
+
+    const ok = diagnoseTraceSignature(
+      makeTrace([
+        { name: 'lane:secondary:decision', kind: 'queue', durationMs: 5, queueWaitMs: 5 },
+        { name: 'slm:secondary:ttft', kind: 'agent', durationMs: 400, computeMs: 400, attributes: { ttftMs: 400, promptFingerprint: 'system aaaaaaaa' } },
+      ]),
+      { previousPromptFingerprint: 'system aaaaaaaa' }
+    );
+    expect(ok.signature).toBe('ok');
   });
 });

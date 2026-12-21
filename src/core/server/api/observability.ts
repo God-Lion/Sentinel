@@ -1,6 +1,6 @@
 /** Observability API: run execution trace waterfalls, OTLP export, SLM savings, and shadow A/B evals. */
 import { NEXT, type ApiHandler } from './types.js';
-import { runTraceCollector, toOtlpPayload } from '../../telemetry/trace_store.js';
+import { diagnoseTraceSignature, runTraceCollector, toOtlpPayload } from '../../telemetry/trace_store.js';
 import { getDecisionReceiptStore } from '../../telemetry/decision_receipts.js';
 import { computeRunScorecard } from '../../telemetry/scorecard.js';
 import { getImprovementStore } from '../../improvement/store.js';
@@ -63,7 +63,7 @@ export const observabilityRoutes: ApiHandler = async (rq, deps) => {
     const id = decodeURIComponent(traceMatch[1]!);
     const trace = runTraceCollector.getTrace(id);
     if (!trace) return sendJson(res, 404, { error: `Trace not found for '${id}'` });
-    return sendJsonUnredacted(res, 200, { trace });
+    return sendJsonUnredacted(res, 200, { trace, diagnostic: diagnoseTraceSignature(trace) });
   }
 
   const shadowMatch = /^\/api\/improvements\/(\d+)\/shadow-eval$/.exec(url.pathname);

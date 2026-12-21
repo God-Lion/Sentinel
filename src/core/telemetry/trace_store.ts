@@ -369,4 +369,94 @@ export class RunTraceCollector {
   }
 }
 
+export type TraceFailureSignature =
+  | 'ok'
+  | 'scheduler_stall'
+  | 'prefix_cache_miss'
+  | 'model_reload_or_vram_thrash';
+
+export interface TraceDiagnostic {
+  signature: TraceFailureSignature;
+  reason: string;
+  laneWaitMs: number;
+  maxTtftMs: number;
+  promptFingerprintChanged: boolean;
+}
+
+/**
+ * Classifies a trace into an actionable latency failure signature:
+ * - High `lane.wait` (+ optional low `gpuUtilPct`) => `scheduler_stall`
+ * - Low `lane.wait` + spiky TTFT + mismatched prompt fingerprint => `prefix_cache_miss`
+ * - Low `lane.wait` + spiky TTFT + matching prompt fingerprint => `model_reload_or_vram_thrash`
+ */
+export function diagnoseTraceSignature(
+  trace: RunTrace,
+  opts: {
+    previousPromptFingerprint?: string;
+    gpuUtilPct?: number;
+    laneWaitThresholdMs?: number;
+    ttftSpikeThresholdMs?: number;
+  } = {}
+): TraceDiagnostic {
+  const laneWaitThresholdMs = opts.laneWaitThresholdMs ?? 500;
+  const ttftSpikeThresholdMs = opts.ttftSpikeThresholdMs ?? 2500;
+
+  const queueSpans = trace.spans.filter((s) => s.kind === 'queue');
+  const laneWaitMs = queueSpans.reduce((sum, s) => sum + (s.queueWaitMs ?? s.durationMs ?? 0), 0);
+
+  const llmSpans = trace.spans.filter(
+    (s) => s.kind === 'agent' && (s.name.includes(':ttft') || s.name === 'llm.call' || typeof s.attributes?.ttftMs === 'number')
+  );
+  const maxTtftMs = llmSpans.reduce((max, s) => {
+    const ttft = typeof s.attributes?.ttftMs === 'number' ? s.attributes.ttftMs : (s.computeMs ?? s.durationMs ?? 0);
+    return Math.max(max, ttft);
+  }, 0);
+
+  const fingerprints = llmSpans
+    .map((s) => (typeof s.attributes?.promptFingerprint === 'string' ? s.attributes.promptFingerprint : undefined))
+    .filter((f): f is string => Boolean(f));
+  const lastFp = fingerprints.at(-1);
+  const promptFingerprintChanged = Boolean(
+    (fingerprints.length >= 2 && new Set(fingerprints).size > 1) ||
+      (opts.previousPromptFingerprint && lastFp && opts.previousPromptFingerprint !== lastFp)
+  );
+
+  if (laneWaitMs >= laneWaitThresholdMs && (opts.gpuUtilPct === undefined || opts.gpuUtilPct < 80)) {
+    return {
+      signature: 'scheduler_stall',
+      reason: `High lane wait (${laneWaitMs}ms)${opts.gpuUtilPct !== undefined ? ` with GPU util ${opts.gpuUtilPct}%` : ''}: scheduler/serialization stall.`,
+      laneWaitMs,
+      maxTtftMs,
+      promptFingerprintChanged,
+    };
+  }
+
+  if (laneWaitMs < laneWaitThresholdMs && maxTtftMs >= ttftSpikeThresholdMs) {
+    if (promptFingerprintChanged) {
+      return {
+        signature: 'prefix_cache_miss',
+        reason: `Low lane wait (${laneWaitMs}ms), spiky TTFT (${maxTtftMs}ms), and mismatched prompt fingerprint: prefix/KV cache miss.`,
+        laneWaitMs,
+        maxTtftMs,
+        promptFingerprintChanged,
+      };
+    }
+    return {
+      signature: 'model_reload_or_vram_thrash',
+      reason: `Low lane wait (${laneWaitMs}ms), spiky TTFT (${maxTtftMs}ms), and matching prompt fingerprint: model reload or VRAM thrash.`,
+      laneWaitMs,
+      maxTtftMs,
+      promptFingerprintChanged,
+    };
+  }
+
+  return {
+    signature: 'ok',
+    reason: `Within budget (lane wait ${laneWaitMs}ms, max TTFT ${maxTtftMs}ms).`,
+    laneWaitMs,
+    maxTtftMs,
+    promptFingerprintChanged,
+  };
+}
+
 export const runTraceCollector = new RunTraceCollector();
