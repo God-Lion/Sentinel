@@ -26,3 +26,6 @@ librnnoise.dll
 /colab-db/
 # Ephemeral SQLite test artifacts
 mnemory-test-*.db
+pnpm-lock.yaml
+logs/
+latest_diagnosis.json

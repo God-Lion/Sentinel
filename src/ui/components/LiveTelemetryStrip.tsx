@@ -2,12 +2,15 @@
  * Live animated Pipeline / Lane Flow & VRAM/KV-Cache Residency strip for Mission Control.
  * Consumes `useLiveTelemetryStream()` (WebSocket + `/api/observability/snapshot` ring buffer).
  */
-import React from 'react';
-import { Box, Chip, IconButton, Paper, Slider, Stack, Typography } from '@mui/material';
+import React, { useState } from 'react';
+import { Box, Button, Chip, Collapse, IconButton, Paper, Slider, Stack, Typography } from '@mui/material';
+import DownloadRoundedIcon from '@mui/icons-material/DownloadRounded';
 import PauseRoundedIcon from '@mui/icons-material/PauseRounded';
 import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded';
 import MemoryRoundedIcon from '@mui/icons-material/MemoryRounded';
+import TimelineRoundedIcon from '@mui/icons-material/TimelineRounded';
 import { useLiveTelemetryStream } from '../hooks/useLiveTelemetryStream.js';
+import { RunTraceWaterfall } from './RunTraceWaterfall.js';
 
 const PRESSURE_COLOR = {
   normal: '#22c55e',
@@ -18,8 +21,33 @@ const PRESSURE_COLOR = {
 export const LiveTelemetryStrip: React.FC<{ density?: 'calm' | 'war-room' }> = ({ density = 'calm' }) => {
   const { snapshot, frames, activeFrame, wsState, paused, setPaused, cursor, setCursor, reducedMotion } =
     useLiveTelemetryStream();
+  const [showTraces, setShowTraces] = useState(false);
+  const [selectedTraceId, setSelectedTraceId] = useState<string | null>(null);
 
   if (!snapshot && !activeFrame) return null;
+
+  const traces = snapshot?.traces ?? [];
+  const activeTraceId =
+    selectedTraceId && traces.some((t) => t.initiativeId === selectedTraceId)
+      ? selectedTraceId
+      : (traces[0]?.initiativeId ?? null);
+
+  const exportMonitoringSnapshot = () => {
+    const payload = {
+      schemaVersion: 1,
+      exportedAt: new Date().toISOString(),
+      wsState,
+      snapshot,
+      frames,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `monitoring-snapshot-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
 
   const vram = snapshot?.vram;
   const totalVramMb = activeFrame?.totalVramMb ?? vram?.totalVramMb ?? 0;
@@ -80,7 +108,25 @@ export const LiveTelemetryStrip: React.FC<{ density?: 'calm' | 'war-room' }> = (
           )}
         </Stack>
 
-        <Stack direction='row' alignItems='center' spacing={1}>
+        <Stack direction='row' alignItems='center' spacing={1} flexWrap='wrap'>
+          <Button
+            size='small'
+            variant={showTraces ? 'contained' : 'outlined'}
+            startIcon={<TimelineRoundedIcon fontSize='small' />}
+            onClick={() => setShowTraces((v) => !v)}
+            data-testid='toggle-trace-waterfall-btn'
+          >
+            Traces ({traces.length})
+          </Button>
+          <Button
+            size='small'
+            variant='outlined'
+            startIcon={<DownloadRoundedIcon fontSize='small' />}
+            onClick={exportMonitoringSnapshot}
+            data-testid='export-monitoring-btn'
+          >
+            Export JSON
+          </Button>
           {frames.length > 1 && (
             <Box sx={{ width: 96, display: 'flex', alignItems: 'center' }}>
               <Slider
@@ -179,6 +225,33 @@ export const LiveTelemetryStrip: React.FC<{ density?: 'calm' | 'war-room' }> = (
           />
         </Box>
       </Box>
+
+      <Collapse in={showTraces} unmountOnExit>
+        <Box sx={{ mt: 1.5, pt: 1.5, borderTop: '1px solid', borderColor: 'divider' }}>
+          {traces.length === 0 ? (
+            <Typography variant='caption' color='text.secondary'>
+              No in-memory execution traces yet. Start a run or voice session to capture spans; traces clear on server restart.
+            </Typography>
+          ) : (
+            <>
+              <Stack direction='row' spacing={0.75} useFlexGap flexWrap='wrap' sx={{ mb: 1 }}>
+                {traces.slice(0, 12).map((t) => (
+                  <Chip
+                    key={t.traceId}
+                    size='small'
+                    clickable
+                    color={activeTraceId === t.initiativeId ? 'primary' : 'default'}
+                    variant={activeTraceId === t.initiativeId ? 'filled' : 'outlined'}
+                    label={`${t.initiativeId} (${t.spans.length})`}
+                    onClick={() => setSelectedTraceId(t.initiativeId)}
+                  />
+                ))}
+              </Stack>
+              {activeTraceId && <RunTraceWaterfall initiativeId={activeTraceId} />}
+            </>
+          )}
+        </Box>
+      </Collapse>
     </Paper>
   );
 };

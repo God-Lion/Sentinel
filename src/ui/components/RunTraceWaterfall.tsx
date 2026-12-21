@@ -1,11 +1,12 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Box, Button, Chip, LinearProgress, Stack, Typography } from '@mui/material';
 import DownloadRoundedIcon from '@mui/icons-material/DownloadRounded';
 import PauseRoundedIcon from '@mui/icons-material/PauseRounded';
 import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded';
+import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded';
 import TimelineRoundedIcon from '@mui/icons-material/TimelineRounded';
 import type { OtlpTracePayload, RunTrace, TraceDiagnostic, TraceSpanKind } from '../../core/telemetry/trace_store.js';
-import { ApiError, apiJson } from '../services/apiClient.js';
+import { ApiError, apiJson, errorMessage } from '../services/apiClient.js';
 import {
   downloadTraceCsv,
   downloadTraceJson,
@@ -40,9 +41,35 @@ const fmtUsd = (n: number) => `$${n.toFixed(n < 0.01 && n > 0 ? 4 : 3)}`;
 export const RunTraceWaterfall: React.FC<{ initiativeId: string }> = ({ initiativeId }) => {
   const [trace, setTrace] = useState<RunTrace | null>(null);
   const [diagnostic, setDiagnostic] = useState<TraceDiagnostic | null>(null);
+  const [loading, setLoading] = useState(true);
   const [missing, setMissing] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
   const [paused, setPaused] = useState(false);
   const [selectedSpanId, setSelectedSpanId] = useState<string | null>(null);
+
+  const fetchTrace = useCallback(async () => {
+    try {
+      const res = await apiJson<{ trace: RunTrace; diagnostic?: TraceDiagnostic }>(
+        `/observability/traces/${encodeURIComponent(initiativeId)}`,
+        undefined,
+        'GET'
+      );
+      setTrace(res.trace);
+      setDiagnostic(res.diagnostic ?? null);
+      setMissing(false);
+      setLoadError(null);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        setMissing(true);
+        setLoadError(null);
+      } else {
+        setLoadError(errorMessage(err));
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [initiativeId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -50,27 +77,70 @@ export const RunTraceWaterfall: React.FC<{ initiativeId: string }> = ({ initiati
     setDiagnostic(null);
     setSelectedSpanId(null);
     setMissing(false);
-    const load = () =>
-      apiJson<{ trace: RunTrace; diagnostic?: TraceDiagnostic }>(`/observability/traces/${encodeURIComponent(initiativeId)}`, undefined, 'GET')
-        .then((res) => {
-          if (!cancelled) {
-            setTrace(res.trace);
-            setDiagnostic(res.diagnostic ?? null);
-          }
-        })
-        .catch((err) => {
-          if (cancelled) return;
-          if (err instanceof ApiError && err.status === 404) setMissing(true);
-        });
-    void load();
+    setLoadError(null);
+    setExportError(null);
+    setLoading(true);
+    void (async () => {
+      if (!cancelled) await fetchTrace();
+    })();
     return () => {
       cancelled = true;
     };
-  }, [initiativeId]);
+  }, [fetchTrace]);
 
-  if (missing || !trace) return null;
+  const hasRunning = Boolean(trace?.spans.some((s) => s.status === 'running'));
 
-  const hasRunning = trace.spans.some((s) => s.status === 'running');
+  useEffect(() => {
+    if (!hasRunning || paused) return;
+    const timer = setInterval(() => void fetchTrace(), 2_500);
+    return () => clearInterval(timer);
+  }, [hasRunning, paused, fetchTrace]);
+
+  if (loading && !trace) {
+    return (
+      <Box sx={{ mt: 2, p: 1.5, borderRadius: 2, border: '1px solid', borderColor: 'divider' }}>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mb: 1 }}>
+          <TimelineRoundedIcon fontSize='small' color='primary' />
+          <Typography variant='caption' sx={{ textTransform: 'uppercase', letterSpacing: '0.06em', fontWeight: 700 }} color='text.secondary'>
+            Execution Trace Waterfall
+          </Typography>
+        </Box>
+        <LinearProgress sx={{ height: 2 }} />
+      </Box>
+    );
+  }
+
+  if (missing || loadError || !trace) {
+    return (
+      <Box sx={{ mt: 2, p: 1.5, borderRadius: 2, border: '1px dashed', borderColor: 'divider' }}>
+        <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1 }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
+            <TimelineRoundedIcon fontSize='small' color='disabled' />
+            <Typography variant='caption' sx={{ textTransform: 'uppercase', letterSpacing: '0.06em', fontWeight: 700 }} color='text.secondary'>
+              Execution Trace Waterfall
+            </Typography>
+          </Box>
+          <Button
+            size='small'
+            variant='text'
+            startIcon={<RefreshRoundedIcon fontSize='small' />}
+            onClick={() => {
+              setLoading(true);
+              void fetchTrace();
+            }}
+          >
+            Retry
+          </Button>
+        </Box>
+        <Typography variant='caption' color='text.secondary' sx={{ display: 'block', mt: 0.5 }}>
+          {loadError
+            ? `Could not load trace for ${initiativeId}: ${loadError}`
+            : `No in-memory trace found for ${initiativeId}. Traces are stored in server memory and cleared on restart, or have not started recording yet.`}
+        </Typography>
+      </Box>
+    );
+  }
+
   const selectedSpan = selectedSpanId ? trace.spans.find((s) => s.spanId === selectedSpanId) : undefined;
 
   const startBase = trace.startedAt;
@@ -83,13 +153,18 @@ export const RunTraceWaterfall: React.FC<{ initiativeId: string }> = ({ initiati
   );
 
   const downloadOtlp = async () => {
-    const payload = await apiJson<OtlpTracePayload>(`/observability/traces/${encodeURIComponent(initiativeId)}/otlp`, undefined, 'GET');
-    const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `trace-${initiativeId}.otlp.json`;
-    link.click();
-    URL.revokeObjectURL(url);
+    setExportError(null);
+    try {
+      const payload = await apiJson<OtlpTracePayload>(`/observability/traces/${encodeURIComponent(initiativeId)}/otlp`, undefined, 'GET');
+      const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `trace-${initiativeId}.otlp.json`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setExportError(`OTLP export failed: ${errorMessage(err)}`);
+    }
   };
 
   return (
@@ -129,6 +204,12 @@ export const RunTraceWaterfall: React.FC<{ initiativeId: string }> = ({ initiati
           </Button>
         </Stack>
       </Box>
+
+      {exportError && (
+        <Typography variant='caption' color='error.main' sx={{ display: 'block', mb: 1 }}>
+          {exportError}
+        </Typography>
+      )}
 
       {(trace.cost || totalQueueWaitMs > 0 || totalComputeMs > 0) && (
         <Stack direction='row' spacing={0.75} useFlexGap flexWrap='wrap' sx={{ mb: 1.25 }}>

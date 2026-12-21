@@ -55,7 +55,7 @@ export const RunScorecardStrip: React.FC<{ density?: 'calm' | 'war-room' }> = ({
     let active = true;
     const load = async () => {
       try {
-        const res = await apiFetch('/api/observability/scorecard?window=20');
+        const res = await apiFetch('/observability/scorecard?window=20');
         if (!res.ok) return;
         const json = (await res.json()) as RunScorecardPayload;
         if (active && json.scorecard) setData(json.scorecard);

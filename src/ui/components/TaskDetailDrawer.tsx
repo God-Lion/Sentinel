@@ -597,8 +597,6 @@ export const TaskDetailDrawer: React.FC<DrawerProps> = ({ task, onClose, onEdit 
                 </Section>
               )}
 
-              <RunTraceWaterfall initiativeId={task.id} />
-
               {r.activity.length > 0 && (
                 <Section title='Activity log'>
                   {r.activity.map((l) => (
@@ -614,6 +612,10 @@ export const TaskDetailDrawer: React.FC<DrawerProps> = ({ task, onClose, onEdit 
                 </Section>
               )}
             </>
+          )}
+
+          {(Boolean(task.startedAt) || Boolean(r) || task.status === 'running' || task.status === 'awaiting_approval' || task.status === 'done' || task.status === 'failed') && (
+            <RunTraceWaterfall initiativeId={task.id} />
           )}
         </>
       )}
