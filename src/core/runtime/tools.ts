@@ -763,7 +763,10 @@ export const runTestOrBuildTool = makeCallableTool(
       if (gate?.refusal) return { status: 'BLOCKED', subDirectory, command, error: gate.refusal };
 
       const result = await runVerificationCommand(command, subDirectory, getRepoPath());
-      const hint = gate?.record(result.status);
+      const hint = gate?.record(
+        result.status,
+        result.status === 'SUCCESS' ? undefined : `${result.stderr ?? ''}\n${result.stdout ?? ''}\n${result.error ?? ''}`
+      );
       if (result.status === 'SUCCESS') {
         return {
           status: 'SUCCESS',

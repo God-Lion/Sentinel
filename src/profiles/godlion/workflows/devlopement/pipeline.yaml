@@ -166,11 +166,11 @@ routing:
       stages:
         triage: "!isHighImpact"
         code_review: true
-        product_management: true
+        product_management: "isHighImpact && !isBackendOnly"
         lead_architect: true
         software_engineer: true
-        ux_ui_design: "!isBackendOnly"
-        devops_review: true
+        ux_ui_design: "isUiUx && !isBackendOnly"
+        devops_review: "isDevOps || hasVerification"
         quality_gate: true
     SECURITY_AUDIT:
       approval: isHighImpact

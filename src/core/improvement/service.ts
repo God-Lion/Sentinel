@@ -67,6 +67,7 @@ export {
 
 export class ImprovementService {
   private readonly proposalListeners: Array<(proposal: Proposal) => void | Promise<void>> = [];
+  private activeRunsProvider?: () => number;
 
   constructor(
     private readonly profiles: ProfileAccess,
@@ -80,6 +81,11 @@ export class ImprovementService {
           .catch((err) => console.warn(`[ImprovementService] Auto-apply failed for proposal ${p.id}:`, err));
       });
     }
+  }
+
+  /** Supplies the live count of active pipeline runs so self-upgrade reloads never interrupt in-flight work. */
+  setActiveRunsProvider(provider: () => number): void {
+    this.activeRunsProvider = provider;
   }
 
   /** Subscribe to newly created proposals. Returns unsubscribe callback. */
@@ -579,8 +585,25 @@ export class ImprovementService {
       appliedHash: applied.appliedHash,
     })!;
     if (options.autoRestart) {
-      console.log(`[ImprovementService] ${applied.restartLabel} ${proposal.id} applied. Reloading server process...`);
-      setTimeout(() => process.exit(0), 500);
+      const autoRestartDisabled = /^(0|false|off|no)$/i.test(process.env.PIPELINE_AUTO_RESTART?.trim() ?? '');
+      const activeRuns = this.activeRunsProvider?.() ?? 0;
+      if (autoRestartDisabled) {
+        console.warn(`[ImprovementService] ${applied.restartLabel} ${proposal.id} applied, but auto-restart is disabled via PIPELINE_AUTO_RESTART.`);
+      } else if (activeRuns > 0) {
+        console.warn(
+          `[ImprovementService] ${applied.restartLabel} ${proposal.id} applied. Deferring server reload because ${activeRuns} active run(s) are still in flight.`
+        );
+      } else {
+        console.log(`[ImprovementService] ${applied.restartLabel} ${proposal.id} applied. Reloading server process...`);
+        setTimeout(() => {
+          const remaining = this.activeRunsProvider?.() ?? 0;
+          if (remaining > 0) {
+            console.warn(`[ImprovementService] Aborting scheduled reload for ${proposal.id}: ${remaining} active run(s) started before exit.`);
+            return;
+          }
+          process.exit(0);
+        }, 500);
+      }
     }
     return result;
   }

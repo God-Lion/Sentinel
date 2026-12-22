@@ -567,6 +567,14 @@ export class InitiativeService {
     } finally {
       this.running.delete(id);
       this.controllers.delete(id);
+      try {
+        const openTrace = runTraceCollector.getTrace(id);
+        if (openTrace?.status === 'running') {
+          runTraceCollector.finishTrace(id, controller.signal.aborted ? 'CANCELLED' : 'FAILED_EXECUTION');
+        }
+      } catch {
+        // Best-effort trace closure safety net
+      }
       if (worktree) {
         const keepBranch = !isProbeRun && (committed || isSuspendedState(report?.status));
         const problems = await removeWorktree(worktree, { keepBranch });
@@ -589,23 +597,27 @@ export class InitiativeService {
       const extra = report as (RunReport & { qualityGateResult?: { passed?: boolean; iterationCount?: number; filesChanged?: number }; executionPlan?: { stages?: Record<string, unknown> } }) | undefined;
       const gate = extra?.qualityGateResult;
       const stages = extra?.executionPlan?.stages;
-      getImprovementStore().recordRun({
-        initiativeId: initiative.initiativeId,
-        profile: this.profile,
-        workspace,
-        title: (initiative as { title?: string }).title,
-        archetype: plan?.archetype ?? 'unknown',
-        activeAgents: plan?.activeAgents ?? [],
-        finalStages: stages && typeof stages === 'object' ? Object.entries(stages).filter(([, on]) => on === true).map(([id]) => id) : undefined,
-        status: status ?? report?.status ?? 'unknown',
-        gatePassed: typeof gate?.passed === 'boolean' ? gate.passed : undefined,
-        attempts: typeof gate?.iterationCount === 'number' ? gate.iterationCount : undefined,
-        filesChanged: report?.mutatedFiles?.length,
-        durationMs: Date.now() - startedAt,
-        totalTokens: usage.snapshot().totalTokens,
-        usage: (({ pricedUsd, unpricedTokens, byProvider, topAgents }) => ({ pricedUsd, unpricedTokens, byProvider, topAgents }))(summarizeUsage(usage.snapshot())),
-        error: error === undefined ? undefined : error instanceof Error ? error.message : String(error),
-      });
+      try {
+        getImprovementStore().recordRun({
+          initiativeId: initiative.initiativeId,
+          profile: this.profile,
+          workspace,
+          title: (initiative as { title?: string }).title,
+          archetype: plan?.archetype ?? 'unknown',
+          activeAgents: plan?.activeAgents ?? [],
+          finalStages: stages && typeof stages === 'object' ? Object.entries(stages).filter(([, on]) => on === true).map(([id]) => id) : undefined,
+          status: status ?? report?.status ?? 'unknown',
+          gatePassed: typeof gate?.passed === 'boolean' ? gate.passed : undefined,
+          attempts: typeof gate?.iterationCount === 'number' ? gate.iterationCount : undefined,
+          filesChanged: report?.mutatedFiles?.length,
+          durationMs: Date.now() - startedAt,
+          totalTokens: usage.snapshot().totalTokens,
+          usage: (({ pricedUsd, unpricedTokens, byProvider, topAgents }) => ({ pricedUsd, unpricedTokens, byProvider, topAgents }))(summarizeUsage(usage.snapshot())),
+          error: error === undefined ? undefined : error instanceof Error ? error.message : String(error),
+        });
+      } catch {
+        // Best-effort: never block trace closure if improvement store fails
+      }
       runTraceCollector.finishTrace(
         initiative.initiativeId,
         status ?? report?.status ?? 'unknown',

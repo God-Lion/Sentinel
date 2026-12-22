@@ -64,6 +64,8 @@ interface GuardState {
   fileWriteHashes: Map<string, string>;
   /** Hash of `fileWriteHashes` at the time of the most recent failed typecheck/build. */
   lastFailedTypecheckHash?: string;
+  /** SHA-256 short digest of the most recent failed typecheck/build output for no-op retry detection. */
+  lastFailedTypecheckErrorHash?: string;
   /** Per-run ephemeral working-set ledger (read ranges, failed commands, typecheck error hash, worktree). */
   workingSet: WorkingSetLedger;
 }
@@ -88,6 +90,7 @@ const newState = (): GuardState => ({
   toolResultCache: new Map(),
   fileWriteHashes: new Map(),
   lastFailedTypecheckHash: undefined,
+  lastFailedTypecheckErrorHash: undefined,
   workingSet: new WorkingSetLedger(),
 });
 const scoped = new WeakMap<RunScope, GuardState>();
@@ -259,8 +262,8 @@ export function bashRunsFullSuite(command: string): boolean {
 
 export interface VerificationGate {
   refusal: string | null;
-  /** Call with the outcome of the run when it went ahead. */
-  record(status: 'SUCCESS' | 'FAILED'): string | null;
+  /** Call with the outcome of the run when it went ahead. Pass `errorOutput` on failure to fingerprint repeated errors. */
+  record(status: 'SUCCESS' | 'FAILED', errorOutput?: string): string | null;
 }
 
 export interface VerificationGateOptions {
@@ -360,15 +363,29 @@ export function gateVerification(command: string, options: VerificationGateOptio
   if (fullSuite) s.fullSuiteRuns += 1;
   return {
     refusal: null,
-    record(status) {
+    record(status, errorOutput) {
       if (!typecheck) return null;
       if (status === 'SUCCESS') {
         s.verifyFailures = 0;
         s.lastFailedTypecheckHash = undefined;
+        s.lastFailedTypecheckErrorHash = undefined;
+        s.workingSet.recordTypecheckOutcome(true);
         return null;
       }
       s.verifyFailures += 1;
+      const errorHash = errorOutput?.trim()
+        ? createHash('sha256').update(errorOutput.trim().slice(-2000), 'utf8').digest('hex').slice(0, 16)
+        : undefined;
+      const sameError = errorHash !== undefined && s.lastFailedTypecheckErrorHash === errorHash;
       s.lastFailedTypecheckHash = currentHash;
+      if (errorHash !== undefined) s.lastFailedTypecheckErrorHash = errorHash;
+      s.workingSet.recordTypecheckOutcome(false, errorOutput ?? '');
+      if (sameError) {
+        return (
+          `Identical verification failure repeated (errorHash=${errorHash}, attempt=${s.verifyFailures}). ` +
+          `Your last change did not alter the compiler error — stop retrying the same edit. ${ESCALATE}`
+        );
+      }
       return s.verifyFailures >= 2
         ? `The type-check/build has now failed ${s.verifyFailures} times in a row. Do not rewrite configuration files; read the first error and change exactly one thing. ${ESCALATE}`
         : null;
@@ -626,6 +643,17 @@ export function invalidateFileRead(filePath: string): void {
 // ----------------------------------------------------------------------------
 
 const MUTATING_TOOL_RE = /(?:write|edit|patch|create|delete|remove|commit|apply|save|update|insert|upsert|mutate)/i;
+const NON_CACHEABLE_TOOL_RE = /(?:write|edit|patch|create|delete|remove|commit|apply|save|update|insert|upsert|mutate|bash|shell|exec|command|spawn|rollback|reset|revert|run_)/i;
+const READ_ONLY_TOOL_RE = /^(?:read|list|search|grep|find|get|inspect|query|fetch|stat|status|diff|log|show)_/i;
+
+/**
+ * Only strictly read-only tools may replay cached outcomes from the loop-breaker cache.
+ * Mutating, command-execution, and verification tools always receive an explicit refusal on repeat.
+ */
+export function isReadOnlyCacheableTool(toolName: string): boolean {
+  if (!toolName || NON_CACHEABLE_TOOL_RE.test(toolName)) return false;
+  return READ_ONLY_TOOL_RE.test(toolName);
+}
 
 function canonicalizeForHash(value: unknown, depth = 0): unknown {
   if (depth > 6 || value === null || value === undefined) return value;
@@ -651,9 +679,9 @@ export function hashToolPayload(value: unknown): string {
   return createHash('sha256').update(serialized, 'utf8').digest('hex').slice(0, 16);
 }
 
-/** Returns the most recently cached outcome for `(toolName, args)` in the current run, if any. */
+/** Returns the most recently cached outcome for a read-only `(toolName, args)` in the current run, if any. */
 export function getCachedToolOutcome(toolName: string, args: unknown): CachedToolOutcome | null {
-  if (!toolName) return null;
+  if (!toolName || !isReadOnlyCacheableTool(toolName)) return null;
   const s = state();
   const argsHash = hashToolPayload(args);
   return s.toolResultCache.get(`${toolName}:${argsHash}`) ?? null;
@@ -728,12 +756,14 @@ export function recordToolOutcomeForLoopGuard(
     s.toolLoopWindow.shift();
   }
   const cacheKey = `${toolName}:${argsHash}`;
-  s.toolResultCache.set(cacheKey, { toolName, argsHash, outputHash, output, recordedAt: Date.now() });
-  const maxCache = Math.max(windowSize * 2, 24);
-  while (s.toolResultCache.size > maxCache) {
-    const oldest = s.toolResultCache.keys().next().value;
-    if (oldest === undefined) break;
-    s.toolResultCache.delete(oldest);
+  if (!isError && isReadOnlyCacheableTool(toolName)) {
+    s.toolResultCache.set(cacheKey, { toolName, argsHash, outputHash, output, recordedAt: Date.now() });
+    const maxCache = Math.max(windowSize * 2, 24);
+    while (s.toolResultCache.size > maxCache) {
+      const oldest = s.toolResultCache.keys().next().value;
+      if (oldest === undefined) break;
+      s.toolResultCache.delete(oldest);
+    }
   }
 
   const noopMax = limit('PIPELINE_TOOL_NOOP_REPEAT_LIMIT', 3, env);

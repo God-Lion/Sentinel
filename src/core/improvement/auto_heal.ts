@@ -121,7 +121,7 @@ export function resetAutoHealCooldownForTesting(): void {
  * Defaults to true when self-improvement is enabled, unless PIPELINE_AUTO_HEAL is explicitly set to '0' or 'false'.
  */
 export function isAutoHealEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  if (env.PIPELINE_AUTO_HEAL === '0' || env.PIPELINE_AUTO_HEAL === 'false') {
+  if (/^(0|false|off|no)$/i.test(env.PIPELINE_AUTO_HEAL?.trim() ?? '')) {
     return false;
   }
   return selfImprovementEnabled(env);
@@ -230,6 +230,7 @@ export async function triggerAutoHealAfterCrash(
 
     const isEngineOrServer = target.startsWith('src/core/') || target.startsWith('server/routes/');
     const autoApply = process.env.PIPELINE_AUTO_APPLY_CRASH_FIX !== '0';
+    const autoRestartAllowed = !/^(0|false|off|no)$/i.test(process.env.PIPELINE_AUTO_RESTART?.trim() ?? '');
 
     logWriter?.write({
       level: 'info',
@@ -251,7 +252,7 @@ export async function triggerAutoHealAfterCrash(
       targetDirectory: target,
       autoApply,
       autonomousDelegation: true,
-      autoRestart: isEngineOrServer,
+      autoRestart: isEngineOrServer && autoRestartAllowed,
       skipQualityGate: false,
     };
 

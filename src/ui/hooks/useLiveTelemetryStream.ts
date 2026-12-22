@@ -5,7 +5,7 @@
  *
  * Strictly uses `import type` from `src/core/` to honor UI boundary rules.
  */
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { apiJson, apiUrl } from '../services/apiClient.js';
 import type { SlmEngine, SlmModelTelemetry } from '../../core/models/slm_lanes.js';
 import type { VramSnapshot } from '../../core/models/vram_policy.js';
@@ -65,7 +65,7 @@ export function appendTelemetryFrame(
   maxSize = LIVE_TELEMETRY_RING_SIZE
 ): LiveTelemetryFrame[] {
   const last = buffer[buffer.length - 1];
-  if (last && last.timestamp === frame.timestamp) return [...buffer];
+  if (last && last.timestamp === frame.timestamp) return buffer as LiveTelemetryFrame[];
   const next = [...buffer, frame];
   return next.length > maxSize ? next.slice(next.length - maxSize) : next;
 }
@@ -124,7 +124,7 @@ export function useLiveTelemetryStream(): LiveTelemetryStreamState {
       try {
         const res = await apiJson<LiveTelemetrySnapshot>('/observability/snapshot?limit=10', undefined, 'GET');
         if (closed || !res) return;
-        setSnapshot(res);
+        setSnapshot((prev) => (prev && prev.timestamp === res.timestamp ? prev : res));
         setFrames((prev) => appendTelemetryFrame(prev, extractTelemetryFrame(res)));
       } catch {
         // Keep last-known telemetry state across transient errors / tunnel blips
@@ -193,16 +193,18 @@ export function useLiveTelemetryStream(): LiveTelemetryStreamState {
   const activeFrame =
     cursor !== null && cursor >= 0 && cursor < frames.length ? frames[cursor]! : paused ? (liveFrame ?? null) : liveFrame;
 
+  const handleSetPaused = useCallback((next: boolean) => {
+    setPaused(next);
+    if (!next) setCursor(null);
+  }, []);
+
   return {
     snapshot,
     frames,
     activeFrame,
     wsState,
     paused,
-    setPaused: (next) => {
-      setPaused(next);
-      if (!next) setCursor(null);
-    },
+    setPaused: handleSetPaused,
     cursor,
     setCursor,
     reducedMotion,

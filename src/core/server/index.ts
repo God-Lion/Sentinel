@@ -413,6 +413,8 @@ export function createServer(target: InitiativeService | HostedApps | AppDirecto
     return workspaces;
   };
 
+  services.improvements?.setActiveRunsProvider?.(() => directory.runningCount());
+
   const needImprovements = (): ImprovementService => {
     if (!services.improvements) throw new ServiceError(404, 'Self-improvement is turned off on this server (set PIPELINE_SELF_IMPROVEMENT=1)');
     return services.improvements;

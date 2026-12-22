@@ -497,7 +497,13 @@ export async function runBash(params: BashParams): Promise<BashResult> {
     ...(status === 'TIMED_OUT' && { error: `Command exceeded ${timeoutMs} ms and was killed. Run something shorter, or pass a larger timeoutMs (at most ${MAX_TIMEOUT_MS}).` }),
     ...(status === 'ABORTED' && { error: 'The run was stopped by the operator.' }),
   };
-  const hint = status === 'ABORTED' ? null : gate.record(status === 'SUCCESS' ? 'SUCCESS' : 'FAILED');
+  const hint =
+    status === 'ABORTED'
+      ? null
+      : gate.record(
+          status === 'SUCCESS' ? 'SUCCESS' : 'FAILED',
+          status === 'SUCCESS' ? undefined : `${raw.stderr}\n${raw.stdout}`
+        );
   if (hint) result.error = result.error ? `${result.error} ${hint}` : hint;
 
   await audit(
