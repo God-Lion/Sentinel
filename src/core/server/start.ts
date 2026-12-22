@@ -5,6 +5,7 @@
 import * as http from 'node:http';
 import { restoreWorkspaceRoot } from '../workspace/restore.js';
 import { registerDynamicSecretsFromEnv } from '../telemetry/log_sanitizer.js';
+import { startResourceSnapshotCollector } from '../telemetry/resource_snapshot.js';
 import type { ApiAuthenticator } from './api_auth.js';
 import type { AppDirectory, HostedApp } from './app_directory.js';
 import type { BoardStore } from '../board/store.js';
@@ -142,6 +143,7 @@ export function startServer(options: StartServerOptions): http.Server {
   const restoredRoot = options.workspaces ? restoreWorkspaceRoot(options.workspaces, banner.map((b) => b.allowedRoots)) : undefined;
   const subsystems = ensureServerSubsystemRegistry(server);
   let leaseInstanceId: string | undefined;
+  let stopResourceCollector: (() => void) | undefined;
 
   server.listen(port, '127.0.0.1', () => {
     const addr = server.address();
@@ -179,6 +181,7 @@ export function startServer(options: StartServerOptions): http.Server {
       }
     }
     if (process.env.NODE_ENV !== 'test') {
+      stopResourceCollector = startResourceSnapshotCollector();
       sharedGitHubAuthMonitor.start();
       void sharedGitHubAuthMonitor.checkNow().then((gh) => {
         if (gh.authenticated) {
@@ -278,6 +281,8 @@ export function startServer(options: StartServerOptions): http.Server {
     () => {
       process.removeListener('SIGTERM', onSigterm);
       process.removeListener('SIGINT', onSigint);
+      stopResourceCollector?.();
+      stopResourceCollector = undefined;
       sharedGitHubAuthMonitor.stop();
       // Anything the shutdown prints still lands in the file; give it a moment to be written before the console is released
       void logWriter.flush().finally(stopConsoleLog);

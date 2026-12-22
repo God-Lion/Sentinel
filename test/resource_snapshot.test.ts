@@ -5,6 +5,7 @@ import type { HardwareProfile } from '../src/core/config/hardware.js';
 import {
   RESOURCE_SNAPSHOT_SCHEMA_VERSION,
   ResourceSnapshotCollector,
+  computeConfigFingerprint,
   parseNvidiaSmiCsv,
 } from '../src/core/telemetry/resource_snapshot.js';
 
@@ -212,5 +213,89 @@ describe('ResourceSnapshotCollector', () => {
     expect(second.degraded).toEqual(['ollama_timeout']);
     expect(second.runtime.ollamaProbeStatus).toBe('timeout');
     expect(second.runtime.residentModels.map((m) => m.name)).toEqual(['gemma4:12b']);
+  });
+
+  it('coalesces 20 concurrent refreshSnapshot() calls into a single probe invocation', async () => {
+    let gpuCalls = 0;
+    let ollamaCalls = 0;
+    let diskCalls = 0;
+    const collector = new ResourceSnapshotCollector({
+      ttlMs: 5_000,
+      now: () => 20_000,
+      probeGpu: async () => {
+        gpuCalls += 1;
+        await new Promise((r) => setTimeout(r, 15));
+        return {
+          available: true,
+          probeStatus: 'ok',
+          devices: [{ index: 0, name: 'NVIDIA L4', totalVramMb: 23034, usedVramMb: 4000, freeVramMb: 19034, memoryUsedRatio: 0.174 }],
+        };
+      },
+      probeOllama: async () => {
+        ollamaCalls += 1;
+        return { status: 'empty', models: [], latencyMs: 3 };
+      },
+      probeDisk: async () => {
+        diskCalls += 1;
+        return { status: 'ok', totalMb: 100_000, freeMb: 75_000 };
+      },
+      getHostMetrics: () => ({ loadAvg: [0.5, 0.5, 0.5], totalMemBytes: 32 * 1024 ** 3, freeMemBytes: 16 * 1024 ** 3 }),
+      getHardware: () => mockHardware,
+      getVram: () => mockVram,
+      getSchedulerSnapshot: () => mockScheduler,
+    });
+
+    const results = await Promise.all(Array.from({ length: 20 }, () => collector.refreshSnapshot({ force: true })));
+    expect(gpuCalls).toBe(1);
+    expect(ollamaCalls).toBe(1);
+    expect(diskCalls).toBe(1);
+    for (const snap of results) {
+      expect(snap).toBe(results[0]);
+    }
+  });
+
+  it('never exposes forbidden allocator keys on the snapshot', async () => {
+    const collector = new ResourceSnapshotCollector({
+      now: () => 5_000,
+      probeGpu: async () => ({ available: false, probeStatus: 'unavailable', devices: [] }),
+      probeOllama: async () => ({ status: 'empty', models: [] }),
+      probeDisk: async () => ({ status: 'ok', totalMb: 100_000, freeMb: 50_000 }),
+      getHostMetrics: () => ({ loadAvg: [0.2, 0.2, 0.2], totalMemBytes: 16 * 1024 ** 3, freeMemBytes: 8 * 1024 ** 3 }),
+      getHardware: () => mockHardware,
+      getVram: () => mockVram,
+      getSchedulerSnapshot: () => mockScheduler,
+    });
+
+    const snap = await collector.refreshSnapshot();
+    const forbidden = ['reservedVramMb', 'allocatedBySeraphMb', 'gpuReservation', 'reservedComputePct'];
+    for (const key of forbidden) {
+      expect(key in snap).toBe(false);
+    }
+  });
+
+  it('advances backendEpoch on rotateEpoch() and changes configFingerprint on relevant env deltas', () => {
+    const clock = 1_000;
+    const collector = new ResourceSnapshotCollector({
+      now: () => clock,
+      getHostMetrics: () => ({ loadAvg: [0, 0, 0], totalMemBytes: 16 * 1024 ** 3, freeMemBytes: 8 * 1024 ** 3 }),
+      getHardware: () => mockHardware,
+      getVram: () => mockVram,
+      getSchedulerSnapshot: () => mockScheduler,
+    });
+
+    const initial = collector.getSnapshot().backendEpoch;
+    const rotated = collector.rotateEpoch();
+    expect(rotated).not.toBe(initial);
+    expect(collector.getSnapshot().backendEpoch).toBe(rotated);
+
+    const explicit = collector.rotateEpoch('colab-restart-42');
+    expect(explicit).toBe('colab-restart-42');
+    expect(collector.getSnapshot().backendEpoch).toBe('colab-restart-42');
+
+    const base = computeConfigFingerprint({});
+    expect(computeConfigFingerprint({ OLLAMA_HOST: 'http://10.0.0.2:11434' })).not.toBe(base);
+    expect(computeConfigFingerprint({ PIPELINE_VRAM_POLICY: 'strict' })).not.toBe(base);
+    expect(computeConfigFingerprint({ SLM_PRIMARY_SLOTS: '2' })).not.toBe(base);
+    expect(computeConfigFingerprint({ SLM_SECONDARY_SLOTS: '3' })).not.toBe(base);
   });
 });

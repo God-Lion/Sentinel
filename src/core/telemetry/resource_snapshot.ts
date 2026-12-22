@@ -13,6 +13,7 @@
  *     returns cached data with `stale: true` if probes time out or fail.
  *   - Works cleanly when `nvidia-smi` is absent (Windows CPU dev boxes and CI).
  */
+import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { statfs } from 'node:fs/promises';
 import os from 'node:os';
@@ -35,6 +36,23 @@ const MB = 1024 * 1024;
 export const RESOURCE_SNAPSHOT_SCHEMA_VERSION = 1 as const;
 export const DEFAULT_SNAPSHOT_TTL_MS = 5_000;
 export const DEFAULT_GPU_PROBE_TIMEOUT_MS = 1_500;
+export const DEFAULT_COLLECTOR_INTERVAL_MS = 3_000;
+
+/** Computes a stable short fingerprint of resource/routing-relevant env settings. */
+export function computeConfigFingerprint(env: NodeJS.ProcessEnv = process.env): string {
+  const material = [
+    env.OLLAMA_HOST ?? '',
+    env.SECONDARY_SLM_BASE_URL ?? '',
+    env.PRIMARY_SLM_BASE_URL ?? '',
+    env.VLLM_BASE_URL ?? '',
+    env.PIPELINE_VRAM_POLICY ?? '',
+    env.PIPELINE_VRAM_BUDGET_MB ?? '',
+    env.SLM_LANES ?? '',
+    env.SLM_PRIMARY_SLOTS ?? '',
+    env.SLM_SECONDARY_SLOTS ?? '',
+  ].join('|');
+  return createHash('sha256').update(material).digest('hex').slice(0, 16);
+}
 
 export type ProbeStatus = OllamaProbeStatus | 'unavailable';
 
@@ -104,6 +122,8 @@ export interface ResourceSnapshot {
   snapshotAgeMs: number;
   stale: boolean;
   degraded: string[];
+  backendEpoch: string;
+  configFingerprint: string;
   host: HostResourceState;
   gpu: GpuResourceState;
   runtime: RuntimeResourceState;
@@ -125,6 +145,8 @@ export interface ResourceCollectorOptions {
   ttlMs?: number;
   gpuProbeTimeoutMs?: number;
   diskPath?: string;
+  backendEpoch?: string;
+  configFingerprint?: string;
   now?: () => number;
   probeGpu?: () => Promise<GpuResourceState>;
   probeOllama?: () => Promise<{ status: ProbeStatus; models: OllamaLoadedModel[]; latencyMs?: number; error?: string }>;
@@ -293,6 +315,8 @@ export class ResourceSnapshotCollector {
   private readonly getVram: () => VramSnapshot;
   private readonly getSchedulerSnapshot: () => SlmSchedulerSnapshot;
 
+  private backendEpoch: string;
+  private readonly configFingerprint: string;
   private lastGpu: GpuResourceState = { available: false, probeStatus: 'unavailable', devices: [] };
   private lastDisk: DiskProbeResult = { status: 'unavailable' };
   private lastOllama: { status: ProbeStatus; models: OllamaLoadedModel[]; latencyMs?: number; error?: string } = {
@@ -307,6 +331,8 @@ export class ResourceSnapshotCollector {
     this.gpuProbeTimeoutMs = opts.gpuProbeTimeoutMs ?? DEFAULT_GPU_PROBE_TIMEOUT_MS;
     this.diskPath = opts.diskPath ?? process.cwd();
     this.clock = opts.now ?? (() => Date.now());
+    this.backendEpoch = opts.backendEpoch ?? `epoch-${this.clock()}`;
+    this.configFingerprint = opts.configFingerprint ?? computeConfigFingerprint();
     this.probeGpu = opts.probeGpu ?? (() => probeNvidiaSmi(this.gpuProbeTimeoutMs));
     this.probeOllama = opts.probeOllama ?? (() => probeOllamaPsWithStatus());
     this.probeDisk = opts.probeDisk ?? defaultProbeDisk;
@@ -314,6 +340,13 @@ export class ResourceSnapshotCollector {
     this.getHardware = opts.getHardware ?? getHardwareProfile;
     this.getVram = opts.getVram ?? getVramSnapshot;
     this.getSchedulerSnapshot = opts.getSchedulerSnapshot ?? (() => getSlmScheduler().snapshot());
+  }
+
+  /** Advances `backendEpoch` after backend restarts or config reloads without touching any DB. */
+  rotateEpoch(nextEpoch?: string): string {
+    const candidate = nextEpoch ?? `epoch-${this.clock()}`;
+    this.backendEpoch = candidate === this.backendEpoch && !nextEpoch ? `epoch-${this.clock()}-1` : candidate;
+    return this.backendEpoch;
   }
 
   /** Builds a snapshot synchronously from current OS metrics + cached async probe results. Never blocks. */
@@ -351,6 +384,8 @@ export class ResourceSnapshotCollector {
       snapshotAgeMs,
       stale,
       degraded,
+      backendEpoch: this.backendEpoch,
+      configFingerprint: this.configFingerprint,
       host: {
         cpuModel: hw.cpuModel,
         logicalCpus: hw.logicalCpus,
@@ -466,4 +501,20 @@ export function getResourceSnapshot(): ResourceSnapshot {
 
 export function refreshResourceSnapshot(opts?: { force?: boolean; waitForMs?: number }): Promise<ResourceSnapshot> {
   return getSharedResourceCollector().refreshSnapshot(opts);
+}
+
+/**
+ * Starts a non-blocking, unref'd background refresh loop for the resource snapshot collector.
+ * Returns a stop callback to clear the interval during graceful shutdown or tests.
+ */
+export function startResourceSnapshotCollector(
+  collector: ResourceSnapshotCollector = getSharedResourceCollector(),
+  intervalMs: number = DEFAULT_COLLECTOR_INTERVAL_MS
+): () => void {
+  void collector.refreshSnapshot().catch(() => undefined);
+  const timer = setInterval(() => {
+    void collector.refreshSnapshot().catch(() => undefined);
+  }, intervalMs);
+  timer.unref?.();
+  return () => clearInterval(timer);
 }

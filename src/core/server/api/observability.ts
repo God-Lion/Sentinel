@@ -44,7 +44,14 @@ async function handleResourcesRoute(
 ) {
   if (req.method !== 'GET') return sendJson(res, 405, { error: 'Use GET' });
   const force = /^(1|true|yes)$/i.test(url.searchParams.get('refresh') ?? '');
-  const snapshot = await refreshResourceSnapshot({ force, waitForMs: 500 });
+  if (force) {
+    const snapshot = await refreshResourceSnapshot({ force: true, waitForMs: 500 });
+    return sendJsonUnredacted(res, 200, snapshot);
+  }
+  const snapshot = getResourceSnapshot();
+  if (snapshot.stale || snapshot.snapshotAgeMs < 0) {
+    void refreshResourceSnapshot().catch(() => undefined);
+  }
   return sendJsonUnredacted(res, 200, snapshot);
 }
 
