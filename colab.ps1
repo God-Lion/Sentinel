@@ -13,10 +13,12 @@
 
 .EXAMPLES
   .\colab.ps1 up -Session agent-pipline -Gpu L4
+  .\colab.ps1 up -Session agent-pipline -Gpu L4 -DeployMode bundle -DistUrl https://github.com/God-Lion/agent_pipline/releases/download/v1.0.0/agent_pipline-colab-1.0.0.tar.gz
   .\colab.ps1 up -Session agent-pipline -Gpu A100 -HighMem
   .\colab.ps1 up -Session agent-pipline -Gpu A100 -HighMem -LlmBackend vllm-litellm
   .\colab.ps1 setup -Session agent-pipline
   .\colab.ps1 start -Session agent-pipline
+  .\colab.ps1 start -Session agent-pipline -DeployMode bundle
   .\colab.ps1 status -Session agent-pipline
   .\colab.ps1 ssh -Session agent-pipline
   .\colab.ps1 logs -Session agent-pipline
@@ -62,6 +64,11 @@ param(
   [string]$InstallVoiceModels = '',
   [string]$GeminiApiKey = '',
   [switch]$PruneSmallModels,
+  [ValidateSet('source', 'bundle')]
+  [string]$DeployMode = 'bundle',
+  [string]$DistUrl = '',
+  [string]$DistSha256 = '',
+  [string]$CurrentLink = '/content/current',
   [string]$RepoDir = '/content/agent_pipline',
   [int]$UiPort = 5173,
   [int]$ApiPort = 8787
@@ -103,6 +110,26 @@ function Get-ColibriCloneLine {
   throw "Could not read colibri git clone line from colab.sh."
 }
 
+function Resolve-LatestColabBundle {
+  param([string]$Repo = 'God-Lion/agent_pipline')
+  $apiUrl = "https://api.github.com/repos/$Repo/releases/latest"
+  try {
+    $release = Invoke-RestMethod -Uri $apiUrl -Headers @{ 'User-Agent' = 'agent_pipline-colab-ps1' } -TimeoutSec 15
+    $tar = $release.assets | Where-Object { $_.name -match '^agent_pipline-colab-.*\.tar\.gz$' } | Select-Object -First 1
+    if (-not $tar) { return $null }
+    $sha = $release.assets | Where-Object { $_.name -eq "$($tar.name).sha256" } | Select-Object -First 1
+    return [pscustomobject]@{
+      Tag    = $release.tag_name
+      TarUrl = $tar.browser_download_url
+      ShaUrl = if ($sha) { $sha.browser_download_url } else { '' }
+    }
+  }
+  catch {
+    Write-Warning "Could not query latest release at ${apiUrl}: $($_.Exception.Message)"
+    return $null
+  }
+}
+
 function Cmd-New {
   Require-ColabCli
   $prevEap = $ErrorActionPreference
@@ -130,6 +157,20 @@ function Cmd-New {
 }
 
 function Cmd-Setup {
+  $effectiveMode = $DeployMode
+  $effectiveDistUrl = $DistUrl
+  $effectiveSha256 = $DistSha256
+  if ($effectiveMode -eq 'bundle' -and -not $effectiveDistUrl) {
+    $latest = Resolve-LatestColabBundle
+    if ($latest) {
+      Write-Host "Resolved latest release bundle: $($latest.Tag) -> $($latest.TarUrl)"
+      $effectiveDistUrl = $latest.TarUrl
+    }
+    else {
+      Write-Warning "No published Colab bundle found yet. Check https://github.com/God-Lion/agent_pipline/actions and falling back to -DeployMode source."
+      $effectiveMode = 'source'
+    }
+  }
   $cloneLine = Get-RepoCloneLine
   $script = @"
 set -euo pipefail
@@ -151,6 +192,10 @@ export LITELLM_PORT='$LiteLlmPort'
 export OVERWRITE_ENV='$OverwriteEnv'
 export INSTALL_VOICE_MODELS='$InstallVoiceModels'
 export GEMINI_API_KEY='$GeminiApiKey'
+export DEPLOY_MODE='$effectiveMode'
+export DIST_URL='$effectiveDistUrl'
+export DIST_SHA256='$effectiveSha256'
+export CURRENT_LINK='$CurrentLink'
 export REPO_DIR='$RepoDir'
 
 detect_vram_gb() {
@@ -216,6 +261,19 @@ fi
 
 cd "`$REPO_DIR"
 bash deploy/colab/setup.sh
+
+if [[ "`$DEPLOY_MODE" == "bundle" ]]; then
+  if [[ -z "`$DIST_URL" ]]; then
+    echo "Error: -DeployMode bundle requires -DistUrl <url-or-local-tarball-path>." >&2
+    exit 2
+  fi
+  BUNDLE_ARGS=(--mode bundle --dist-url "`$DIST_URL")
+  if [[ -n "`$DIST_SHA256" ]]; then
+    BUNDLE_ARGS+=(--sha256 "`$DIST_SHA256")
+  fi
+  echo "=== Deploying release bundle (`$DIST_URL) -> `$CURRENT_LINK ==="
+  CURRENT_LINK="`$CURRENT_LINK" bash "`$REPO_DIR/deploy/colab/update.sh" "`${BUNDLE_ARGS[@]}"
+fi
 
 if [[ "`$BACKEND" == "vllm-litellm" ]]; then
   echo "=== Option C: Writing LiteLLM gateway config ==="
@@ -309,6 +367,17 @@ TUNNEL_LOG="/content/start_tunnel.log"
 pkill -f 'deploy/colab/start.py' || true
 rm -f "`$TUNNEL_LOG"
 
+EFFECTIVE_MODE='$DeployMode'
+START_ROOT='$RepoDir'
+if [[ "`$EFFECTIVE_MODE" == "bundle" ]]; then
+  if [[ -f '$CurrentLink/deploy/colab/start.py' && -f '$CurrentLink/dist/server/index.js' ]]; then
+    START_ROOT='$CurrentLink'
+  else
+    echo "Notice: no bundle found at '$CurrentLink'; falling back to source mode at '$RepoDir'."
+    EFFECTIVE_MODE="source"
+  fi
+fi
+
 if [[ '$LlmBackend' == 'vllm-litellm' ]] || [[ -f /content/litellm_config.yaml && '$LlmBackend' == 'auto' ]]; then
   echo "=== Starting vLLM ($VllmPrimaryModel on :$VllmPort) & LiteLLM (:$LiteLlmPort) ==="
   pkill -f 'vllm.entrypoints.openai.api_server' || true
@@ -354,7 +423,7 @@ if [[ '$LlmBackend' == 'vllm-litellm' ]] || [[ -f /content/litellm_config.yaml &
   done
 fi
 
-setsid nohup python3 -u '$RepoDir/deploy/colab/start.py' --tunnel --port '$UiPort' --api-port '$ApiPort' >"`$TUNNEL_LOG" 2>&1 </dev/null &
+setsid nohup python3 -u "`$START_ROOT/deploy/colab/start.py" --mode "`$EFFECTIVE_MODE" --tunnel --port '$UiPort' --api-port '$ApiPort' >"`$TUNNEL_LOG" 2>&1 </dev/null &
 START_PID=`$!
 disown "`$START_PID" 2>/dev/null || true
 
