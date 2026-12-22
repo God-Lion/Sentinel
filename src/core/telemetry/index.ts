@@ -8,3 +8,8 @@ export * from './performance_model.js';
 export * from './optimization_advisor.js';
 export * from './adaptive_orchestrator.js';
 export * from './controlled_improvement.js';
+export * from './resource_snapshot.js';
+export * from './readiness_registry.js';
+export * from './admission_controller.js';
+export * from './bounded_learning.js';
+export * from './workload_estimator.js';

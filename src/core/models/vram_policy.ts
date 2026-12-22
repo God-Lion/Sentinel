@@ -39,6 +39,16 @@ export interface VramSnapshot {
 
 export type VramProbe = () => Promise<OllamaLoadedModel[]>;
 
+export type OllamaProbeStatus = 'ok' | 'empty' | 'timeout' | 'http_error' | 'unreachable';
+
+export interface OllamaPsProbeResult {
+  status: OllamaProbeStatus;
+  models: OllamaLoadedModel[];
+  latencyMs: number;
+  httpStatus?: number;
+  error?: string;
+}
+
 const MB = 1024 * 1024;
 const PROBE_TTL_MS = 5_000;
 const PROBE_TIMEOUT_MS = 1_200;
@@ -85,15 +95,27 @@ export function evaluateVramPressure(
 
 let lastLoggedPsSignature = '';
 
-/** Queries Ollama `/api/ps` for loaded models and their VRAM footprints. Never throws. */
-export async function probeOllamaPs(baseUrl?: string, fetchImpl: typeof fetch = fetch): Promise<OllamaLoadedModel[]> {
+/**
+ * Queries Ollama `/api/ps` for loaded models and distinguishes `ok`/`empty` from
+ * `timeout`/`http_error`/`unreachable` so callers never mistake a failed probe for zero loaded models.
+ * Never throws.
+ */
+export async function probeOllamaPsWithStatus(
+  baseUrl?: string,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs = PROBE_TIMEOUT_MS
+): Promise<OllamaPsProbeResult> {
   const raw = (baseUrl || process.env.SECONDARY_SLM_BASE_URL || 'http://127.0.0.1:11434').replace(/\/v1\/?$/i, '').replace(/\/+$/, '');
+  const startedAt = Date.now();
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   timer.unref?.();
   try {
     const res = await fetchImpl(`${raw}/api/ps`, { signal: controller.signal });
-    if (!res.ok) return [];
+    const latencyMs = Math.max(0, Date.now() - startedAt);
+    if (!res.ok) {
+      return { status: 'http_error', models: [], latencyMs, httpStatus: res.status, error: `HTTP ${res.status}` };
+    }
     const body = (await res.json()) as {
       models?: Array<{ name?: string; model?: string; size?: number; size_vram?: number; expires_at?: string }>;
     };
@@ -110,12 +132,26 @@ export async function probeOllamaPs(baseUrl?: string, fetchImpl: typeof fetch = 
         console.log(`[VramPolicy] /api/ps raw models=${JSON.stringify(body.models ?? [])}`);
       }
     }
-    return parsed;
-  } catch {
-    return [];
+    return { status: parsed.length > 0 ? 'ok' : 'empty', models: parsed, latencyMs, httpStatus: res.status };
+  } catch (err) {
+    const latencyMs = Math.max(0, Date.now() - startedAt);
+    const name = (err as { name?: string })?.name ?? '';
+    const timedOut = controller.signal.aborted || name === 'AbortError' || name === 'TimeoutError';
+    return {
+      status: timedOut ? 'timeout' : 'unreachable',
+      models: [],
+      latencyMs,
+      error: err instanceof Error ? err.message : String(err),
+    };
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** Queries Ollama `/api/ps` for loaded models and their VRAM footprints. Never throws. */
+export async function probeOllamaPs(baseUrl?: string, fetchImpl: typeof fetch = fetch): Promise<OllamaLoadedModel[]> {
+  const result = await probeOllamaPsWithStatus(baseUrl, fetchImpl);
+  return result.models;
 }
 
 const pinnedSessions = new Map<string, SlmEngine>();

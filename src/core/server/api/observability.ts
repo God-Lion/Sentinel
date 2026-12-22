@@ -11,6 +11,11 @@ import { refreshVramSample } from '../../models/vram_policy.js';
 import { getSlmScheduler } from '../../models/slm_lanes.js';
 import { getDecisionReceiptStore } from '../../telemetry/decision_receipts.js';
 import { computeRunScorecard } from '../../telemetry/scorecard.js';
+import { getResourceSnapshot, refreshResourceSnapshot } from '../../telemetry/resource_snapshot.js';
+import { getReadinessRegistry } from '../../telemetry/readiness_registry.js';
+import { getAdmissionController, type AdmissionLane } from '../../telemetry/admission_controller.js';
+import { getBoundedLearningStore } from '../../telemetry/bounded_learning.js';
+import { estimateWorkload, type WorkloadArchetype } from '../../telemetry/workload_estimator.js';
 import { getImprovementStore } from '../../improvement/store.js';
 import { getCachedShadowReport, runShadowReplay } from '../../improvement/shadow_eval.js';
 
@@ -30,11 +35,132 @@ function handleReceiptsRoute(
   return sendJsonUnredacted(res, 200, { receipts: store.recent({ runId, profile, limit }) });
 }
 
+async function handleResourcesRoute(
+  req: Parameters<ApiHandler>[0]['req'],
+  res: Parameters<ApiHandler>[0]['res'],
+  url: URL,
+  sendJson: Parameters<ApiHandler>[0]['sendJson'],
+  sendJsonUnredacted: Parameters<ApiHandler>[0]['sendJsonUnredacted']
+) {
+  if (req.method !== 'GET') return sendJson(res, 405, { error: 'Use GET' });
+  const force = /^(1|true|yes)$/i.test(url.searchParams.get('refresh') ?? '');
+  const snapshot = await refreshResourceSnapshot({ force, waitForMs: 500 });
+  return sendJsonUnredacted(res, 200, snapshot);
+}
+
+async function handleReadinessRoute(
+  req: Parameters<ApiHandler>[0]['req'],
+  res: Parameters<ApiHandler>[0]['res'],
+  sendJson: Parameters<ApiHandler>[0]['sendJson'],
+  sendJsonUnredacted: Parameters<ApiHandler>[0]['sendJsonUnredacted']
+) {
+  if (req.method !== 'GET') return sendJson(res, 405, { error: 'Use GET' });
+  const registry = getReadinessRegistry();
+  registry.syncFromSlmTelemetry(Object.values(getSlmScheduler().modelTelemetry().models));
+  return sendJsonUnredacted(res, 200, registry.snapshot());
+}
+
+async function handleAdmissionRoute(
+  req: Parameters<ApiHandler>[0]['req'],
+  res: Parameters<ApiHandler>[0]['res'],
+  url: URL,
+  sendJson: Parameters<ApiHandler>[0]['sendJson'],
+  sendJsonUnredacted: Parameters<ApiHandler>[0]['sendJsonUnredacted']
+) {
+  if (req.method !== 'GET') return sendJson(res, 405, { error: 'Use GET' });
+  const rawLane = (url.searchParams.get('lane') ?? 'interactive').trim().toLowerCase();
+  const lane: AdmissionLane =
+    rawLane === 'voice' || rawLane === 'autopilot' || rawLane === 'idle_work' ? rawLane : 'interactive';
+  const targetBackendId = url.searchParams.get('backend')?.trim() || undefined;
+  const localOnly = /^(1|true|yes)$/i.test(url.searchParams.get('localOnly') ?? '');
+  const baseCharsParam = Number(url.searchParams.get('baseContextChars'));
+  const baseContextChars = Number.isFinite(baseCharsParam) && baseCharsParam > 0 ? baseCharsParam : undefined;
+  const registry = getReadinessRegistry();
+  registry.syncFromSlmTelemetry(Object.values(getSlmScheduler().modelTelemetry().models));
+  const controller = getAdmissionController();
+  const decision = controller.decide(
+    { lane, targetBackendId, localOnly, baseContextChars },
+    getResourceSnapshot(),
+    registry.snapshot()
+  );
+  return sendJsonUnredacted(res, 200, { ...controller.getBandState(), decision });
+}
+
+const VALID_ARCHETYPES = new Set<WorkloadArchetype>([
+  'voice_turn',
+  'chat_reply',
+  'intent_classify',
+  'tool_call',
+  'agent_step',
+  'background_digest',
+]);
+
+async function handleLearningRoute(
+  req: Parameters<ApiHandler>[0]['req'],
+  res: Parameters<ApiHandler>[0]['res'],
+  sendJson: Parameters<ApiHandler>[0]['sendJson'],
+  sendJsonUnredacted: Parameters<ApiHandler>[0]['sendJsonUnredacted']
+) {
+  if (req.method !== 'GET') return sendJson(res, 405, { error: 'Use GET' });
+  return sendJsonUnredacted(res, 200, getBoundedLearningStore().snapshot());
+}
+
+async function handleEstimateRoute(
+  req: Parameters<ApiHandler>[0]['req'],
+  res: Parameters<ApiHandler>[0]['res'],
+  url: URL,
+  sendJson: Parameters<ApiHandler>[0]['sendJson'],
+  sendJsonUnredacted: Parameters<ApiHandler>[0]['sendJsonUnredacted']
+) {
+  if (req.method !== 'GET') return sendJson(res, 405, { error: 'Use GET' });
+  const rawArch = (url.searchParams.get('archetype') ?? 'chat_reply').trim().toLowerCase() as WorkloadArchetype;
+  const archetype: WorkloadArchetype = VALID_ARCHETYPES.has(rawArch) ? rawArch : 'chat_reply';
+  const promptCharsParam = Number(url.searchParams.get('promptChars'));
+  const contextTokensParam = Number(url.searchParams.get('contextTokens'));
+  const requiresTools = /^(1|true|yes)$/i.test(url.searchParams.get('requiresTools') ?? '');
+  const localOnly = /^(1|true|yes)$/i.test(url.searchParams.get('localOnly') ?? '');
+  const targetBackendId = url.searchParams.get('backend')?.trim() || undefined;
+  const registry = getReadinessRegistry();
+  registry.syncFromSlmTelemetry(Object.values(getSlmScheduler().modelTelemetry().models));
+  const estimate = estimateWorkload(
+    {
+      archetype,
+      ...(Number.isFinite(promptCharsParam) && promptCharsParam >= 0 && { promptChars: promptCharsParam }),
+      ...(Number.isFinite(contextTokensParam) && contextTokensParam >= 0 && { contextTokens: contextTokensParam }),
+      requiresTools,
+      localOnly,
+      ...(targetBackendId && { targetBackendId }),
+    },
+    { learning: getBoundedLearningStore(), readiness: registry.snapshot() }
+  );
+  return sendJsonUnredacted(res, 200, estimate);
+}
+
 export const observabilityRoutes: ApiHandler = async (rq, deps) => {
   const { req, res, url, sendJson, sendJsonUnredacted, readJson } = rq;
 
   if (url.pathname === '/api/observability/receipts') {
     return handleReceiptsRoute(req, res, url, sendJson, sendJsonUnredacted);
+  }
+
+  if (url.pathname === '/api/observability/resources') {
+    return handleResourcesRoute(req, res, url, sendJson, sendJsonUnredacted);
+  }
+
+  if (url.pathname === '/api/observability/readiness') {
+    return handleReadinessRoute(req, res, sendJson, sendJsonUnredacted);
+  }
+
+  if (url.pathname === '/api/observability/admission') {
+    return handleAdmissionRoute(req, res, url, sendJson, sendJsonUnredacted);
+  }
+
+  if (url.pathname === '/api/observability/learning') {
+    return handleLearningRoute(req, res, sendJson, sendJsonUnredacted);
+  }
+
+  if (url.pathname === '/api/observability/estimate') {
+    return handleEstimateRoute(req, res, url, sendJson, sendJsonUnredacted);
   }
 
   if (url.pathname === '/api/observability/performance') {
