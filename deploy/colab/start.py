@@ -171,7 +171,13 @@ def main() -> int:
         action="store_true",
         help="Start API and UI without spawning cloudflared or a Colab iframe.",
     )
-    parser.add_argument("--port", type=int, default=5173, help="Vite UI port (default: 5173).")
+    parser.add_argument(
+        "--mode",
+        choices=("source", "bundle"),
+        default=os.environ.get("DEPLOY_MODE", "source"),
+        help="Run mode: 'source' (tsx + Vite dev) or 'bundle' (single-port Node serving dist/ + static UI).",
+    )
+    parser.add_argument("--port", type=int, default=5173, help="Vite UI port in source mode (default: 5173).")
     parser.add_argument("--api-port", type=int, default=8787, help="API server port (default: 8787).")
     parser.add_argument("--timeout", type=int, default=60, help="Seconds to wait for server readiness (default: 60).")
     parser.add_argument("--refresh-graph", action="store_true", help="Force-refresh graphify-out/graph.json before starting.")
@@ -209,26 +215,41 @@ def main() -> int:
     else:
         env["PIPELINE_SELF_IMPROVEMENT"] = "0"
 
-    print(f"▶ Starting agent_pipline in {root} (log: {log_file})...")
+    is_bundle = args.mode == "bundle"
+    print(f"▶ Starting agent_pipline in {root} (mode={args.mode}, log: {log_file})...")
     with log_file.open("w", encoding="utf-8") as fh:
-        subprocess.Popen(
-            ["pnpm", "start", "--skip-checks"],
-            cwd=str(root),
-            env=env,
-            stdout=fh,
-            stderr=subprocess.STDOUT,
-        )
+        if is_bundle:
+            env["NODE_ENV"] = "production"
+            env["SERVER_PORT"] = str(args.api_port)
+            env["PIPELINE_UI_DIST"] = str(root / "dist")
+            env["PIPELINE_DB_DIR"] = env.get("PIPELINE_DB_DIR") or ("/content/db" if Path("/content").is_dir() else str(root / "db"))
+            subprocess.Popen(
+                ["node", str(root / "dist" / "server" / "index.js")],
+                cwd=str(root),
+                env=env,
+                stdout=fh,
+                stderr=subprocess.STDOUT,
+            )
+        else:
+            subprocess.Popen(
+                ["pnpm", "start", "--skip-checks"],
+                cwd=str(root),
+                env=env,
+                stdout=fh,
+                stderr=subprocess.STDOUT,
+            )
 
+    target_port = args.api_port if is_bundle else args.port
     api_ready = False
     ui_ready = False
-    proxy_ready = False
+    proxy_ready = is_bundle
     deadline = time.time() + args.timeout
     while time.time() < deadline:
         if not api_ready:
             api_ready = http_code(f"http://127.0.0.1:{args.api_port}/api/health", health_headers(root, env)) == "200"
         if not ui_ready:
-            ui_ready = http_code(f"http://127.0.0.1:{args.port}/") in ("200", "304")
-        if api_ready and ui_ready and not proxy_ready:
+            ui_ready = http_code(f"http://127.0.0.1:{target_port}/") in ("200", "304")
+        if not is_bundle and api_ready and ui_ready and not proxy_ready:
             proxy_ready = http_code(f"http://127.0.0.1:{args.port}/api/health", ["x-pipeline-client: ui"]) == "200"
         if api_ready and ui_ready and proxy_ready:
             break
@@ -239,7 +260,7 @@ def main() -> int:
         print(tail_log(log_file, 30))
         return 1
 
-    print(f"✔ API healthy on :{args.api_port} and UI ready on :{args.port}")
+    print(f"✔ API healthy on :{args.api_port} and UI ready on :{target_port}")
 
     if args.no_tunnel:
         print("ℹ Skipping Cloudflare tunnel (--no-tunnel). Servers remain running in the background.")
@@ -251,16 +272,16 @@ def main() -> int:
         except ImportError:
             print("✖ google.colab is not available in this Python environment. Re-run with --tunnel.")
             return 1
-        output.serve_kernel_port_as_iframe(args.port, height=700)
+        output.serve_kernel_port_as_iframe(target_port, height=700)
         return 0
 
-    print(f"▶ Opening Cloudflare Quick Tunnel to http://127.0.0.1:{args.port} ...")
+    print(f"▶ Opening Cloudflare Quick Tunnel to http://127.0.0.1:{target_port} ...")
     tunnel = subprocess.Popen(
         [
             "cloudflared",
             "tunnel",
             "--url",
-            f"http://127.0.0.1:{args.port}",
+            f"http://127.0.0.1:{target_port}",
             "--protocol",
             "http2",
             "--no-autoupdate",
@@ -270,11 +291,21 @@ def main() -> int:
         text=True,
     )
     assert tunnel.stdout is not None
+    bootstrap_token = ""
+    if is_bundle:
+        for hdr in health_headers(root, env):
+            if hdr.lower().startswith("x-pipeline-token:"):
+                bootstrap_token = hdr.split(":", 1)[1].strip()
     try:
         for line in tunnel.stdout:
             match = re.search(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com", line)
             if match:
-                print(f"\n🎉 LIVE BROWSER LINK: {match.group(0)}")
+                base_url = match.group(0)
+                if bootstrap_token:
+                    print(f"\n🎉 LIVE BROWSER LINK: {base_url}/?token={bootstrap_token}")
+                    print("(One-time bootstrap sets HttpOnly session cookie and redirects to /.)")
+                else:
+                    print(f"\n🎉 LIVE BROWSER LINK: {base_url}")
                 print("Keep this cell running while you use the UI.")
             elif "err=" in line.lower() or "failed" in line.lower():
                 print("[cloudflared]", line.strip())

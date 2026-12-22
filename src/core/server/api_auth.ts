@@ -24,6 +24,7 @@ import { safeEqual } from '../security/webhook_auth.js';
 import { isProductionMode } from '../security/provenance.js';
 
 export const API_TOKEN_HEADER = 'x-pipeline-token';
+export const API_SESSION_COOKIE = 'pipeline_session';
 
 /** Resolves the shared API token file from `PIPELINE_API_TOKEN_FILE`, else `<PIPELINE_DB_DIR|db>/api-token`. */
 export function resolveApiTokenFile(env: NodeJS.ProcessEnv = process.env): string {
@@ -58,12 +59,34 @@ export function apiTokenFromEnv(env: NodeJS.ProcessEnv = process.env, file: stri
   return created;
 }
 
-/** The token a request carries: the `x-pipeline-token` header, or a bearer `Authorization`. */
+/** Reads a named cookie value from a raw `Cookie` header without pulling in a parser dependency. */
+export function tokenFromCookieHeader(cookieHeader: string | undefined, name: string = API_SESSION_COOKIE): string | undefined {
+  if (!cookieHeader) return undefined;
+  const parts = cookieHeader.split(';');
+  for (const part of parts) {
+    const eq = part.indexOf('=');
+    if (eq === -1) continue;
+    const key = part.slice(0, eq).trim();
+    if (key !== name) continue;
+    const raw = part.slice(eq + 1).trim();
+    if (!raw) return undefined;
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return raw;
+    }
+  }
+  return undefined;
+}
+
+/** The token a request carries: `x-pipeline-token` header, bearer `Authorization`, or same-origin `pipeline_session` cookie. */
 export function tokenFromHeaders(headers: IncomingHttpHeaders): string | undefined {
   const direct = headers[API_TOKEN_HEADER];
   if (typeof direct === 'string' && direct) return direct;
   const auth = headers.authorization;
   if (typeof auth === 'string' && /^Bearer\s+\S+/i.test(auth)) return auth.replace(/^Bearer\s+/i, '').trim();
+  const cookieToken = tokenFromCookieHeader(headers.cookie);
+  if (cookieToken) return cookieToken;
   return undefined;
 }
 

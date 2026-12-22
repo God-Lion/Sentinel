@@ -14,7 +14,7 @@ async function processDirectory(dir) {
     const fullPath = path.join(dir, entry.name);
     if (entry.isDirectory()) {
       await processDirectory(fullPath);
-    } else if (entry.isFile() && fullPath.includes('\\agents\\') && fullPath.endsWith('.md')) {
+    } else if (entry.isFile() && fullPath.split(path.sep).join('/').includes('/agents/') && fullPath.endsWith('.md')) {
       await processFile(fullPath);
     }
   }

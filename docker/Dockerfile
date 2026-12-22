@@ -93,5 +93,5 @@ EXPOSE 8787
 HEALTHCHECK --interval=20s --timeout=5s --start-period=10s --retries=3 \
   CMD node -e "fetch('http://localhost:8787/api/health', { headers: { 'x-pipeline-client': 'ui' } }).then(r => r.ok ? process.exit(0) : process.exit(1)).catch(() => process.exit(1))"
 
-# Default entrypoint: starts the local enterprise API server
-CMD ["node", "dist/core/server.js"]
+# Default entrypoint: starts the standalone API server
+CMD ["node", "dist/server/index.js"]

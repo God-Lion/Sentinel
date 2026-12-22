@@ -2,6 +2,8 @@
  * Focused HTTP request pipeline for `createServer`: origin/auth guard, tenant binding,
  * rate limiting, API handler dispatch, custom route dispatch, and structured error mapping.
  */
+import { createReadStream, existsSync, realpathSync, statSync } from 'node:fs';
+import path from 'node:path';
 import type http from 'node:http';
 import { isLocalRequest } from './local_origin.js';
 import { defaultRateLimiter } from './rate_limiter.js';
@@ -9,7 +11,7 @@ import { runWithTenant } from '../tenancy/tenant_context.js';
 import { PIPELINE_DEFAULT_TENANT_ID } from '../config/env.js';
 import { dispatchCustomRoute } from './routes/index.js';
 import { API_HANDLERS, APP_HEADER, NEXT, type ApiContext, type ApiDeps } from './api/index.js';
-import type { ApiAuthenticator, ApiPrincipal } from './api_auth.js';
+import { API_SESSION_COOKIE, API_TOKEN_HEADER, type ApiAuthenticator, type ApiPrincipal } from './api_auth.js';
 import type { AppDirectory, HostedApp } from './app_directory.js';
 import type { ChannelGateway } from '../channels/gateway.js';
 import { ServiceError } from './initiative_service.js';
@@ -180,6 +182,150 @@ function handleRequestError(
   if (status === 413) res.on('finish', () => req.socket?.destroy());
 }
 
+const STATIC_MIME_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.wasm': 'application/wasm',
+  '.txt': 'text/plain; charset=utf-8',
+};
+
+const BLOCKED_STATIC_PREFIXES = ['/core/', '/server/', '/cli/', '/profiles/'];
+
+function resolveUiDistDir(): string | undefined {
+  const configured = process.env.PIPELINE_UI_DIST?.trim();
+  if (configured) {
+    const resolved = path.resolve(configured);
+    return existsSync(path.join(resolved, 'index.html')) ? resolved : undefined;
+  }
+  const fallback = path.resolve(process.cwd(), 'dist');
+  return existsSync(path.join(fallback, 'index.html')) ? fallback : undefined;
+}
+
+function isHttpsRequest(req: http.IncomingMessage): boolean {
+  const forwardedProto = req.headers['x-forwarded-proto'];
+  if (typeof forwardedProto === 'string' && forwardedProto.split(',')[0].trim().toLowerCase() === 'https') {
+    return true;
+  }
+  return Boolean((req.socket as { encrypted?: boolean } | undefined)?.encrypted);
+}
+
+function sessionMaxAgeSeconds(): number {
+  const raw = Number(process.env.PIPELINE_SESSION_MAX_AGE_SECONDS);
+  if (!Number.isFinite(raw) || raw <= 0) return 86_400; // 24 hours
+  return Math.max(300, Math.min(604_800, Math.floor(raw)));
+}
+
+function buildSessionCookieHeader(token: string, req: http.IncomingMessage): string {
+  const secure = isHttpsRequest(req) ? '; Secure' : '';
+  return `${API_SESSION_COOKIE}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${sessionMaxAgeSeconds()}${secure}`;
+}
+
+function buildClearSessionCookieHeader(req: http.IncomingMessage): string {
+  const secure = isHttpsRequest(req) ? '; Secure' : '';
+  return `${API_SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure}`;
+}
+
+function tryServeStaticUi(req: http.IncomingMessage, res: http.ServerResponse, pathname: string): boolean {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return false;
+  if (pathname.startsWith('/api/')) return false;
+  const uiRoot = resolveUiDistDir();
+  if (!uiRoot) return false;
+  let realUiRoot: string;
+  try {
+    realUiRoot = realpathSync(uiRoot);
+  } catch {
+    return false;
+  }
+
+  let decodedPath: string;
+  try {
+    decodedPath = decodeURIComponent(pathname);
+  } catch {
+    res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end('Bad Request');
+    return true;
+  }
+  if (decodedPath.includes('\0')) return false;
+  const normalizedPath = decodedPath.replace(/\\/g, '/');
+  if (BLOCKED_STATIC_PREFIXES.some((prefix) => normalizedPath === prefix.slice(0, -1) || normalizedPath.startsWith(prefix))) {
+    return false;
+  }
+  if (normalizedPath.endsWith('.map') || normalizedPath.endsWith('.d.ts')) {
+    return false;
+  }
+
+  const rel = normalizedPath === '/' ? 'index.html' : normalizedPath.replace(/^\/+/, '');
+  const candidate = path.resolve(uiRoot, rel);
+  if (candidate !== uiRoot && !candidate.startsWith(uiRoot + path.sep)) {
+    res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end('Forbidden');
+    return true;
+  }
+
+  let target = candidate;
+  let isSpaFallback = false;
+  const isFile = () => {
+    try {
+      return statSync(target).isFile();
+    } catch {
+      return false;
+    }
+  };
+
+  if (!isFile()) {
+    // Only fall back to index.html for extension-less SPA routes; missing static assets return 404.
+    if (path.extname(rel)) return false;
+    target = path.join(uiRoot, 'index.html');
+    isSpaFallback = true;
+    if (!isFile()) return false;
+  }
+
+  // Resolve symlinks to prevent a symlink inside dist/ from escaping the UI root.
+  let realTarget: string;
+  try {
+    realTarget = realpathSync(target);
+  } catch {
+    return false;
+  }
+  if (realTarget !== realUiRoot && !realTarget.startsWith(realUiRoot + path.sep)) {
+    res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end('Forbidden');
+    return true;
+  }
+
+  const ext = path.extname(realTarget).toLowerCase();
+  const contentType = STATIC_MIME_TYPES[ext];
+  if (!contentType) return false;
+
+  const isImmutableAsset = !isSpaFallback && normalizedPath.startsWith('/assets/');
+  const cacheControl = isSpaFallback || ext === '.html' ? 'no-cache' : isImmutableAsset ? 'public, max-age=31536000, immutable' : 'public, max-age=3600';
+  const stat = statSync(realTarget);
+  res.writeHead(200, {
+    'content-type': contentType,
+    'content-length': String(stat.size),
+    'cache-control': cacheControl,
+  });
+  if (req.method === 'HEAD') {
+    res.end();
+    return true;
+  }
+  createReadStream(realTarget).pipe(res);
+  return true;
+}
+
 export function createHttpRequestHandler(opts: HttpDispatchOptions): http.RequestListener {
   const { services, directory, deps, channelsGateway, drainController, clientHeader, sendJson, sendJsonUnredacted, readJson, readJsonWithRaw } = opts;
 
@@ -274,6 +420,40 @@ export function createHttpRequestHandler(opts: HttpDispatchOptions): http.Reques
     }
 
     try {
+      const isApiRoute = url.pathname === '/api' || url.pathname.startsWith('/api/');
+      const isBootstrapRoute =
+        (req.method === 'GET' && url.pathname === '/auth/bootstrap') ||
+        (req.method === 'GET' && url.pathname === '/' && url.searchParams.has('token'));
+
+      if (req.method === 'POST' && url.pathname === '/auth/logout') {
+        res.writeHead(200, {
+          'set-cookie': buildClearSessionCookieHeader(req),
+          'content-type': 'application/json',
+          'cache-control': 'no-store',
+        });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+
+      if (isBootstrapRoute && services.apiAuth) {
+        const bootstrapToken = url.searchParams.get('token')?.trim();
+        if (!bootstrapToken) {
+          return sendJson(res, 401, { error: 'Missing bootstrap token' });
+        }
+        const principal = await services.apiAuth.authenticate({ [API_TOKEN_HEADER]: bootstrapToken });
+        if (!principal) {
+          return sendJson(res, 401, { error: 'Invalid bootstrap token' });
+        }
+        res.writeHead(302, {
+          'set-cookie': buildSessionCookieHeader(bootstrapToken, req),
+          location: '/',
+          'cache-control': 'no-store',
+          'referrer-policy': 'no-referrer',
+        });
+        res.end();
+        return;
+      }
+
       const isHealthCheck = req.method === 'GET' && url.pathname === '/api/health';
       const isGithubAuthFrame = req.method === 'GET' && url.pathname === '/api/auth/github/frame';
       const isChannelWebhook = req.method === 'POST' && url.pathname.startsWith('/api/channels/webhook/');
@@ -281,10 +461,14 @@ export function createHttpRequestHandler(opts: HttpDispatchOptions): http.Reques
       const isExternalWebhook = isChannelWebhook || isDaemonWebhook;
 
       let principal: ApiPrincipal | undefined;
-      if (!isExternalWebhook) {
+      if (isApiRoute && !isExternalWebhook) {
         const auth = await authenticateRequest(req, isGithubAuthFrame, clientHeader, services.apiAuth);
         if (!auth.ok) return sendJson(res, auth.status, { error: auth.error });
         principal = auth.principal;
+      }
+
+      if (!isApiRoute && tryServeStaticUi(req, res, url.pathname)) {
+        return;
       }
 
       if (isAdminDrain) {

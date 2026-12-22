@@ -8,7 +8,7 @@ builder = "DOCKERFILE"
 dockerfilePath = "docker/Dockerfile"
 
 [deploy]
-startCommand = "node dist/core/server.js"
+startCommand = "node dist/server/index.js"
 # Note: Railway's native healthcheck does not support custom headers like `x-pipeline-client: ui`;
 # `/api/health` responds 200 OK to unauthenticated liveness probes (detailed diagnostics require auth).
 healthcheckPath = "/api/health"

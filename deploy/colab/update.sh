@@ -21,6 +21,11 @@ cd "${REPO_ROOT}"
 ORIG_ARGS=("$@")
 
 BRANCH=""
+DEPLOY_MODE="${DEPLOY_MODE:-source}"
+DIST_URL="${DIST_URL:-}"
+SHA256_ARG="${DIST_SHA256:-}"
+RELEASES_DIR="${RELEASES_DIR:-/content/releases}"
+CURRENT_LINK="${CURRENT_LINK:-/content/current}"
 FORCE_INSTALL=0
 RESTART_OLLAMA=0
 REFRESH_GRAPH=0
@@ -36,6 +41,22 @@ while [ $# -gt 0 ]; do
     --branch)
       [ $# -ge 2 ] || { echo "✖ --branch requires a value" >&2; exit 2; }
       BRANCH="$2"
+      shift 2
+      ;;
+    --mode)
+      [ $# -ge 2 ] || { echo "✖ --mode requires source|bundle" >&2; exit 2; }
+      DEPLOY_MODE="$2"
+      shift 2
+      ;;
+    --dist-url)
+      [ $# -ge 2 ] || { echo "✖ --dist-url requires a URL or local tarball path" >&2; exit 2; }
+      DIST_URL="$2"
+      DEPLOY_MODE="bundle"
+      shift 2
+      ;;
+    --sha256)
+      [ $# -ge 2 ] || { echo "✖ --sha256 requires a checksum or .sha256 file path" >&2; exit 2; }
+      SHA256_ARG="$2"
       shift 2
       ;;
     --install)
@@ -70,6 +91,9 @@ Usage: bash deploy/colab/update.sh [OPTIONS]
 
 Options:
   --branch <name>    Git branch to pull from origin (default: current branch or main)
+  --mode <mode>      Deploy mode: source (default) or bundle (dist/ release tarball)
+  --dist-url <src>   Tarball URL (GitHub Release) or local path (e.g. Drive); implies --mode bundle
+  --sha256 <val>     Expected SHA-256 hex digest or .sha256 file path for bundle verification
   --install          Force `pnpm install` even if package manifests did not change
   --restart-ollama   Restart Ollama with updated GPU context/KV settings and pre-warm models
   --refresh-graph    Ensure graphify[mcp] is installed and refresh graphify-out/graph.json
@@ -129,6 +153,121 @@ if [ "${SSH_REMOTE_VAL}" = "1" ]; then
     git remote set-url origin "git@github.com:${BASH_REMATCH[1]}.git"
     echo "✔ Switched origin remote to git@github.com:${BASH_REMATCH[1]}.git"
   fi
+fi
+
+if [ "${DEPLOY_MODE}" = "bundle" ]; then
+  if [ -z "${DIST_URL}" ]; then
+    echo "✖ --mode bundle requires --dist-url <url-or-local-path> (or DIST_URL env var)" >&2
+    exit 2
+  fi
+  if [ -d /content ]; then
+    LOG_FILE="/content/pipeline.log"
+    DB_DIR_VAL="${PIPELINE_DB_DIR:-$(read_env_var PIPELINE_DB_DIR)}"
+    DB_DIR_VAL="${DB_DIR_VAL:-/content/db}"
+  else
+    mkdir -p "${REPO_ROOT}/logs"
+    LOG_FILE="${REPO_ROOT}/logs/colab-pipeline.log"
+    DB_DIR_VAL="${PIPELINE_DB_DIR:-$(read_env_var PIPELINE_DB_DIR)}"
+    DB_DIR_VAL="${DB_DIR_VAL:-${REPO_ROOT}/db}"
+  fi
+  mkdir -p "${RELEASES_DIR}" "${DB_DIR_VAL}"
+
+  TMP_TAR="/tmp/agent_pipline-bundle-$$.tar.gz"
+  TMP_SHA="/tmp/agent_pipline-bundle-$$.sha256"
+  cleanup_bundle_tmp() {
+    rm -f "${TMP_TAR}" "${TMP_SHA}" 2>/dev/null || true
+  }
+  trap cleanup_bundle_tmp EXIT
+
+  if [[ "${DIST_URL}" =~ ^https?:// ]]; then
+    echo "▶ Downloading bundle from ${DIST_URL}..."
+    curl -fsSL -o "${TMP_TAR}" "${DIST_URL}"
+    if [ -z "${SHA256_ARG}" ]; then
+      curl -fsSL -o "${TMP_SHA}" "${DIST_URL}.sha256" 2>/dev/null || true
+    fi
+  else
+    echo "▶ Copying local bundle from ${DIST_URL}..."
+    cp -f "${DIST_URL}" "${TMP_TAR}"
+    if [ -z "${SHA256_ARG}" ] && [ -f "${DIST_URL}.sha256" ]; then
+      cp -f "${DIST_URL}.sha256" "${TMP_SHA}"
+    fi
+  fi
+
+  EXPECTED_SHA=""
+  if [ -n "${SHA256_ARG}" ]; then
+    if [ -f "${SHA256_ARG}" ]; then
+      EXPECTED_SHA="$(awk '{print $1}' "${SHA256_ARG}" | head -n 1)"
+    else
+      EXPECTED_SHA="${SHA256_ARG}"
+    fi
+  elif [ -f "${TMP_SHA}" ]; then
+    EXPECTED_SHA="$(awk '{print $1}' "${TMP_SHA}" | head -n 1)"
+  fi
+
+  ACTUAL_SHA="$(sha256sum "${TMP_TAR}" | awk '{print $1}')"
+  if [ -n "${EXPECTED_SHA}" ]; then
+    if [ "${ACTUAL_SHA}" != "${EXPECTED_SHA}" ]; then
+      echo "✖ SHA-256 mismatch! Expected ${EXPECTED_SHA}, got ${ACTUAL_SHA}" >&2
+      exit 1
+    fi
+    echo "✔ SHA-256 verified: ${ACTUAL_SHA}"
+  else
+    echo "⚠ No SHA-256 provided/found; proceeding with digest ${ACTUAL_SHA}"
+  fi
+
+  RELEASE_ID="$(date -u +%Y%m%d%H%M%S)-${ACTUAL_SHA:0:8}"
+  RELEASE_DIR="${RELEASES_DIR}/${RELEASE_ID}"
+  mkdir -p "${RELEASE_DIR}"
+  echo "▶ Extracting bundle into ${RELEASE_DIR}..."
+  tar -xzf "${TMP_TAR}" -C "${RELEASE_DIR}"
+
+  if [ -f "${REPO_ROOT}/.env" ] && [ ! -f "${RELEASE_DIR}/.env" ]; then
+    cp -f "${REPO_ROOT}/.env" "${RELEASE_DIR}/.env"
+  elif [ -f "${CURRENT_LINK}/.env" ] && [ ! -f "${RELEASE_DIR}/.env" ]; then
+    cp -f "${CURRENT_LINK}/.env" "${RELEASE_DIR}/.env"
+  fi
+
+  echo "▶ Installing production dependencies (native ABI match)..."
+  (cd "${RELEASE_DIR}" && CI=true pnpm install --prod --frozen-lockfile)
+
+  ln -sfn "${RELEASE_DIR}" "${CURRENT_LINK}"
+  echo "✔ Atomically switched ${CURRENT_LINK} -> ${RELEASE_DIR}"
+
+  OLD_NODE_PIDS="$(pgrep -f 'dist/server/index\.js|src/server/index\.ts' || true)"
+  if [ -n "${OLD_NODE_PIDS}" ]; then
+    echo "▶ Stopping prior API server PID(s): $(echo "${OLD_NODE_PIDS}" | tr '\n' ' ')"
+    for pid in ${OLD_NODE_PIDS}; do kill -TERM "${pid}" 2>/dev/null || true; done
+    for _ in $(seq 1 20); do
+      pgrep -f 'dist/server/index\.js|src/server/index\.ts' >/dev/null 2>&1 || break
+      sleep 0.5
+    done
+    for pid in ${OLD_NODE_PIDS}; do kill -9 "${pid}" 2>/dev/null || true; done
+  fi
+
+  echo "▶ Starting compiled server (NODE_ENV=production node ${CURRENT_LINK}/dist/server/index.js)..."
+  (
+    cd "${CURRENT_LINK}"
+    NODE_ENV=production \
+    PIPELINE_DB_DIR="${DB_DIR_VAL}" \
+    PIPELINE_UI_DIST="${CURRENT_LINK}/dist" \
+    PIPELINE_API_AUTH=on \
+    PIPELINE_AUTO_HEAL=0 \
+    PIPELINE_IDLE_AUTO_EXECUTE=0 \
+    PIPELINE_SELF_IMPROVEMENT="${ENABLE_SELF_IMPROVEMENT:-0}" \
+    nohup node "${CURRENT_LINK}/dist/server/index.js" >> "${LOG_FILE}" 2>&1 &
+  )
+
+  for _ in $(seq 1 "${TIMEOUT_SEC}"); do
+    CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 -H 'x-pipeline-client: ui' "http://127.0.0.1:${API_PORT}/api/health" 2>/dev/null || true)"
+    if [ "${CODE}" = "200" ] || [ "${CODE}" = "401" ]; then
+      echo "✔ Bundle server listening on :${API_PORT} (release: ${RELEASE_ID}, http=${CODE})"
+      exit 0
+    fi
+    sleep 1
+  done
+  echo "✖ Timed out waiting for bundle server on :${API_PORT}. Last log lines:" >&2
+  tail -n 30 "${LOG_FILE}" >&2 || true
+  exit 1
 fi
 
 echo "▶ Updating ${REPO_ROOT} from origin/${BRANCH}..."
@@ -248,7 +387,6 @@ ensure_env_default OLLAMA_KV_CACHE_TYPE q8_0
 ensure_env_default LOCAL_LLM_CONTEXT_LENGTH 16384
 ensure_env_default PIPELINE_VRAM_POLICY 1
 ensure_env_default PIPELINE_VRAM_BUDGET_MB 22000
-ensure_env_default PIPELINE_CHAT_CONTEXT_CHARS_VOICE 1500
 ensure_env_default VOICE_BARGE_CONFIRM_MS 850
 ensure_env_default PIPELINE_WORKSPACE "${REPO_ROOT}"
 ensure_env_default PIPELINE_ALLOWED_ROOTS "${REPO_ROOT}"

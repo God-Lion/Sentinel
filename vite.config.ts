@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { createLogger, defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
@@ -19,15 +19,39 @@ const uiPort = Number.isInteger(parsedUiPort) && parsedUiPort > 0 && parsedUiPor
 const allowedHosts = viteAllowedHostsFromEnv();
 const isLoopback = /^(127\.0\.0\.1|localhost|\[?::1\]?)$/.test(uiHost);
 
-/** The API's shared token (see src/core/server/api_auth.ts), read per request so it is picked up when the API starts after the UI. */
+let cachedTokenFile = '';
+let cachedTokenMtimeMs = -1;
+let cachedTokenSize = -1;
+let cachedTokenValue: string | undefined = undefined;
+let cachedTokenCheckedAt = 0;
+
+/** The API's shared token (see src/core/server/api_auth.ts), cached in memory with mtime/size invalidation so it is picked up when the API starts after the UI without disk reads on every request. */
 function apiToken(): string | undefined {
   if (/^(off|0|false|no|disabled?)$/i.test(process.env.PIPELINE_API_AUTH?.trim() ?? '')) return undefined;
   const given = process.env.PIPELINE_API_TOKEN?.trim();
   if (given) return given;
+  const tokenFile = process.env.PIPELINE_API_TOKEN_FILE?.trim() || join(process.env.PIPELINE_DB_DIR?.trim() || 'db', 'api-token');
+  const now = Date.now();
+  if (tokenFile === cachedTokenFile && now - cachedTokenCheckedAt < 1_000) {
+    return cachedTokenValue;
+  }
+  cachedTokenCheckedAt = now;
   try {
-    const tokenFile = process.env.PIPELINE_API_TOKEN_FILE?.trim() || join(process.env.PIPELINE_DB_DIR?.trim() || 'db', 'api-token');
-    return existsSync(tokenFile) ? readFileSync(tokenFile, 'utf8').trim() || undefined : undefined;
+    const stat = statSync(tokenFile);
+    if (tokenFile === cachedTokenFile && stat.mtimeMs === cachedTokenMtimeMs && stat.size === cachedTokenSize) {
+      return cachedTokenValue;
+    }
+    const value = readFileSync(tokenFile, 'utf8').trim() || undefined;
+    cachedTokenFile = tokenFile;
+    cachedTokenMtimeMs = stat.mtimeMs;
+    cachedTokenSize = stat.size;
+    cachedTokenValue = value;
+    return value;
   } catch {
+    cachedTokenFile = tokenFile;
+    cachedTokenMtimeMs = -1;
+    cachedTokenSize = -1;
+    cachedTokenValue = undefined;
     return undefined;
   }
 }

@@ -1,0 +1,86 @@
+name: Release Colab Bundle
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Bundle version label (defaults to package.json version or git tag)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release-colab:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Resolve version
+        id: ver
+        shell: bash
+        run: |
+          if [ -n "${{ inputs.version }}" ]; then
+            VERSION="${{ inputs.version }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="$(node -p "require('./package.json').version")"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Build Colab production bundle
+        run: node scripts/build_colab_bundle.mjs --version "${{ steps.ver.outputs.version }}"
+
+      - name: Smoke-test extracted bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release
+          ARCHIVE="agent_pipline-colab-${{ steps.ver.outputs.version }}.tar.gz"
+          sha256sum -c "${ARCHIVE}.sha256"
+
+          TMP="$(mktemp -d)"
+          trap 'rm -rf "$TMP"' EXIT
+          tar -xzf "${ARCHIVE}" -C "$TMP"
+
+          test -f "$TMP/dist/server/index.js"
+          test -f "$TMP/dist/index.html"
+          test -d "$TMP/dist/assets"
+          test -d "$TMP/dist/profiles"
+          test -f "$TMP/package.json"
+          test -f "$TMP/pnpm-lock.yaml"
+          test ! -e "$TMP/src"
+          test ! -e "$TMP/node_modules"
+          echo "✔ Bundle smoke test passed for ${ARCHIVE}"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent_pipline-colab-${{ steps.ver.outputs.version }}
+          path: |
+            release/*.tar.gz
+            release/*.sha256
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release/*.tar.gz
+            release/*.sha256
+          generate_release_notes: true
