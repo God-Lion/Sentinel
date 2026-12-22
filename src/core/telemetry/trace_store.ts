@@ -64,7 +64,12 @@ export interface SavingsSummary {
 
 export interface OtlpTracePayload {
   resourceSpans: Array<{
-    resource: { attributes: Array<{ key: string; value: { stringValue: string } }> };
+    resource: {
+      attributes: Array<{
+        key: string;
+        value: { stringValue?: string; intValue?: string; doubleValue?: number; boolValue?: boolean };
+      }>;
+    };
     scopeSpans: Array<{
       scope: { name: string; version: string };
       spans: Array<{
@@ -99,7 +104,7 @@ function toOtlpAttr(key: string, value: string | number | boolean) {
 
 /** Converts a `RunTrace` into standard OTLP/HTTP JSON (`resourceSpans`). */
 export function toOtlpPayload(trace: RunTrace, serviceName = 'agent_pipline'): OtlpTracePayload {
-  const fallbackEnd = trace.finishedAt ?? Date.now();
+  const traceIncomplete = trace.finishedAt === undefined;
   return {
     resourceSpans: [
       {
@@ -108,27 +113,39 @@ export function toOtlpPayload(trace: RunTrace, serviceName = 'agent_pipline'): O
             { key: 'service.name', value: { stringValue: serviceName } },
             { key: 'agent_pipline.profile', value: { stringValue: trace.profile } },
             { key: 'agent_pipline.initiative_id', value: { stringValue: trace.initiativeId } },
+            ...(traceIncomplete ? [toOtlpAttr('agent_pipline.trace_incomplete', true)] : []),
           ],
         },
         scopeSpans: [
           {
             scope: { name: 'agent_pipline.telemetry', version: '1.0.0' },
-            spans: trace.spans.map((span) => ({
-              traceId: trace.traceId,
-              spanId: span.spanId,
-              ...(span.parentSpanId && { parentSpanId: span.parentSpanId }),
-              name: span.name,
-              kind: 1,
-              startTimeUnixNano: ns(span.startMs),
-              endTimeUnixNano: ns(span.endMs ?? fallbackEnd),
-              status: { code: span.status === 'failed' ? 2 : 1 },
-              attributes: [
-                toOtlpAttr('span.kind', span.kind),
-                ...(span.queueWaitMs !== undefined ? [toOtlpAttr('queue_wait_ms', span.queueWaitMs)] : []),
-                ...(span.computeMs !== undefined ? [toOtlpAttr('compute_ms', span.computeMs)] : []),
-                ...Object.entries(span.attributes ?? {}).map(([k, v]) => toOtlpAttr(k, v)),
-              ],
-            })),
+            spans: trace.spans.map((span) => {
+              const spanEnded = span.endMs !== undefined;
+              const endTimeUnixNano = spanEnded
+                ? ns(span.endMs!)
+                : trace.finishedAt !== undefined
+                  ? ns(trace.finishedAt)
+                  : '0';
+              return {
+                traceId: trace.traceId,
+                spanId: span.spanId,
+                ...(span.parentSpanId && { parentSpanId: span.parentSpanId }),
+                name: span.name,
+                kind: 1,
+                startTimeUnixNano: ns(span.startMs),
+                endTimeUnixNano,
+                status: { code: span.status === 'failed' ? 2 : 1 },
+                attributes: [
+                  toOtlpAttr('span.kind', span.kind),
+                  toOtlpAttr('agent_pipline.span_status', span.status),
+                  toOtlpAttr('agent_pipline.span_ended', spanEnded),
+                  ...(!spanEnded ? [toOtlpAttr('agent_pipline.span_incomplete', true)] : []),
+                  ...(span.queueWaitMs !== undefined ? [toOtlpAttr('queue_wait_ms', span.queueWaitMs)] : []),
+                  ...(span.computeMs !== undefined ? [toOtlpAttr('compute_ms', span.computeMs)] : []),
+                  ...Object.entries(span.attributes ?? {}).map(([k, v]) => toOtlpAttr(k, v)),
+                ],
+              };
+            }),
           },
         ],
       },

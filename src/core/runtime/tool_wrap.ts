@@ -2,6 +2,7 @@
 import { FunctionTool } from '@google/adk';
 import {
   checkToolLoopBreaker,
+  getCachedToolOutcome,
   recordToolOutcomeForLoopGuard,
   recordToolValidationFailure,
   resetToolValidationFailures,
@@ -16,6 +17,18 @@ export function makeCallableTool<T extends FunctionTool>(tool: T): T & ((input: 
     const toolName = String((tool as any).name ?? '');
     const refusal = checkToolLoopBreaker(toolName, input);
     if (refusal) {
+      const cached = getCachedToolOutcome(toolName, input);
+      if (cached) {
+        return {
+          status: 'CACHED',
+          cached: true,
+          reason: 'already_executed',
+          toolName,
+          outputHash: cached.outputHash,
+          cachedResult: cached.output,
+          note: refusal,
+        };
+      }
       return { status: 'BLOCKED', error: refusal };
     }
 

@@ -180,8 +180,8 @@ const normalizeFinding = (f: string): string => f.toLowerCase().replace(/\d+/g, 
  * Whether the remediation loop should stop now instead of spending another pass. Two cases:
  *  - environment: the failed checks printed connection / missing-command errors, many of them (decisive on their own) or in two
  *    passes in a row. No edit fixes a database that is not running.
- *  - repeated: from the third pass on, the gate gave the same findings for the last two passes and no new file was touched. The
- *    first two passes are never cut short, so the architect's advice after the second still gets its try.
+ *  - repeated: after two passes in a row produce the same normalized findings and changed no new files, stop immediately
+ *    instead of spending another attempt on a deterministic failure.
  */
 export function assessAttempts(attempts: readonly AttemptRecord[], max?: number): AttemptAssessment {
   const none: AttemptAssessment = { stop: false, kind: 'none', reason: '' };
@@ -201,7 +201,7 @@ export function assessAttempts(attempts: readonly AttemptRecord[], max?: number)
     };
   }
 
-  if (previous && attempts.length >= 3) {
+  if (previous && attempts.length >= 2) {
     const key = (a: AttemptRecord) => JSON.stringify([...new Set(a.findings.map(normalizeFinding))].sort());
     const sameFiles = JSON.stringify([...last.files].sort()) === JSON.stringify([...previous.files].sort());
     if (previous.findings.length > 0 && key(previous) === key(last) && sameFiles) {

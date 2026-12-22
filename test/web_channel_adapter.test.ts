@@ -99,6 +99,21 @@ describe('WebChannelAdapter & ChannelGateway Integration', () => {
       expect(reply.text).toContain('Request timed out');
       await slowAdapter.stop();
     });
+
+    it('settles ignored web turns immediately without waiting for timeout or recording assistant history', async () => {
+      const slowAdapter = new WebAdapter({ timeoutMs: 5_000 });
+      await slowAdapter.start();
+      slowAdapter.onMessage = (msg) => {
+        expect(slowAdapter.settleIgnored(msg.replyTo, msg.threadId)).toBe(true);
+      };
+
+      const start = Date.now();
+      const reply = await slowAdapter.dispatch('...', 'user-noise', { messageId: 'msg-ignore-1' });
+      expect(Date.now() - start).toBeLessThan(1_000);
+      expect(reply.text).toBe('');
+      expect(slowAdapter.sentHistory).toHaveLength(0);
+      await slowAdapter.stop();
+    });
   });
 
   describe('Sensory Fast Path & Command Parsing (/help, /status, /slm, /task, /clear)', () => {

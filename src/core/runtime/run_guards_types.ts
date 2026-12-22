@@ -26,6 +26,14 @@ export interface ToolLoopEntry {
   outputHash: string;
 }
 
+export interface CachedToolOutcome {
+  toolName: string;
+  argsHash: string;
+  outputHash: string;
+  output: unknown;
+  recordedAt: number;
+}
+
 export interface ValidationFailureBreakerResult {
   tripped: boolean;
   count: number;

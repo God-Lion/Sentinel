@@ -211,11 +211,16 @@ async function runTurn(agent: LlmAgent, prompt: string, hooks?: AgentRunHooks, p
   const stop = getRunScope()?.signal;
   const hookSignal = hooks?.signal;
   if (stop?.aborted || hookSignal?.aborted) throw new RunCancelledError();
-  const onStop = () => abort.abort();
+  const turnStartedAt = Date.now();
+  let abortReason: 'external_stop' | 'idle_timeout' | 'ceiling_timeout' | undefined;
+  const onStop = () => {
+    abortReason = 'external_stop';
+    abort.abort();
+  };
   stop?.addEventListener('abort', onStop, { once: true });
   hookSignal?.addEventListener('abort', onStop, { once: true });
   const { streams, timeoutMs, ceilingMs, budgets } = computeTurnBudget(agent, provider);
-  const deadline = Date.now() + ceilingMs;
+  const deadline = turnStartedAt + ceilingMs;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let idleMs = timeoutMs;
   const arm = (nextIdleMs = timeoutMs) => {
@@ -224,6 +229,10 @@ async function runTurn(agent: LlmAgent, prompt: string, hooks?: AgentRunHooks, p
     timer = setTimeout(() => {
       // Waiting for the model's turn (another call is using it) is not silence from the model: only the ceiling ends that
       if (isQueuedForModel(abort.signal) && Date.now() < deadline) return arm(nextIdleMs);
+      abortReason = Date.now() >= deadline ? 'ceiling_timeout' : 'idle_timeout';
+      console.warn(
+        `[LLM] abort ${agent.name} reason=${abortReason} elapsedMs=${Date.now() - turnStartedAt} idleMs=${idleMs} ceilingMs=${ceilingMs}`
+      );
       abort.abort();
     }, Math.max(0, Math.min(nextIdleMs, deadline - Date.now())));
   };
@@ -236,6 +245,9 @@ async function runTurn(agent: LlmAgent, prompt: string, hooks?: AgentRunHooks, p
   const pendingArgs = new Map<string, unknown>();
   const parentScope = getRunScope();
   const turnScope = { ...(parentScope ?? {}), signal: abort.signal };
+
+  const timeoutMessage = (discarded = false) =>
+    `${agent.name} returned no text (timed out: no progress for ${Math.round(idleMs / 1000)}s, or over the ${Math.round(ceilingMs / 1000)}s ceiling; reason=${abortReason ?? 'timeout'} elapsedMs=${Date.now() - turnStartedAt})${discarded ? ' (truncated partial output discarded)' : ''}`;
 
   try {
     await runInScope(turnScope, async () => {
@@ -268,7 +280,7 @@ async function runTurn(agent: LlmAgent, prompt: string, hooks?: AgentRunHooks, p
   } catch (err) {
     if (stop?.aborted || hookSignal?.aborted) throw new RunCancelledError();
     if (abort.signal.aborted) {
-      throw new Error(`${agent.name} returned no text (timed out: no progress for ${Math.round(idleMs / 1000)}s, or over the ${Math.round(ceilingMs / 1000)}s ceiling)`);
+      throw new Error(timeoutMessage(false));
     }
     throw err;
   } finally {
@@ -279,8 +291,16 @@ async function runTurn(agent: LlmAgent, prompt: string, hooks?: AgentRunHooks, p
   if (stop?.aborted || hookSignal?.aborted) throw new RunCancelledError();
 
   const answer = (finalText || lastText).trim();
+  if (error) {
+    throw new Error(
+      `${agent.name} stream failed after ${Date.now() - turnStartedAt}ms: ${error}${answer ? ' (truncated partial output discarded)' : ''}`
+    );
+  }
+  if (abort.signal.aborted) {
+    throw new Error(timeoutMessage(Boolean(answer)));
+  }
   if (!answer) {
-    throw new Error(error || `${agent.name} returned no text${abort.signal.aborted ? ` (timed out: no progress for ${Math.round(idleMs / 1000)}s, or over the ${Math.round(ceilingMs / 1000)}s ceiling)` : ''}`);
+    throw new Error(`${agent.name} returned no text`);
   }
   return answer;
 }

@@ -20,6 +20,9 @@ import { isBenignSearchNoMatch } from '../src/core/runtime/bash.js';
 import { resolveAllowedRoots } from '../src/core/server/allowed_roots.js';
 import { runInScope } from '../src/core/runtime/run_scope.js';
 import { parseEngineTarget } from '../src/core/improvement/operations.js';
+import { FunctionTool } from '@google/adk';
+import { z } from 'zod';
+import { makeCallableTool } from '../src/core/runtime/tool_wrap.js';
 
 beforeEach(() => resetRunGuards());
 afterEach(() => resetRunGuards());
@@ -219,5 +222,27 @@ describe('refusal circuit breaker', () => {
       feedback: 'No files changed',
     });
     expect(prompt).toContain('Pass offset=60000');
+  });
+
+  it('returns cached result payload instead of blind refusal when loop breaker trips', async () => {
+    const tool = makeCallableTool(
+      new FunctionTool({
+        name: 'inspect_symbol',
+        description: 'Inspect symbol definition',
+        parameters: z.object({ symbol: z.string() }),
+        execute: async ({ symbol }) => ({ status: 'OK', symbol, file: 'src/demo.ts' }),
+      })
+    );
+
+    const first = await tool({ symbol: 'Foo' });
+    const second = await tool({ symbol: 'Foo' });
+    expect(first.status).toBe('OK');
+    expect(second.status).toBe('OK');
+
+    const third = await tool({ symbol: 'Foo' });
+    expect(third.status).toBe('CACHED');
+    expect(third.cached).toBe(true);
+    expect(third.reason).toBe('already_executed');
+    expect(third.cachedResult).toEqual({ status: 'OK', symbol: 'Foo', file: 'src/demo.ts' });
   });
 });

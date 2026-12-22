@@ -16,7 +16,7 @@ import type { ScheduleStore } from '../scheduler/store.js';
 import type { WorkspaceStore } from '../workspace/store.js';
 import { captureConsole } from './console_tee.js';
 import { DailyLogWriter, resolveLogDir, resolveLogMode, resolveLogPruneHour, resolveLogRetentionDays } from './log_writer.js';
-import { acquireServerLease, releaseServerLease, sweepStaleServerLease } from './lease.js';
+import { acquireServerLease, markServerLeaseDraining, releaseServerLease, sweepStaleServerLease } from './lease.js';
 import { markServerDraining } from './upgrade.js';
 import { getServerDrainController } from './http_dispatch.js';
 import { assertProductionSecurityBoundaries } from '../security/provenance.js';
@@ -141,11 +141,11 @@ export function startServer(options: StartServerOptions): http.Server {
   // Runs whose task names no folder work in the one connected last, not in the default workspace, also right after a restart
   const restoredRoot = options.workspaces ? restoreWorkspaceRoot(options.workspaces, banner.map((b) => b.allowedRoots)) : undefined;
   const subsystems = ensureServerSubsystemRegistry(server);
+  let leaseInstanceId: string | undefined;
 
   server.listen(port, '127.0.0.1', () => {
     const addr = server.address();
     const boundPort = typeof addr === 'object' && addr ? addr.port : port;
-    let leaseInstanceId: string | undefined;
     try {
       const lease = acquireServerLease({ port: boundPort, command: process.argv.join(' '), force: true });
       leaseInstanceId = lease.instanceId;
@@ -219,6 +219,13 @@ export function startServer(options: StartServerOptions): http.Server {
     if (signalDrainStarted) return;
     signalDrainStarted = true;
     const drainStartedAt = Date.now();
+    if (leaseInstanceId) {
+      try {
+        markServerLeaseDraining({ instanceId: leaseInstanceId, reason: signal, graceMs: drainGraceMs });
+      } catch {
+        // Non-fatal: still proceed with HTTP/subsystem drain
+      }
+    }
     const state = sharedDrain
       ? sharedDrain.beginDrain(drainGraceMs)
       : { draining: true, activeRequests: 0, drainMs: drainGraceMs, drainingSince: drainStartedAt };

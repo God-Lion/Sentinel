@@ -20,11 +20,12 @@ import {
   formatValidationBreakerWarning,
   formatValidationFailurePrompt,
   type CachedReadDigest,
+  type CachedToolOutcome,
   type ReadCursor,
   type ToolLoopEntry,
   type ValidationFailureBreakerResult,
 } from './run_guards_types.js';
-export type { CachedReadDigest, ToolLoopEntry, ValidationFailureBreakerResult } from './run_guards_types.js';
+export type { CachedReadDigest, CachedToolOutcome, ToolLoopEntry, ValidationFailureBreakerResult } from './run_guards_types.js';
 
 interface GuardState {
   configWrites: Map<string, number>;
@@ -57,6 +58,8 @@ interface GuardState {
   lastRefusal?: string;
   /** Sliding window of `(toolName, argsHash, outputHash)` for semantic loop detection across all tools. */
   toolLoopWindow: ToolLoopEntry[];
+  /** Bounded cache of recent `(toolName, argsHash)` outputs so duplicate calls can return cached data instead of blind refusal. */
+  toolResultCache: Map<string, CachedToolOutcome>;
   /** Per-file SHA-256 content hashes written during this run, used for semantic typecheck hash-gating. */
   fileWriteHashes: Map<string, string>;
   /** Hash of `fileWriteHashes` at the time of the most recent failed typecheck/build. */
@@ -82,6 +85,7 @@ const newState = (): GuardState => ({
   seenRefusalKeys: new Set(),
   lastRefusal: undefined,
   toolLoopWindow: [],
+  toolResultCache: new Map(),
   fileWriteHashes: new Map(),
   lastFailedTypecheckHash: undefined,
   workingSet: new WorkingSetLedger(),
@@ -614,6 +618,7 @@ export function invalidateFileRead(filePath: string): void {
   s.dirListCounts.delete(parentDir);
   s.dirListCounts.delete('.');
   s.toolLoopWindow.length = 0;
+  s.toolResultCache.clear();
 }
 
 // ----------------------------------------------------------------------------
@@ -644,6 +649,14 @@ export function hashToolPayload(value: unknown): string {
     serialized = String(value ?? '');
   }
   return createHash('sha256').update(serialized, 'utf8').digest('hex').slice(0, 16);
+}
+
+/** Returns the most recently cached outcome for `(toolName, args)` in the current run, if any. */
+export function getCachedToolOutcome(toolName: string, args: unknown): CachedToolOutcome | null {
+  if (!toolName) return null;
+  const s = state();
+  const argsHash = hashToolPayload(args);
+  return s.toolResultCache.get(`${toolName}:${argsHash}`) ?? null;
 }
 
 /**
@@ -703,6 +716,7 @@ export function recordToolOutcomeForLoopGuard(
 
   if (MUTATING_TOOL_RE.test(toolName) && !isError) {
     s.toolLoopWindow.length = 0;
+    s.toolResultCache.clear();
     s.consecutiveRefusals = 0;
     return null;
   }
@@ -712,6 +726,14 @@ export function recordToolOutcomeForLoopGuard(
   s.toolLoopWindow.push({ toolName, argsHash, outputHash });
   while (s.toolLoopWindow.length > windowSize) {
     s.toolLoopWindow.shift();
+  }
+  const cacheKey = `${toolName}:${argsHash}`;
+  s.toolResultCache.set(cacheKey, { toolName, argsHash, outputHash, output, recordedAt: Date.now() });
+  const maxCache = Math.max(windowSize * 2, 24);
+  while (s.toolResultCache.size > maxCache) {
+    const oldest = s.toolResultCache.keys().next().value;
+    if (oldest === undefined) break;
+    s.toolResultCache.delete(oldest);
   }
 
   const noopMax = limit('PIPELINE_TOOL_NOOP_REPEAT_LIMIT', 3, env);

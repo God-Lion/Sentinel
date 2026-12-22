@@ -398,4 +398,23 @@ export class WebAdapter implements ChannelAdapter {
 
     this.log('warn', `No pending request found for outgoing message on web channel (thread: "${threadId}", replyTo: "${message.replyTo}")`);
   }
+
+  /**
+   * Immediately settles a pending web turn that was classified as noise / ignored
+   * without recording a blank assistant turn in chat history or waiting for `timeoutMs`.
+   */
+  settleIgnored(messageId: string | undefined, threadId?: string): boolean {
+    if (messageId && this.stopped.has(messageId)) return false;
+    let correlationKey: string | undefined;
+    if (messageId) {
+      correlationKey = this.pendingRequests.has(messageId) ? messageId : undefined;
+    } else if (threadId && this.pendingRequests.has(threadId)) {
+      correlationKey = threadId;
+    }
+    if (!correlationKey) return false;
+    const resolver = this.pendingRequests.get(correlationKey);
+    if (!resolver) return false;
+    resolver({ text: '', ...(messageId ? { replyTo: messageId } : {}) });
+    return true;
+  }
 }

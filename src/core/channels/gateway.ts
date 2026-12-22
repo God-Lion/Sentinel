@@ -451,6 +451,16 @@ export class ChannelGateway {
 
     if (this.isSpokenNoise(trimmedText, isVoice)) {
       status.done();
+      if (msg.channel === 'web') {
+        this.webAdapter?.settleIgnored(msg.replyTo, msg.threadId);
+      }
+      const activeTrace = currentTraceId();
+      if (activeTrace) {
+        const trace = runTraceCollector.getTrace(activeTrace);
+        if (trace?.status === 'running') {
+          runTraceCollector.finishTrace(trace.initiativeId, 'IGNORED');
+        }
+      }
       this.log('info', `Suppressed sub-threshold voice noise from ${msg.channel}/${msg.threadId}`);
       return;
     }
@@ -625,10 +635,21 @@ export class ChannelGateway {
         await reply(sensoryReply);
         break;
       }
-      case 'ignore':
+      case 'ignore': {
         status.done();
+        if (msg.channel === 'web') {
+          this.webAdapter?.settleIgnored(msg.replyTo, msg.threadId);
+        }
+        const activeTrace = currentTraceId();
+        if (activeTrace) {
+          const trace = runTraceCollector.getTrace(activeTrace);
+          if (trace?.status === 'running') {
+            runTraceCollector.finishTrace(trace.initiativeId, 'IGNORED');
+          }
+        }
         this.log('info', `Ignored a message from ${msg.channel}/${msg.threadId} the intent classifier judged to be noise`);
         break;
+      }
     }
   }
 

@@ -58,16 +58,16 @@ describe('assessAttempts', () => {
     expect(assessAttempts([attempt({ iteration: 3, environmentErrors: 99 })], 3).stop).toBe(false);
   });
 
-  it('stops a repeat only from the third pass, so the architect still gets its try after the second', () => {
+  it('stops a repeat after two identical failing passes with no new files changed', () => {
     const same = (n: number) => attempt({ iteration: n, findings: [`Verification failed: tests failed (${n} of 9)`] });
-    expect(assessAttempts([same(1), same(2)], 5).stop).toBe(false);
-    expect(assessAttempts([same(1), same(2), same(3)], 5)).toMatchObject({ stop: true, kind: 'repeated' });
+    expect(assessAttempts([same(1)], 5).stop).toBe(false);
+    expect(assessAttempts([same(1), same(2)], 5)).toMatchObject({ stop: true, kind: 'repeated' });
   });
 
   it('does not call it a repeat when the engineer touched a new file or the findings changed', () => {
     const f = (n: number, files: string[], findings: string[]) => attempt({ iteration: n, files, findings });
-    expect(assessAttempts([f(1, ['a'], ['x']), f(2, ['a'], ['x']), f(3, ['a', 'b'], ['x'])], 5).stop).toBe(false);
-    expect(assessAttempts([f(1, ['a'], ['x']), f(2, ['a'], ['x']), f(3, ['a'], ['y'])], 5).stop).toBe(false);
+    expect(assessAttempts([f(1, ['a'], ['x']), f(2, ['a', 'b'], ['x'])], 5).stop).toBe(false);
+    expect(assessAttempts([f(1, ['a'], ['x']), f(2, ['a'], ['y'])], 5).stop).toBe(false);
   });
 });
 
@@ -120,13 +120,13 @@ describe('the remediation loop (godlion pipeline)', () => {
     await fs.rm(dir, { recursive: true, force: true });
   });
 
-  it('control: an ordinary failing test still gets every attempt', async () => {
+  it('stops after the second attempt when the exact same test failure repeats with no new files', async () => {
     failWith('3 tests failed in widget.test.ts');
     const t = context();
     const result = await godlion.executeInitiative(t.ctx, quickFix());
     expect(result.status).toBe('FAILED_EXECUTION');
-    expect(runs).toBe(3);
-    expect(result.summary).not.toContain('Stopped early');
+    expect(runs).toBe(2);
+    expect(result.summary).toContain('Stopped early');
   });
 
   it('stops after the first attempt when the check cannot reach what it needs, and says why', async () => {

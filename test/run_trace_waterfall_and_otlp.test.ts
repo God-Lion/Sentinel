@@ -172,4 +172,21 @@ describe('run_trace_waterfall and OTLP export', () => {
     });
     expect(gap).toBe(350);
   });
+
+  it('marks incomplete traces and unended spans honestly in OTLP instead of synthesizing Date.now()', () => {
+    const collector = new RunTraceCollector(() => 10_000);
+    collector.startTrace('init-open', 'voice');
+    const trace = collector.getTrace('init-open')!;
+    expect(trace.finishedAt).toBeUndefined();
+
+    const otlp = toOtlpPayload(trace);
+    const resAttrs = otlp.resourceSpans[0]!.resource.attributes;
+    expect(resAttrs.find((a) => a.key === 'agent_pipline.trace_incomplete')?.value.boolValue).toBe(true);
+
+    const rootSpan = otlp.resourceSpans[0]!.scopeSpans[0]!.spans[0]!;
+    expect(rootSpan.endTimeUnixNano).toBe('0');
+    expect(rootSpan.attributes.find((a) => a.key === 'agent_pipline.span_ended')?.value.boolValue).toBe(false);
+    expect(rootSpan.attributes.find((a) => a.key === 'agent_pipline.span_incomplete')?.value.boolValue).toBe(true);
+    expect(rootSpan.attributes.find((a) => a.key === 'agent_pipline.span_status')?.value.stringValue).toBe('running');
+  });
 });
