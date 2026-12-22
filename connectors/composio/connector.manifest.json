@@ -1,0 +1,19 @@
+{
+  "id": "composio",
+  "name": "Composio SaaS Connector",
+  "version": "1.0.0",
+  "abiVersion": "1.0.0",
+  "category": "saas-integration",
+  "trustTier": "community",
+  "description": "Connects Sentinel to 400+ SaaS apps (Gmail, Slack, GitHub, Jira, Notion, Linear, Stripe, QuickBooks, Xero) via Composio with OAuth2 management and read/write/act tool classification.",
+  "author": "Sentinel Marketplace",
+  "tags": ["composio", "saas", "oauth2", "gmail", "slack", "github", "jira", "notion"],
+  "entrypoint": "./index.ts",
+  "capabilities": {
+    "egressHosts": ["backend.composio.dev"],
+    "allowLoopback": false,
+    "requiredEnv": [],
+    "supportedTiers": ["tier-0", "tier-1", "tier-2"],
+    "supportsApprovalSuspension": false
+  }
+}

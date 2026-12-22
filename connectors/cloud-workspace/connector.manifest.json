@@ -1,0 +1,19 @@
+{
+  "id": "cloud-workspace",
+  "name": "Cloud Workspace & Business SaaS Connector",
+  "version": "1.0.0",
+  "abiVersion": "1.0.0",
+  "category": "productivity",
+  "trustTier": "experimental",
+  "description": "Read/write cloud drives (Google Drive, OneDrive, Notion) and query business SaaS platforms (QuickBooks, Xero, Stripe, Jira, Linear, Asana).",
+  "author": "Sentinel Marketplace",
+  "tags": ["cloud-workspace", "google-drive", "onedrive", "notion", "stripe", "quickbooks", "jira", "linear"],
+  "entrypoint": "./index.ts",
+  "capabilities": {
+    "egressHosts": ["backend.composio.dev"],
+    "allowLoopback": false,
+    "requiredEnv": [],
+    "supportedTiers": ["tier-0", "tier-1", "tier-2"],
+    "supportsApprovalSuspension": false
+  }
+}

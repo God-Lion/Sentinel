@@ -4,7 +4,17 @@
  * Provides typed access to Composio's 400+ SaaS connectors (Google Workspace,
  * Slack, GitHub, Jira, Notion, Linear, Salesforce, etc.) with OAuth2 token management.
  */
-import { sanitizeLogValue } from '../../telemetry/log_sanitizer.js';
+const SECRET_KEY_RE = /(?:api[_-]?key|token|secret|password|authorization|cookie|credential)/i;
+
+function sanitizeLogValue(value: unknown, depth = 0): unknown {
+  if (depth > 4 || value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map((item) => sanitizeLogValue(item, depth + 1));
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    out[k] = SECRET_KEY_RE.test(k) ? '[REDACTED]' : sanitizeLogValue(v, depth + 1);
+  }
+  return out;
+}
 
 export interface ComposioActionParameter {
   name: string;

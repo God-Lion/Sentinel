@@ -117,12 +117,12 @@ function checkRule(fromRel, toRel, isTypeOnly) {
     }
   }
 
-  // Rule 4: Plugins & plugin-sdk may never import src/core/* directly (only @agentp/plugin-sdk)
+  // Rule 4: Plugins, plugin-sdk, and external connectors may never import src/core/* directly
   if (
-    (fromRel.startsWith('packages/plugin-sdk/') || fromRel.startsWith('plugins/')) &&
+    (fromRel.startsWith('packages/plugin-sdk/') || fromRel.startsWith('plugins/') || fromRel.startsWith('connectors/')) &&
     toRel.startsWith('src/core/')
   ) {
-    return 'plugin-no-core-import';
+    return fromRel.startsWith('connectors/') ? 'connector-no-core-import' : 'plugin-no-core-import';
   }
 
   return null;
@@ -180,7 +180,12 @@ export function findDirectFetchCalls(codeOrAst) {
 }
 
 export function scanBoundaries(cwd = process.cwd()) {
-  const scanRoots = [resolve(cwd, 'src'), resolve(cwd, 'packages/plugin-sdk'), resolve(cwd, 'plugins')];
+  const scanRoots = [
+    resolve(cwd, 'src'),
+    resolve(cwd, 'packages/plugin-sdk'),
+    resolve(cwd, 'plugins'),
+    resolve(cwd, 'connectors'),
+  ];
   const violations = [];
   for (const root of scanRoots) {
     for (const fullPath of collectSourceFiles(root)) {

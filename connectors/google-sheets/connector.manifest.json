@@ -1,0 +1,19 @@
+{
+  "id": "google-sheets",
+  "name": "Google Sheets Connector",
+  "version": "1.0.0",
+  "abiVersion": "1.0.0",
+  "category": "productivity",
+  "trustTier": "experimental",
+  "description": "Structured read, write, and append operations for Google Sheets spreadsheets using A1 notation.",
+  "author": "Sentinel Marketplace",
+  "tags": ["google-sheets", "spreadsheets", "productivity", "google-workspace"],
+  "entrypoint": "./index.ts",
+  "capabilities": {
+    "egressHosts": ["backend.composio.dev"],
+    "allowLoopback": false,
+    "requiredEnv": [],
+    "supportedTiers": ["tier-0", "tier-1"],
+    "supportsApprovalSuspension": false
+  }
+}

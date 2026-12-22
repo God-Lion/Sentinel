@@ -5,10 +5,12 @@ import {
   classifyComposioAction,
   composioActionToTool,
   buildComposioTools,
+} from '../connectors/composio/index.js';
+import {
   GoogleSheetsHelper,
   sheetsReadRangeTool,
   sheetsAppendRowTool,
-} from '../src/core/connectors/index.js';
+} from '../connectors/google-sheets/index.js';
 
 describe('Phase 2: Composio & SaaS Connectors', () => {
   describe('classifyComposioAction', () => {

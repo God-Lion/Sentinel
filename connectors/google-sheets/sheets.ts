@@ -5,7 +5,7 @@
  */
 import { FunctionTool } from '@google/adk';
 import { z } from 'zod';
-import { ComposioClient, type ComposioClientOptions } from './composio/client.js';
+import { ComposioClient, type ComposioClientOptions } from '../composio/client.js';
 
 export interface SheetCellMatrix {
   values: unknown[][];

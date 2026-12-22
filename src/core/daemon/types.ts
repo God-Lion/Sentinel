@@ -190,6 +190,20 @@ export interface SubsystemHealth {
     checkedAt: number;
     error?: string;
   };
+  serafort?: {
+    reachable: boolean;
+    status: HealthStatus;
+    httpStatus: number;
+    url: string;
+    checkedAt: number;
+    latencyMs: number;
+    security?: {
+      rlsRoles: 'ok' | 'fail' | 'unknown' | 'skipped';
+      redisEviction: 'ok' | 'fail' | 'unknown' | 'skipped';
+    };
+    redis?: string;
+    error?: string;
+  };
 }
 
 export interface DaemonHealth {

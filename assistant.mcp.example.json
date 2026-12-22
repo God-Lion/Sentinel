@@ -23,6 +23,58 @@
       "read": ["list_items", "get_item"],
       "write": ["create_draft"],
       "act": ["send_message"]
+    },
+    "serafort": {
+      "description": "Remote SeraFort Identity & Security Control Plane over HTTPS (did:key signed, Tier 0 read-only by default). Note: MCP tool names use hyphens instead of dots.",
+      "command": "npx",
+      "args": ["-y", "@serafort/mcp-server"],
+      "env": {
+        "SERAFORT_URL": "${SERAFORT_URL}",
+        "SERAFORT_AGENT_TOKEN": "${SERAFORT_AGENT_TOKEN}",
+        "SERAFORT_KEY_STORE": "${SERAFORT_KEY_STORE}",
+        "SERAFORT_CONFIG_DIR": "${SERAFORT_CONFIG_DIR}"
+      },
+      "disabled": true,
+      "read": [
+        "tenant-inspect_access",
+        "tenant-inspect_identity",
+        "tenant-inspect_webhooks",
+        "security-inspect_anomalies",
+        "security-analyze_csp_reports",
+        "security-diagnose_sso_failure"
+      ],
+      "write": [],
+      "act": []
+    },
+    "serafort-gated": {
+      "description": "Remote SeraFort Tier 1-3 gated control-plane profile (requires separate did:key-bound token + human approval for act tools). Keep disabled until staging rollback is verified.",
+      "command": "npx",
+      "args": ["-y", "@serafort/mcp-server"],
+      "env": {
+        "SERAFORT_URL": "${SERAFORT_URL}",
+        "SERAFORT_AGENT_TOKEN": "${SERAFORT_GATED_AGENT_TOKEN}",
+        "SERAFORT_KEY_STORE": "${SERAFORT_KEY_STORE}",
+        "SERAFORT_CONFIG_DIR": "${SERAFORT_CONFIG_DIR}",
+        "SERAFORT_APPROVAL_WAIT_SECONDS": "300"
+      },
+      "disabled": true,
+      "read": [
+        "policy-simulate_diff",
+        "policy-simulate_blast_radius",
+        "theme-preview_wcag",
+        "sso-test_connection"
+      ],
+      "write": [
+        "webhook-set_active",
+        "oidc-stage_client",
+        "rbac-stage_role",
+        "theme-apply"
+      ],
+      "act": [
+        "policy-apply_prod",
+        "sso-saml-rotate_cert",
+        "scim-modify_sync"
+      ]
     }
   }
 }

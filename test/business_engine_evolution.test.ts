@@ -23,7 +23,7 @@ import {
   createProfileApplication,
   BUILTIN_PROFILES_DIR,
 } from '../src/core/app/profile.js';
-import { CloudWorkspaceHelper } from '../src/core/connectors/cloud_workspace.js';
+import { CloudWorkspaceHelper } from '../connectors/cloud-workspace/cloud_workspace.js';
 import { SlackAdapter } from '../src/core/channels/adapters/slack.js';
 import { TeamsAdapter } from '../src/core/channels/adapters/teams.js';
 import { ChannelGateway } from '../src/core/channels/gateway.js';

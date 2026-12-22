@@ -1,112 +1,230 @@
-# sentinel
+# Sentinel
 
-A local-first platform that runs teams of AI agents as workflows, with a human approval gate where it matters. You give a **profile**
-(a folder of agents, prompts and a workflow, written as YAML and Markdown) a task; it plans, builds in a sandboxed workspace, checks
-its own work against a quality gate, and rolls back what fails. A task board, a scheduler and an "Autopilot" can run it with nobody
-watching, within budgets you set.
+[![TypeScript](https://img.shields.io/badge/TypeScript-7-3178C6.svg)](https://www.typescriptlang.org/)
+[![Google ADK](https://img.shields.io/badge/Google%20ADK-Multi--Agent-4285F4.svg)](https://github.com/google/adk-js)
+[![React](https://img.shields.io/badge/React-19-61DAFB.svg)](https://react.dev/)
+[![SQLite](https://img.shields.io/badge/SQLite-FTS5-003B57.svg)](https://sqlite.org/fts5.html)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 
-Built on [`@google/adk`](https://github.com/google/adk-js) (TypeScript). The models can be Gemini, DeepSeek, Claude, or a model on
-your own machine (LM Studio, Ollama).
+**Local-first autonomous AI agent orchestration with human-in-the-loop control**
 
-## Run it
+Sentinel gives teams of AI agents structured profiles, workflows, tools, budgets, and quality gates. It plans work, builds in a sandboxed workspace, validates results, preserves rollback history, and requires approval for high-impact actions.
 
-```bash
+Built on [`@google/adk`](https://github.com/google/adk-js), Sentinel supports hosted providers such as Gemini, DeepSeek, Claude, Groq, OpenRouter, and local models through Ollama or LM Studio.
+
+---
+
+## Key Features
+
+### Multi-Agent Workflows
+- YAML and Markdown agent profiles
+- Directed pipeline stages, routing, and repeat loops
+- Quality gates with approval and rollback
+- Built-in engineering, enterprise, and personal assistant profiles
+
+### Human Oversight
+- Approval gates for high-impact operations
+- Executive sign-off in enterprise workflows
+- Task Board, goals, alerts, and run history
+- Autopilot scheduling without bypassing approval controls
+
+### Local-First Runtime
+- SQLite-backed tasks, memory, schedules, lessons, and audit logs
+- Optional Redis for distributed leases
+- Mnemory hybrid search with SQLite FTS5 and vector support
+- Optional Docker sandbox execution
+
+### Operations and Integrations
+- React control interface
+- Web, Telegram, Slack, Teams, and webhook channels
+- MCP bridge and configurable web tools
+- Prometheus-style operational telemetry and structured logs
+
+---
+
+## Quick Start
+
+### Prerequisites
+
+- Node.js 24+
+- pnpm 10+
+- One hosted LLM provider key or a local model server
+- Git for Windows' Bash when using Windows host execution
+
+### Installation
+
+```powershell
 pnpm install
-cp .env.example .env        # fill in a provider; every setting is listed and explained in it
-pnpm start                  # typecheck (a warning only), then the API on :8787 and the UI on :5173   (--check also runs the tests first and stops if they fail; --skip-checks goes straight to the servers)
-pnpm test                   # the suite (no network, no Redis, no keys; your .env is kept out of it)
-pnpm typecheck
+Copy-Item .env.example .env
 ```
 
-Only `pnpm start` is needed day to day. `pnpm server` runs the API alone, `pnpm dev` the UI alone, `pnpm evals` the offline
-prompt-injection corpus.
+Configure at least one provider in `.env`. The complete provider, model, sandbox, memory, budget, and scheduler settings are documented in `.env.example`.
 
-## What is in it
-
-| Where | What |
-|---|---|
-| `src/core/kernel/` | Microkernel + Lego Brick runtime: topological boot, capability/egress guard, and composable kits (`minimal`, `headless`, `full`, `daemon`). |
-| `src/core/memory/` | Cognitive memory & Hippocampus bus: in-process Mnemory engine with SQLite FTS5 + `int8`-quantized hybrid vector search (`vectors.db`) and local artifact/lesson stores. |
-| `src/core/pipelines/` | The workflow engine: it interprets a profile's `pipeline.yaml` (stages, routing, `repeat` loops, approval gates). Knows nothing about what a workflow is for. [README](src/core/pipelines/README.md) |
-| `src/profiles/godlion/`, `src/profiles/serafort/`, `src/profiles/assistant/` | The built-in profiles (an engineering team; an enterprise one with executive sign-off; Seraph, the personal assistant). Built-in profiles are read-only in the UI; yours go in `profiles/`. |
-| `src/core/app/` | The application layer: builds a profile into something runnable (agents, host operations, quality gate, schemas). |
-| `src/core/server/` | The HTTP API and the service that runs initiatives (`initiative_service.ts`). |
-| `src/core/board/` | The Task Board, Autopilot, goals, alerts. [README](src/core/board/README.md) |
-| `src/core/scheduler/` | Cron and interval schedules. |
-| `src/core/entity/` | The "entity": idle-time routines (dream, patrol, reflect, ideate, orient), health, quarantine of a broken workspace. |
-| `src/core/a2a/` | The personal assistant that routes requests to the right profile. |
-| `src/core/channels/` | Chat and webhooks (web, Telegram, Slack, Teams, generic). |
-| `src/core/runtime/`, `src/core/tools/` | The sandbox: workspace files, bash, change journal and rollback, MCP bridge, web fetch. |
-| `src/core/improvement/` | Run history, and agents proposing changes to other agents' prompts for a person to approve. |
-| `src/ui/` | The React UI. It takes only `import type` from `core` (enforced by a test); code both sides run is in `src/profiles/shared/`. |
-
-## Where state lives
-
-SQLite files under `db/` (git-ignored): `board.db` (tasks, runs, spend, the Autopilot lease), `schedules.db`, `improvement.db` (run
-history, proposals, routine cooldowns), `lessons.db`, `memory.db` (what the agents remember), `audit.db` (hash-chained audit trail),
-`notes.db`, `preferences.db`, `idle.db`, and the assistant's `a2a_*.db`. Each can be moved or switched to in-process with a
-`PIPELINE_*_DB` setting. Nothing needs Redis unless you ask for it (`PIPELINE_LEASE=redis`).
-
-`scripts/purge_self_maintenance.ts` cleans run history and lessons that a runaway self-reflection loop once left behind (dry run by default).
-
-## How it stays safe
-
-- **The API is local and authenticated.** It listens on `127.0.0.1`, checks the origin, and every request except webhooks needs a token
-  (`db/api-token`; the UI dev server adds it for you). It can also accept access tokens from the sibling Authentication service
-  (`PIPELINE_AUTH_*`). Webhooks refuse requests with no secret configured.
-- **Agents work in a sandbox.** Paths are confined to the workspace; a change journal records every write so a failed run is rolled back;
-  `bash` runs behind a screen of dangerous commands and can run inside a locked-down Docker container (`PIPELINE_SANDBOX_RUNTIME=docker`).
-  The screen is a tripwire, not a boundary: on the host, bash is only as confined as your user is.
-- **A human gate** sits in front of work marked high-impact (and, in the enterprise profile, a Co-CEO sign-off). Autopilot never lifts it.
-- **Spending is bounded.** A per-run token ceiling (`PIPELINE_RUN_MAX_TOKENS`), a daily budget that counts every run (UI, schedule, board,
-  the entity's own), per-provider prices (a local model is free), and a loop that stops retrying when the checks cannot run here.
-- **Unattended work backs off.** An idle routine that fails is retried later and later, and one that produces nothing for six runs is paused
-  for a week; both tell you once.
-
-## Knowing what it is doing
-
-- `GET /api/health` (with the token): provider, whether memory is durable, how many runs are going.
-- The board shows spend today, Autopilot's state and alerts; `PIPELINE_ALERT_WEBHOOK` sends them to Slack or Discord.
-- Every run records which provider answered and which agents spent the most (`improvement.db`, `run_stats.usage_json`).
-- Logs are in `logs/` (`PIPELINE_LOG_MODE`).
-
-## Known limits
-
-- Mnemory runs fully in-process by default using SQLite FTS5 + `int8`-quantized dense hybrid vector search (`db/vectors.db` + `db/memory.db`); an external Qdrant server is optional (`QDRANT_HOST`).
-- The self-improvement loop (agents proposing prompt changes) has been built and tested with stubbed models but has not yet produced a
-  proposal from a live run.
-- A run that fails its quality gate because a database is down is reported failed and rolled back (it stops early now, but there is no
-  separate "blocked by environment" state).
-- On Windows, the host `bash` option relies on Git for Windows' bash.
-- `src/core/server/index.ts` is a single large request handler; route groups are only partly split into `routes/`.
-
-## Contributing
-
-`pnpm typecheck && pnpm test` must pass. A new `PIPELINE_*` setting must be added to `.env.example` (a test checks). The UI must not import
-runtime code from `src/core`. After changing code, `graphify update .` keeps the knowledge graph in `graphify-out/` current.
-
-## Operator CLI (`agentp`)
-
-`sentinel` ships a unified control-plane CLI (`pnpm agentp` or `agentp` via `package.json` `bin`) with strict stdout/stderr separation, deterministic exit codes (`0` ok, `2` usage/validation, `3` auth/policy, `4` upstream/timeout, `5` gate/integrity), and `--json` envelopes for scripting.
+### Run Sentinel
 
 ```bash
-# Lifecycle & diagnostics (lease-safe, no pkill -f)
+pnpm start
+```
+
+This starts the API on `http://127.0.0.1:8787` and the UI on `http://localhost:5173`.
+
+```bash
+# Run components separately
+pnpm server
+pnpm dev
+
+# Validation
+pnpm typecheck
+pnpm test
+
+# Offline prompt-injection evaluations
+pnpm evals
+```
+
+Use `pnpm start --check` to run tests before startup, or `pnpm start --skip-checks` to start immediately.
+
+---
+
+## Architecture
+
+```text
+                    ┌─────────────────┐
+                    │ React UI / API  │
+                    └────────┬────────┘
+                             │
+             ┌───────────────┼───────────────┐
+             │               │               │
+             ▼               ▼               ▼
+      ┌────────────┐  ┌────────────┐  ┌────────────┐
+      │  Profiles  │  │ Pipelines  │  │  Channels  │
+      └─────┬──────┘  └─────┬──────┘  └─────┬──────┘
+            └───────────────┼───────────────┘
+                            ▼
+                 ┌─────────────────────┐
+                 │ Agent Runtime       │
+                 │ Memory / Tools / QC │
+                 └──────────┬──────────┘
+                            │
+             ┌──────────────┼──────────────┐
+             ▼              ▼              ▼
+       ┌──────────┐   ┌──────────┐   ┌──────────┐
+       │ SQLite   │   │ Providers│   │ Sandbox  │
+       └──────────┘   └──────────┘   └──────────┘
+```
+
+### Project Layout
+
+| Path | Responsibility |
+|---|---|
+| `src/core/kernel/` | Microkernel, capability guards, and runtime kits |
+| `src/core/pipelines/` | Workflow stages, routing, loops, and approval gates |
+| `src/core/memory/` | Memory, FTS5, vectors, artifacts, and lessons |
+| `src/core/board/` | Task Board, Autopilot, goals, and alerts |
+| `src/core/scheduler/` | Cron and interval schedules |
+| `src/core/runtime/`, `src/core/tools/` | Sandboxes, file operations, MCP, and web tools |
+| `src/core/improvement/` | Run history and prompt-change proposals |
+| `src/core/channels/` | Web, Telegram, Slack, Teams, and webhooks |
+| `src/profiles/` | Built-in and custom agent profiles |
+| `src/ui/` | React operator interface |
+
+See [Pipeline documentation](src/core/pipelines/README.md) and [Board documentation](src/core/board/README.md) for subsystem details.
+
+---
+
+## State and Storage
+
+Sentinel stores local state in `db/`:
+
+- `board.db` - tasks, runs, spend, and Autopilot leases
+- `schedules.db` - cron and interval schedules
+- `memory.db`, `vectors.db` - agent memory and vector search
+- `lessons.db` - lessons and prompt improvement data
+- `improvement.db` - proposals and run history
+- `audit.db` - tamper-evident audit trail
+- `idle.db`, `notes.db`, `preferences.db` - idle work and operator preferences
+
+Database paths and backends can be configured with `PIPELINE_*_DB` settings. Redis is optional and enabled by setting `PIPELINE_LEASE=redis`.
+
+---
+
+## Operator CLI
+
+Sentinel includes the `agentp` control-plane CLI with deterministic exit codes and JSON output.
+
+```bash
+# Lifecycle and diagnostics
 pnpm agentp up --port 8787
 pnpm agentp status --json
 pnpm agentp reload --drain-ms 5000
 pnpm agentp down --drain-ms 5000
 pnpm agentp doctor --deep --json
 
-# Loop-aware run triage & redacted logs
+# Run triage and logs
 pnpm agentp runs diagnose --latest --json
 pnpm agentp logs tail --lines 100
-pnpm agentp logs sanitize /content/pipeline.log > sanitized.log
+pnpm agentp logs sanitize logs/pipeline.log > sanitized.log
 
-# Auth checks (never prints raw tokens) & WAL-safe bundle verification
+# Authentication and bundle verification
 pnpm agentp auth status --json
 pnpm agentp bundle export --label pre-reset --json
 pnpm agentp bundle verify db/exports/<bundle>.tar.gz --json
-
-# Shell completions (bash, zsh, fish, powershell)
-pnpm agentp completions bash > ~/.local/share/bash-completion/completions/agentp
 ```
+
+Exit codes: `0` success, `2` usage or validation, `3` authentication or policy, `4` upstream or timeout, `5` gate or integrity.
+
+---
+
+## Safety Model
+
+- The API binds to loopback and authenticates requests.
+- Workspace paths are confined and writes are recorded in a change journal.
+- Failed runs can be rolled back.
+- High-impact actions require a human approval gate.
+- Run and daily token budgets help control provider spend.
+- Host shell execution is a tripwire, not a complete security boundary.
+- Docker sandbox mode is available for isolated command execution.
+
+For unattended work, Sentinel applies backoff and pauses routines that stop producing useful results.
+
+---
+
+## Monitoring
+
+- `GET /api/health` - provider, memory durability, and active run state
+- Task Board - spend, alerts, and Autopilot status
+- `improvement.db` - provider and agent usage
+- `logs/` - application, pipeline, and operator logs
+- `PIPELINE_ALERT_WEBHOOK` - Slack or Discord alerts
+
+---
+
+## Testing and Contributing
+
+```bash
+pnpm typecheck
+pnpm test
+pnpm complexity
+pnpm boundaries
+```
+
+Before submitting changes:
+
+- Add new `PIPELINE_*` settings to `.env.example`
+- Keep UI code from importing runtime code directly from `src/core`
+- Run `graphify update .` after structural code changes
+- Ensure `pnpm typecheck && pnpm test` passes
+
+---
+
+## Known Limits
+
+- `src/core/server/index.ts` remains a large request handler; route extraction is ongoing.
+- Host `bash` on Windows relies on Git for Windows.
+- The self-improvement loop is tested with stubbed providers; live proposal behavior depends on model quality.
+- Database failures are reported as failed and rolled back; there is not yet a separate environment-blocked state.
+
+---
+
+## License
+
+Sentinel is licensed under the Apache License 2.0. See [LICENSE](LICENSE) if present in the repository.

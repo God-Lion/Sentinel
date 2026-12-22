@@ -15,6 +15,7 @@ import type { ProcessWatchdog } from './watchdog.js';
 import type { ChannelGateway } from '../channels/gateway.js';
 import type { GitHubAuthMonitor } from './github_auth_guard.js';
 import { readServerLease } from '../server/lease.js';
+import { probeSerafort, type SerafortProbeOptions, type SerafortProbeResult } from './serafort_probe.js';
 
 export interface HealthMonitorOptions {
   server?: http.Server;
@@ -22,6 +23,7 @@ export interface HealthMonitorOptions {
   poller?: EventPoller;
   watchdog?: ProcessWatchdog;
   githubAuth?: GitHubAuthMonitor;
+  serafort?: SerafortProbeOptions;
 }
 
 export class HealthMonitor {
@@ -31,6 +33,8 @@ export class HealthMonitor {
   private poller?: EventPoller;
   private watchdog?: ProcessWatchdog;
   private githubAuth?: GitHubAuthMonitor;
+  private serafortConfig?: SerafortProbeOptions;
+  private lastSerafortResult?: SerafortProbeResult;
 
   constructor(options: HealthMonitorOptions = {}) {
     this.server = options.server;
@@ -38,6 +42,7 @@ export class HealthMonitor {
     this.poller = options.poller;
     this.watchdog = options.watchdog;
     this.githubAuth = options.githubAuth;
+    this.serafortConfig = options.serafort;
   }
 
   attachSubsystems(options: HealthMonitorOptions): void {
@@ -46,6 +51,16 @@ export class HealthMonitor {
     if (options.poller) this.poller = options.poller;
     if (options.watchdog) this.watchdog = options.watchdog;
     if (options.githubAuth) this.githubAuth = options.githubAuth;
+    if (options.serafort) this.serafortConfig = options.serafort;
+  }
+
+  /**
+   * Refreshes the cached remote SeraFort health probe snapshot (separate server over HTTPS).
+   */
+  async refreshSerafort(): Promise<SerafortProbeResult | undefined> {
+    if (!this.serafortConfig?.baseUrl) return undefined;
+    this.lastSerafortResult = await probeSerafort(this.serafortConfig);
+    return this.lastSerafortResult;
   }
 
   /**
@@ -176,6 +191,25 @@ export class HealthMonitor {
         if (gh.installed && !gh.authenticated) {
           warnings.push(`GitHub CLI is not authenticated (${gh.error ?? 'run pnpm colab:github-auth'})`);
         }
+      }
+    }
+
+    // 6. Remote SeraFort Control Plane (cached snapshot from refreshSerafort())
+    if (this.lastSerafortResult) {
+      const sf = this.lastSerafortResult;
+      subsystems.serafort = {
+        reachable: sf.reachable,
+        status: sf.status,
+        httpStatus: sf.httpStatus,
+        url: sf.url,
+        checkedAt: sf.checkedAt,
+        latencyMs: sf.latencyMs,
+        security: sf.security,
+        redis: sf.redis,
+        error: sf.error,
+      };
+      for (const w of sf.warnings) {
+        warnings.push(w);
       }
     }
 

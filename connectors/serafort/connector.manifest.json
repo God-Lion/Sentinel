@@ -1,0 +1,19 @@
+{
+  "id": "serafort",
+  "name": "Serafort Security & Identity Connector",
+  "version": "1.0.0",
+  "abiVersion": "1.0.0",
+  "category": "security-iam",
+  "trustTier": "governed",
+  "description": "Fail-closed dual-identity connector bridging Sentinel to Serafort (agent-service / core-auth) with serafort-mcp-sig-v1 signing, RLS-backed changeset lineage, blast-radius gating, and 202 HITL approval suspension.",
+  "author": "Sentinel Marketplace",
+  "tags": ["serafort", "iam", "security", "rls", "hitl", "changesets", "mcp"],
+  "entrypoint": "./index.ts",
+  "capabilities": {
+    "egressHosts": [],
+    "allowLoopback": true,
+    "requiredEnv": [],
+    "supportedTiers": ["tier-0", "tier-1", "tier-2", "tier-3"],
+    "supportsApprovalSuspension": true
+  }
+}

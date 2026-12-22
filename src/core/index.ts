@@ -51,8 +51,7 @@ export * from './tools/pathSecurity.js';
 // Multi-Channel Messaging Gateway
 export * from './channels/index.js';
 
-// SaaS & Web Connectors (Composio, Sheets)
-export * from './connectors/index.js';
+// External Connectors live outside core under `connectors/` and are managed by the ConnectorMarketplace.
 
 // Live Browser Automation Agent
 export * from './tools/browser/index.js';

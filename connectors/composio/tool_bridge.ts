@@ -6,7 +6,7 @@
  * by the zero-trust perimeter.
  */
 import { FunctionTool } from '@google/adk';
-import type { McpAccess } from '../../tools/mcp/bridge.js';
+export type McpAccess = 'read' | 'write' | 'act';
 import type { ComposioActionDefinition, ComposioClient } from './client.js';
 
 /** Action name words */
