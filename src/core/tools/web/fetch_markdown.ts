@@ -141,7 +141,7 @@ export async function fetchWebMarkdown(
       method: 'GET',
       redirect: 'manual',
       headers: {
-        'user-agent': options.userAgent ?? 'agent_pipline-web-fetch/1.0',
+        'user-agent': options.userAgent ?? 'sentinel-web-fetch/1.0',
         accept: 'text/html, text/markdown, text/plain, application/json;q=0.8',
       },
       signal: controller.signal,

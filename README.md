@@ -1,4 +1,4 @@
-# agent_pipline
+# sentinel
 
 A local-first platform that runs teams of AI agents as workflows, with a human approval gate where it matters. You give a **profile**
 (a folder of agents, prompts and a workflow, written as YAML and Markdown) a task; it plans, builds in a sandboxed workspace, checks
@@ -87,7 +87,7 @@ runtime code from `src/core`. After changing code, `graphify update .` keeps the
 
 ## Operator CLI (`agentp`)
 
-`agent_pipline` ships a unified control-plane CLI (`pnpm agentp` or `agentp` via `package.json` `bin`) with strict stdout/stderr separation, deterministic exit codes (`0` ok, `2` usage/validation, `3` auth/policy, `4` upstream/timeout, `5` gate/integrity), and `--json` envelopes for scripting.
+`sentinel` ships a unified control-plane CLI (`pnpm agentp` or `agentp` via `package.json` `bin`) with strict stdout/stderr separation, deterministic exit codes (`0` ok, `2` usage/validation, `3` auth/policy, `4` upstream/timeout, `5` gate/integrity), and `--json` envelopes for scripting.
 
 ```bash
 # Lifecycle & diagnostics (lease-safe, no pkill -f)

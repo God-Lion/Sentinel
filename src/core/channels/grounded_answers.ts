@@ -417,7 +417,7 @@ export async function readRepoAuthorshipBrief(options: { root?: string; git?: Gi
   const root = options.root ?? getWorkspaceRoot();
   const git = options.git ?? defaultGit;
 
-  let pkgName = 'agent_pipline';
+  let pkgName = 'sentinel';
   let pkgAuthor = '';
   try {
     const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { name?: string; author?: string | { name?: string } };

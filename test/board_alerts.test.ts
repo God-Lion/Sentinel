@@ -133,7 +133,7 @@ describe('Alerts', () => {
       expect(calls).toHaveLength(1);
       expect(calls[0]).toMatchObject({ url: 'https://hooks.example.com/x', method: 'POST' });
       expect(calls[0].body).toMatchObject({ kind: 'approval_waiting', severity: 'warning', title: 'Needs you', key: 'k' });
-      expect(calls[0].body.text).toBe('[agent_pipline] Needs you - Waiting 2 h.');
+      expect(calls[0].body.text).toBe('[sentinel] Needs you - Waiting 2 h.');
       expect(calls[0].body.content).toBe(calls[0].body.text);
       expect(alerts.recent()[0].delivered).toBe(true);
     });

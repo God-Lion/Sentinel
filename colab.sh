@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Google Colab CLI Launcher for agent_pipline (GPU-enabled, CLI-managed)
+# Google Colab CLI Launcher for sentinel (GPU-enabled, CLI-managed)
 #
 # Replaces the old notebook copy-paste playbook with a runnable Bash script
-# synced to agent_pipline_colab.md. Sessions created via `colab new` are
+# synced to sentinel_colab.md. Sessions created via `colab new` are
 # tracked locally in ~/.config/colab-cli/sessions.json so they never show
 # `[?]` in `colab sessions`.
 #
@@ -20,7 +20,7 @@
 #   ./colab.sh setup [options]      # Clone/pull repo, auto-detect VRAM, run setup.sh
 #   ./colab.sh start [options]      # Launch vLLM/LiteLLM (Option C) + start.py --tunnel
 #   ./colab.sh status [options]     # colab sessions/status + health, LiteLLM, vLLM, logs, ollama, GPU
-#   ./colab.sh ssh [options]        # Open interactive CLI SSH shell in /content/agent_pipline
+#   ./colab.sh ssh [options]        # Open interactive CLI SSH shell in /content/sentinel
 #   ./colab.sh logs [options]       # Tail pipeline, vllm, litellm, ollama, and cloudflared logs
 #   ./colab.sh switch-models [opts] # Re-run setup.sh with OVERWRITE_ENV=1 + model overrides
 #   ./colab.sh colibri [options]    # Clone JustVugg/colibri and build CUDA qwen36
@@ -55,7 +55,7 @@ OVERWRITE_ENV="${OVERWRITE_ENV:-1}"
 INSTALL_VOICE_MODELS="${INSTALL_VOICE_MODELS:-}"
 GEMINI_API_KEY="${GEMINI_API_KEY:-}"
 PRUNE_SMALL_MODELS="${PRUNE_SMALL_MODELS:-0}"
-REPO_DIR="${REPO_DIR:-/content/agent_pipline}"
+REPO_DIR="${REPO_DIR:-/content/sentinel}"
 UI_PORT="${UI_PORT:-5173}"
 API_PORT="${API_PORT:-8787}"
 LOCAL_VM="0"
@@ -208,7 +208,7 @@ echo \"Primary: \$PRIMARY_SLM_MODEL | Secondary: \$SECONDARY_SLM_MODEL | Context
 if [[ -d \"\$REPO_DIR/.git\" ]]; then
   git -C \"\$REPO_DIR\" pull --ff-only
 else
-  git clone https://github.com/God-Lion/agent_pipline.git /content/agent_pipline
+  git clone https://github.com/God-Lion/sentinel.git /content/sentinel
 fi
 cd \"\$REPO_DIR\"
 bash deploy/colab/setup.sh
@@ -446,7 +446,7 @@ if [[ ! -d /content/colibri/.git ]]; then
 fi
 cd /content/colibri/c
 make qwen36 CUDA=1 CUDA_ARCH=native
-echo 'Colibri built. Configure COLI_CUDA=1, PRIMARY_SLM_BASE_URL (port 8000 /v1), and PRIMARY_SLM_MODEL in /content/agent_pipline/.env.'
+echo 'Colibri built. Configure COLI_CUDA=1, PRIMARY_SLM_BASE_URL (port 8000 /v1), and PRIMARY_SLM_MODEL in /content/sentinel/.env.'
 "
 }
 

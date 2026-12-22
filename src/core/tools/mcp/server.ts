@@ -1,7 +1,7 @@
 /**
- * Dual-Role MCP Server Mode for `agent_pipline`.
+ * Dual-Role MCP Server Mode for `sentinel`.
  *
- * Exposes `agent_pipline`'s memory, blast-radius graph, and board tools over
+ * Exposes `sentinel`'s memory, blast-radius graph, and board tools over
  * loopback stdio (or any MCP SDK Transport) so external editors (Claude Code,
  * Cursor, VS Code) and peer agents can invoke them with attenuated capability
  * tokens enforced on every call.
@@ -64,17 +64,17 @@ function textResult(payload: unknown, isError = false) {
   };
 }
 
-/** Creates an `McpServer` instance wired to `agent_pipline` tools with optional capability gating. */
+/** Creates an `McpServer` instance wired to `sentinel` tools with optional capability gating. */
 export function createAgentPipelineMcpServer(deps: McpServerToolDeps = {}): McpServer {
   const server = new McpServer({
-    name: 'agent_pipline',
+    name: 'sentinel',
     version: '1.0.0',
   });
 
   server.registerTool(
     'memory_search',
     {
-      description: 'Search agent_pipline hybrid memory (FTS5 + vector RRF).',
+      description: 'Search sentinel hybrid memory (FTS5 + vector RRF).',
       inputSchema: {
         query: z.string().min(1),
         limit: z.number().int().min(1).max(50).default(5),
@@ -115,7 +115,7 @@ export function createAgentPipelineMcpServer(deps: McpServerToolDeps = {}): McpS
   server.registerTool(
     'board_list_tasks',
     {
-      description: 'List tasks from the agent_pipline board.',
+      description: 'List tasks from the sentinel board.',
       inputSchema: {
         status: z.string().optional(),
         limit: z.number().int().min(1).max(100).default(20),
@@ -133,7 +133,7 @@ export function createAgentPipelineMcpServer(deps: McpServerToolDeps = {}): McpS
   return server;
 }
 
-/** Starts the `agent_pipline` MCP server on stdio (for Claude Code, Cursor, VS Code, or local agents). */
+/** Starts the `sentinel` MCP server on stdio (for Claude Code, Cursor, VS Code, or local agents). */
 export async function startStdioMcpServer(deps: McpServerToolDeps = {}): Promise<McpServer> {
   const server = createAgentPipelineMcpServer(deps);
   const transport = new StdioServerTransport();

@@ -1,5 +1,5 @@
 {
-  "name": "agent_pipline",
+  "name": "sentinel",
   "version": "1.0.0",
   "description": "Autonomous Multi-Agent & Human-in-the-Loop Orchestration Platform using TypeScript Agent Development Kit (@google/adk)",
   "type": "module",

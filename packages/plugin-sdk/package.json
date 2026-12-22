@@ -1,7 +1,7 @@
 {
   "name": "@agentp/plugin-sdk",
   "version": "1.0.0",
-  "description": "Frozen zero-runtime-leak SDK (types, JSON schema, manifest validator) for agent_pipline plugins.",
+  "description": "Frozen zero-runtime-leak SDK (types, JSON schema, manifest validator) for sentinel plugins.",
   "type": "module",
   "main": "./src/index.ts",
   "types": "./src/index.ts",

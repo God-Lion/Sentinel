@@ -380,7 +380,7 @@ export class RemoteNodeHost {
   /** Creates an `@modelcontextprotocol/sdk` `McpServer` exposing all allowed tools on this node. */
   createMcpServer(): McpServer {
     const server = new McpServer({
-      name: `agent_pipline-node-${this.nodeId}`,
+      name: `sentinel-node-${this.nodeId}`,
       version: '1.0.0',
     });
 

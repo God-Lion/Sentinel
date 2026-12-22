@@ -332,7 +332,7 @@ export class ColabDbService {
       if (!SESSION_RE.test(session)) {
         throw new ServiceError(400, 'Invalid Colab session name (use letters, digits, ".", "_", "-").');
       }
-      const remoteDbDir = (req.remoteDbDir ?? '/content/agent_pipline/db').trim();
+      const remoteDbDir = (req.remoteDbDir ?? '/content/sentinel/db').trim();
       if (!REMOTE_DIR_RE.test(remoteDbDir) || remoteDbDir.includes('..')) {
         throw new ServiceError(400, 'Invalid remote DB directory path.');
       }

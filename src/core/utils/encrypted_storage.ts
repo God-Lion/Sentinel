@@ -2,7 +2,7 @@
  * Encrypted Out-of-Repo Storage Adapter & AES-256-GCM Vault.
  *
  * Resolves OS-standard app-data directories outside the git repository
- * (`%LOCALAPPDATA%\agent_pipline\db`, `~/.local/share/agent_pipline/db`, etc.),
+ * (`%LOCALAPPDATA%\sentinel\db`, `~/.local/share/sentinel/db`, etc.),
  * provides AES-256-GCM authenticated encryption for local secrets/blobs, and
  * enforces SQLCipher PRAGMA key verification when `PIPELINE_DB_REQUIRE_ENCRYPTION=1`.
  */
@@ -30,13 +30,13 @@ export function resolveOutOfRepoDataDir(
 
   if (platform === 'win32') {
     const base = env.LOCALAPPDATA?.trim() || join(homedir(), 'AppData', 'Local');
-    return join(base, 'agent_pipline', 'db');
+    return join(base, 'sentinel', 'db');
   }
   if (platform === 'darwin') {
-    return join(homedir(), 'Library', 'Application Support', 'agent_pipline', 'db');
+    return join(homedir(), 'Library', 'Application Support', 'sentinel', 'db');
   }
   const xdg = env.XDG_DATA_HOME?.trim() || join(homedir(), '.local', 'share');
-  return join(xdg, 'agent_pipline', 'db');
+  return join(xdg, 'sentinel', 'db');
 }
 
 function deriveKey(masterKey: string | Buffer, salt: Buffer): Buffer {

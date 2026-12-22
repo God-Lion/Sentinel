@@ -256,7 +256,7 @@ describe('codebase snapshot awareness, delegation, and cross-platform MCP config
       });
       expect(snap.topics).toContain('codebase');
       expect(snap.text).toContain('Connected codebase & architecture');
-      expect(snap.text).toContain('agent_pipline');
+      expect(snap.text).toContain('sentinel');
       expect(snap.text).toContain('src/:');
       expect(snap.text).toContain('Code graph (graphify):');
       // Prose only: no TOON legend forced by the codebase section

@@ -311,15 +311,15 @@ export class Alerts {
    */
   async push(message: { kind: string; title: string; text: string; key?: string; slack?: { text: string; blocks: unknown[] } }): Promise<boolean> {
     if (!this.webhookUrl) return false;
-    const content = `[agent_pipline] ${message.text}`;
+    const content = `[sentinel] ${message.text}`;
     // Slack renders `blocks` and uses `text` only for notifications; Discord reads `content` (markdown). One body serves both.
-    const text = message.slack ? `[agent_pipline] ${message.slack.text}` : content;
+    const text = message.slack ? `[sentinel] ${message.slack.text}` : content;
     const body = { text, content, ...(message.slack ? { blocks: message.slack.blocks } : {}), kind: message.kind, severity: 'info', title: message.title, detail: '', key: message.key ?? message.kind, at: new Date(this.clock()).toISOString() };
     return (await this.transmit(body, message.title)) === 'sent';
   }
 
   private async deliver(record: AlertRecord): Promise<void> {
-    const text = `[agent_pipline] ${record.title}${record.detail ? ` - ${record.detail}` : ''}`;
+    const text = `[sentinel] ${record.title}${record.detail ? ` - ${record.detail}` : ''}`;
     const body = { text, content: text, kind: record.kind, severity: record.severity, title: record.title, detail: record.detail, key: record.key, at: new Date(record.at).toISOString() };
     const outcome = await this.transmit(body, record.title);
     if (outcome === 'sent') {

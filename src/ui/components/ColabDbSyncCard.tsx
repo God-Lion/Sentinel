@@ -82,7 +82,7 @@ const SourceFields: React.FC<SourceFieldsProps> = (props) => {
           fullWidth
           size='small'
           label='Local / Google Drive Folder Path'
-          placeholder='e.g. G:\My Drive\agent_pipline\db'
+          placeholder='e.g. G:\My Drive\sentinel\db'
           value={props.sourceDir}
           disabled={props.disabled}
           onChange={(e) => props.onSourceDirChange(e.target.value)}
@@ -142,7 +142,7 @@ export const ColabDbSyncCard: React.FC = () => {
   const [job, setJob] = useState<ColabDbJob | null>(null);
   const [mode, setMode] = useState<ColabDbSourceMode>('ssh');
   const [session, setSession] = useState('agent-pipline');
-  const [remoteDbDir, setRemoteDbDir] = useState('/content/agent_pipline/db');
+  const [remoteDbDir, setRemoteDbDir] = useState('/content/sentinel/db');
   const [force, setForce] = useState(true);
   const [sourceDir, setSourceDir] = useState('');
   const [sourceArchive, setSourceArchive] = useState('');

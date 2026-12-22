@@ -296,7 +296,7 @@ export async function unfurlUrl(rawUrl: string, options: LinkUnfurlOptions = {})
         method: 'GET',
         redirect: 'manual',
         headers: {
-          'user-agent': options.userAgent ?? 'agent_pipline-web-links/1.0 (+read-only link preview)',
+          'user-agent': options.userAgent ?? 'sentinel-web-links/1.0 (+read-only link preview)',
           accept: 'text/html,application/xhtml+xml,application/json;q=0.8,*/*;q=0.2',
         },
         signal: controller.signal,

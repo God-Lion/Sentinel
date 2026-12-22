@@ -103,7 +103,7 @@ function toOtlpAttr(key: string, value: string | number | boolean) {
 }
 
 /** Converts a `RunTrace` into standard OTLP/HTTP JSON (`resourceSpans`). */
-export function toOtlpPayload(trace: RunTrace, serviceName = 'agent_pipline'): OtlpTracePayload {
+export function toOtlpPayload(trace: RunTrace, serviceName = 'sentinel'): OtlpTracePayload {
   const traceIncomplete = trace.finishedAt === undefined;
   return {
     resourceSpans: [
@@ -111,14 +111,14 @@ export function toOtlpPayload(trace: RunTrace, serviceName = 'agent_pipline'): O
         resource: {
           attributes: [
             { key: 'service.name', value: { stringValue: serviceName } },
-            { key: 'agent_pipline.profile', value: { stringValue: trace.profile } },
-            { key: 'agent_pipline.initiative_id', value: { stringValue: trace.initiativeId } },
-            ...(traceIncomplete ? [toOtlpAttr('agent_pipline.trace_incomplete', true)] : []),
+            { key: 'sentinel.profile', value: { stringValue: trace.profile } },
+            { key: 'sentinel.initiative_id', value: { stringValue: trace.initiativeId } },
+            ...(traceIncomplete ? [toOtlpAttr('sentinel.trace_incomplete', true)] : []),
           ],
         },
         scopeSpans: [
           {
-            scope: { name: 'agent_pipline.telemetry', version: '1.0.0' },
+            scope: { name: 'sentinel.telemetry', version: '1.0.0' },
             spans: trace.spans.map((span) => {
               const spanEnded = span.endMs !== undefined;
               const endTimeUnixNano = spanEnded
@@ -137,9 +137,9 @@ export function toOtlpPayload(trace: RunTrace, serviceName = 'agent_pipline'): O
                 status: { code: span.status === 'failed' ? 2 : 1 },
                 attributes: [
                   toOtlpAttr('span.kind', span.kind),
-                  toOtlpAttr('agent_pipline.span_status', span.status),
-                  toOtlpAttr('agent_pipline.span_ended', spanEnded),
-                  ...(!spanEnded ? [toOtlpAttr('agent_pipline.span_incomplete', true)] : []),
+                  toOtlpAttr('sentinel.span_status', span.status),
+                  toOtlpAttr('sentinel.span_ended', spanEnded),
+                  ...(!spanEnded ? [toOtlpAttr('sentinel.span_incomplete', true)] : []),
                   ...(span.queueWaitMs !== undefined ? [toOtlpAttr('queue_wait_ms', span.queueWaitMs)] : []),
                   ...(span.computeMs !== undefined ? [toOtlpAttr('compute_ms', span.computeMs)] : []),
                   ...Object.entries(span.attributes ?? {}).map(([k, v]) => toOtlpAttr(k, v)),

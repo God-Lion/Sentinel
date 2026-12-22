@@ -36,7 +36,7 @@ describe('Grounded Task Outcomes, Repo Authorship, and Real Reply Footer Prefere
     await git(repo, 'init', '-q', '-b', 'main');
     await git(repo, 'config', 'user.email', 'owner@godlion.local');
     await git(repo, 'config', 'user.name', 'God-Lion Owner');
-    await fs.writeFile(path.join(repo, 'package.json'), JSON.stringify({ name: 'agent_pipline', author: 'God-Lion Owner' }));
+    await fs.writeFile(path.join(repo, 'package.json'), JSON.stringify({ name: 'sentinel', author: 'God-Lion Owner' }));
     await git(repo, 'add', '-A');
     await git(repo, 'commit', '-q', '-m', 'init repo');
     setWorkspaceRoot(repo);
@@ -125,7 +125,7 @@ describe('Grounded Task Outcomes, Repo Authorship, and Real Reply Footer Prefere
 
     const reply = await web.dispatch('who built you and who is on the git tree?', 'owner', { threadId: 't-author' });
     expect(reply.text).toContain('God-Lion Owner');
-    expect(reply.text).toContain('agent_pipline');
+    expect(reply.text).toContain('sentinel');
     expect(reply.text).not.toMatch(/deepmind/i);
 
     await gateway.stop();

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Native Windows PowerShell launcher for Google Colab CLI + agent_pipline (GPU-enabled).
+  Native Windows PowerShell launcher for Google Colab CLI + sentinel (GPU-enabled).
 
 .DESCRIPTION
   Wraps the local `colab` CLI directly from PowerShell (no chmod or WSL required).
@@ -13,7 +13,7 @@
 
 .EXAMPLES
   .\colab.ps1 up -Session agent-pipline -Gpu L4
-  .\colab.ps1 up -Session agent-pipline -Gpu L4 -DeployMode bundle -DistUrl https://github.com/God-Lion/agent_pipline/releases/download/v1.0.0/agent_pipline-colab-1.0.0.tar.gz
+  .\colab.ps1 up -Session agent-pipline -Gpu L4 -DeployMode bundle -DistUrl https://github.com/God-Lion/sentinel/releases/download/v1.0.0/sentinel-colab-1.0.0.tar.gz
   .\colab.ps1 up -Session agent-pipline -Gpu A100 -HighMem
   .\colab.ps1 up -Session agent-pipline -Gpu A100 -HighMem -LlmBackend vllm-litellm
   .\colab.ps1 setup -Session agent-pipline
@@ -69,7 +69,7 @@ param(
   [string]$DistUrl = '',
   [string]$DistSha256 = '',
   [string]$CurrentLink = '/content/current',
-  [string]$RepoDir = '/content/agent_pipline',
+  [string]$RepoDir = '/content/sentinel',
   [int]$UiPort = 5173,
   [int]$ApiPort = 8787
 )
@@ -95,7 +95,7 @@ function Invoke-RemoteBash {
 function Get-RepoCloneLine {
   $shPath = Join-Path $PSScriptRoot 'colab.sh'
   if (Test-Path $shPath) {
-    $match = Select-String -Path $shPath -Pattern 'git clone .*agent_pipline' | Select-Object -First 1
+    $match = Select-String -Path $shPath -Pattern 'git clone .*sentinel' | Select-Object -First 1
     if ($match) { return $match.Line.Trim() }
   }
   throw "Could not read agent_pipline git clone line from colab.sh."

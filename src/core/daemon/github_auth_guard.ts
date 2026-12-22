@@ -97,7 +97,7 @@ export function resolveGhHostsPath(homeDir: string, env: NodeJS.ProcessEnv): str
 }
 
 export function resolveDriveSecretsDir(env: NodeJS.ProcessEnv, explicit?: string): string {
-  return explicit ?? env.PIPELINE_DRIVE_SECRETS_DIR?.trim() ?? path.join(DEFAULT_DRIVE_ROOT, 'agent_pipline_secrets');
+  return explicit ?? env.PIPELINE_DRIVE_SECRETS_DIR?.trim() ?? path.join(DEFAULT_DRIVE_ROOT, 'sentinel_secrets');
 }
 
 function resolveEnvToken(env: NodeJS.ProcessEnv): string | undefined {

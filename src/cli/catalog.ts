@@ -190,7 +190,7 @@ export function formatHelp(commandFilter?: string): string {
   }
 
   const lines = [
-    `agentp v${CLI_VERSION} — Unified Control-Plane CLI for agent_pipline`,
+    `agentp v${CLI_VERSION} — Unified Control-Plane CLI for sentinel`,
     '',
     'Usage: agentp <command> [options]',
     '',

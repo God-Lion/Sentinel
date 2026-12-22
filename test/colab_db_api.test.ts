@@ -79,7 +79,7 @@ function createFakeApiContext(method: string, pathnameAndQuery: string, body?: u
 
 const SAMPLE_REPORT: ColabDbParsedReport = {
   pulled_at: '2026-12-20T15:00:00+00:00',
-  source: '/content/agent_pipline/db',
+  source: '/content/sentinel/db',
   totals: { databases_found: 1, exported: 1, integrity_ok: 1, with_errors: 0, total_rows: 12 },
   databases: [
     {
