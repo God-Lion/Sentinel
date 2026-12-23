@@ -589,7 +589,7 @@ export class SerafortConnectorClient implements ISerafortConnector {
       this.tombstoneApproval(
         approvalId,
         event.status,
-        staged?.approval.callFingerprint ?? 'sha256:unknown',
+        staged?.approval.callFingerprint ?? '0'.repeat(64),
         event.reason
       );
       if (event.status === 'DENIED') this.recordDenial();
@@ -758,14 +758,15 @@ export class SerafortConnectorClient implements ISerafortConnector {
 
     const base = this.config.baseUrl.replace(/\/+$/, '');
     const normalizedPath = pathAndQuery.startsWith('/') ? pathAndQuery : `/${pathAndQuery}`;
+    const parsedBody = body !== undefined ? JSON.parse(body) : {};
     const headers = buildSignedHeaders({
       token: cred.token,
       agentDid: cred.agentDid,
-      signingSecret: cred.signingSecret,
+      privateJwk: cred.privateJwk,
       tenantId: this.config.tenantId,
       method,
       pathAndQuery: normalizedPath,
-      body: body ?? '',
+      body: parsedBody,
       timestampMs: this.now(),
       pipelineClientTag: this.config.pipelineClientTag,
     });

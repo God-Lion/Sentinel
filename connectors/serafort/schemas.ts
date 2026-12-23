@@ -26,7 +26,9 @@ export const SERAFORT_CONTAINMENT_MAX_RATE_LIMITS = 20 as const;
 
 const NONCE_RE = /^[A-Za-z0-9_-]{16,64}$/;
 const DID_KEY_RE = /^did:key:z[1-9A-HJ-NP-Za-km-z]+$/;
-const SHA256_PREFIXED_RE = /^sha256:[a-f0-9]{64}$/;
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+const ED25519_SIG_RE = /^[A-Za-z0-9_-]{86}$/;
+const TIMESTAMP_MS_RE = /^\d{10,16}$/;
 const ISO_DATETIME_SCHEMA = z.string().datetime({ offset: true });
 
 // ============================================================================
@@ -48,10 +50,19 @@ export const SerafortDidKeySchema = z
   .string()
   .regex(DID_KEY_RE, 'agentDid must be a valid did:key identifier (did:key:z...)');
 
+export const Ed25519PrivateJwkSchema = z.object({
+  kty: z.literal('OKP'),
+  crv: z.literal('Ed25519'),
+  d: z.string().min(32),
+  x: z.string().min(32),
+});
+export type Ed25519PrivateJwk = z.infer<typeof Ed25519PrivateJwkSchema>;
+
 export const SerafortCredentialConfigSchema = z.object({
   token: z.string().min(16),
   agentDid: SerafortDidKeySchema,
-  signingSecret: z.string().min(16),
+  /** In-memory/env Ed25519 private JWK bound to `agentDid` (never persisted to disk state stores). */
+  privateJwk: Ed25519PrivateJwkSchema,
 });
 
 export const SerafortObserverCredentialSchema = SerafortCredentialConfigSchema.extend({
@@ -85,9 +96,9 @@ export type SerafortConnectorConfig = z.infer<typeof SerafortConnectorConfigSche
 
 export const SerafortSignedHeadersSchema = z.object({
   Authorization: z.string().regex(/^Bearer sft_agt_(?:ro|gated)_[A-Za-z0-9._-]{8,}$/),
-  'x-serafort-timestamp': z.string().regex(/^\d{13}$/, 'Epoch milliseconds string'),
+  'x-serafort-timestamp': z.string().regex(TIMESTAMP_MS_RE, 'Epoch milliseconds string (10-16 digits)'),
   'x-serafort-nonce': z.string().regex(NONCE_RE, 'Nonce must match [A-Za-z0-9_-]{16,64}'),
-  'x-serafort-signature': z.string().regex(/^serafort-mcp-sig-v1:[A-Za-z0-9+/=_-]{32,}$/),
+  'x-serafort-signature': z.string().regex(ED25519_SIG_RE, 'Ed25519 base64url signature (86 chars)'),
   'X-Tenant-Id': z.string().min(1).max(128),
   'x-pipeline-client': z.string().min(1).max(64).optional(),
 });
@@ -99,7 +110,7 @@ export type SerafortSignedHeaders = z.infer<typeof SerafortSignedHeadersSchema>;
 
 export const BlastRadiusRefSchema = z.object({
   simulationId: z.string().regex(/^sim_[A-Za-z0-9_-]+$/, 'simulationId must start with "sim_"'),
-  proposalDigest: z.string().regex(SHA256_PREFIXED_RE, 'proposalDigest must be sha256:<64-hex>'),
+  proposalDigest: z.string().regex(SHA256_HEX_RE, 'proposalDigest must be raw lowercase 64-char sha256 hex'),
   windowDays: z.number().int().min(1).max(365),
   approximate: z.boolean(),
   expiresAt: ISO_DATETIME_SCHEMA,
@@ -150,7 +161,7 @@ export type ApprovalStatus = z.infer<typeof ApprovalStatusSchema>;
 export const ApprovalAccepted202Schema = z.object({
   approvalId: z.string().regex(/^apr_[A-Za-z0-9_-]+$/),
   changesetId: z.string().regex(/^chg_[A-Za-z0-9_-]+$/),
-  callFingerprint: z.string().regex(SHA256_PREFIXED_RE),
+  callFingerprint: z.string().regex(SHA256_HEX_RE),
   expiresAt: ISO_DATETIME_SCHEMA,
   streamUrl: z.string().min(1),
 });
@@ -169,7 +180,7 @@ export type ApprovalDecisionEvent = z.infer<typeof ApprovalDecisionEventSchema>;
 export const ApprovalReplayArgsSchema = z.object({
   _approvalId: z.string().regex(/^apr_[A-Za-z0-9_-]+$/),
   changesetId: z.string().regex(/^chg_[A-Za-z0-9_-]+$/),
-  callFingerprint: z.string().regex(SHA256_PREFIXED_RE),
+  callFingerprint: z.string().regex(SHA256_HEX_RE),
   tool: z.string().min(1),
   args: z.record(z.string(), z.unknown()),
 });

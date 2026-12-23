@@ -27,13 +27,14 @@ describe('Connector Marketplace (External Lego Architecture)', () => {
     const discovered = marketplace.discover();
     const ids = discovered.map((e) => e.manifest.id).sort();
 
-    expect(ids).toEqual(['cloud-workspace', 'composio', 'google-sheets', 'serafort']);
+    expect(ids).toEqual(['arelis', 'cloud-workspace', 'composio', 'google-sheets', 'serafort']);
     expect(marketplace.search('iam').map((m) => m.id)).toContain('serafort');
+    expect(marketplace.search('jobs').map((m) => m.id)).toContain('arelis');
     expect(marketplace.search('spreadsheets').map((m) => m.id)).toContain('google-sheets');
     expect(marketplace.search('saas').map((m) => m.id)).toContain('composio');
 
     // Trust tiers honestly separate governed connectors from community/experimental ones
-    expect(marketplace.filterByTrustTier('governed').map((m) => m.id)).toEqual(['serafort']);
+    expect(marketplace.filterByTrustTier('governed').map((m) => m.id).sort()).toEqual(['arelis','serafort']);
     expect(marketplace.filterByTrustTier('community').map((m) => m.id)).toEqual(['composio']);
     expect(marketplace.filterByTrustTier('experimental').map((m) => m.id).sort()).toEqual([
       'cloud-workspace',
@@ -60,8 +61,13 @@ describe('Connector Marketplace (External Lego Architecture)', () => {
         tenantId: 'arelis',
         observer: {
           token: 'sft_agt_ro_1234567890abcdef',
-          agentDid: 'did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH',
-          signingSecret: 'observer-secret-key-0123456789abcdef',
+          agentDid: 'did:key:z6MkuNYMHw7Exp3ULQaBKTB8sFfey9rxycutDXxvyuEevDGX',
+          privateJwk: {
+            kty: 'OKP',
+            crv: 'Ed25519',
+            d: 'h_pXpIGa4CHQNww9fvE5GPZxHlmNEgQC2AvR8wGcfLc',
+            x: '3anWEPh3--eyo3EebfH_zkpPs5nTIoe6cWWlsUtPS-w',
+          },
         },
       },
       autoMount: true,

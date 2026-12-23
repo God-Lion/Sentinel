@@ -1,0 +1,204 @@
+{
+  "version": 1,
+  "suite": "serafort-mcp-sig-v1",
+  "notes": [
+    "Ed25519 did:key signatures only (no HMAC signingSecret).",
+    "Message is 8 newline-delimited fields: version, did, tokenHash, timestampMs, nonce, METHOD, pathAndQuery, bodyHash.",
+    "tokenHash = sha256hex(rawToken). bodyHash = sha256hex(canonical(body ?? {})).",
+    "canonical() = recursive key-sort; undefined omitted (undefined array element -> null) — must match agent-service canonical_json.ts and mcp-server canonical.mjs.",
+    "Digest encoding = raw lowercase hex sha256 (64 chars), no 'sha256:' prefix.",
+    "pathAndQuery is exact (includes query); server verifies request.url(true).",
+    "Skew: abs(now - timestampMs) > 60000 => 401; == 60000 => PASS.",
+    "Replay/stateful checks require Redis SET NX EX 150 (nonceKey = agent:sig:sha256(did:nonce)); not assertable by pure crypto verify."
+  ],
+  "signing": {
+    "algorithm": "Ed25519",
+    "messageVersion": "serafort-mcp-sig-v1",
+    "skewMs": 60000,
+    "nonceTtlSeconds": 150,
+    "noncePattern": "^[A-Za-z0-9_-]{16,64}$",
+    "timestampPattern": "^[0-9]{10,16}$",
+    "input": {
+      "agentDid": "did:key:z6MkuNYMHw7Exp3ULQaBKTB8sFfey9rxycutDXxvyuEevDGX",
+      "rawToken": "sft_agt_gated_golden_vector_token_001",
+      "tokenHash": "c64ae4d835fd38135461fdc47e5cd71cc436e2e2f8a039571724bdc9707e0b12",
+      "timestampMs": 1797974400000,
+      "nonce": "golden_nonce_0123456789abcdef",
+      "method": "POST",
+      "pathAndQuery": "/api/v1/mcp/tools/call?tenant=arelis",
+      "body": {
+        "tool": "policy.apply_prod",
+        "intent": "policy.apply_prod",
+        "params": {
+          "policyId": "pol_1",
+          "blastRadiusRef": {
+            "simulationId": "sim_golden_001",
+            "proposalDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "windowDays": 14,
+            "approximate": false,
+            "expiresAt": "2026-12-23T00:00:00.000Z"
+          }
+        }
+      }
+    },
+    "publicJwk": {
+      "kty": "OKP",
+      "crv": "Ed25519",
+      "x": "3anWEPh3--eyo3EebfH_zkpPs5nTIoe6cWWlsUtPS-w"
+    },
+    "privateJwk": {
+      "kty": "OKP",
+      "crv": "Ed25519",
+      "d": "h_pXpIGa4CHQNww9fvE5GPZxHlmNEgQC2AvR8wGcfLc",
+      "x": "3anWEPh3--eyo3EebfH_zkpPs5nTIoe6cWWlsUtPS-w"
+    },
+    "expected": {
+      "bodyCanonical": "{\"intent\":\"policy.apply_prod\",\"params\":{\"blastRadiusRef\":{\"approximate\":false,\"expiresAt\":\"2026-12-23T00:00:00.000Z\",\"proposalDigest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"simulationId\":\"sim_golden_001\",\"windowDays\":14},\"policyId\":\"pol_1\"},\"tool\":\"policy.apply_prod\"}",
+      "bodyHash": "b607de96140b1cdbeabc1a39dc7f568d926dd7ac424f996674409b25163099ab",
+      "canonicalMessage": "serafort-mcp-sig-v1\ndid:key:z6MkuNYMHw7Exp3ULQaBKTB8sFfey9rxycutDXxvyuEevDGX\nc64ae4d835fd38135461fdc47e5cd71cc436e2e2f8a039571724bdc9707e0b12\n1797974400000\ngolden_nonce_0123456789abcdef\nPOST\n/api/v1/mcp/tools/call?tenant=arelis\nb607de96140b1cdbeabc1a39dc7f568d926dd7ac424f996674409b25163099ab",
+      "signatureBase64Url": "z6-6aZzrmqLo9PljbfLDq0cOuwya_KNxoiryKnEtDj-4RIos2Hr2cgqlKIwp39n4Z8uKaERCmWU94hsihBuTAQ"
+    },
+    "negativeStateless": [
+      {
+        "name": "query-added",
+        "mutate": {
+          "pathAndQuery": "/api/v1/mcp/tools/call?tenant=arelis&x=1"
+        },
+        "expectStatus": 401
+      },
+      {
+        "name": "query-changed",
+        "mutate": {
+          "pathAndQuery": "/api/v1/mcp/tools/call?tenant=other"
+        },
+        "expectStatus": 401
+      },
+      {
+        "name": "query-dropped",
+        "mutate": {
+          "pathAndQuery": "/api/v1/mcp/tools/call"
+        },
+        "expectStatus": 401
+      },
+      {
+        "name": "method-changed",
+        "mutate": {
+          "method": "GET"
+        },
+        "expectStatus": 401
+      },
+      {
+        "name": "body-tampered",
+        "mutate": {
+          "body": {
+            "tool": "policy.apply_prod",
+            "intent": "policy.apply_prod",
+            "params": {
+              "policyId": "pol_2"
+            }
+          }
+        },
+        "expectStatus": 401
+      },
+      {
+        "name": "token-changed",
+        "mutate": {
+          "rawToken": "sft_agt_gated_other_token_99999999"
+        },
+        "expectStatus": 401
+      },
+      {
+        "name": "wrong-did-key",
+        "mutate": {
+          "agentDid": "did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH"
+        },
+        "expectStatus": 401
+      },
+      {
+        "name": "stale-beyond-skew",
+        "mutate": {
+          "timestampMs": 1797974339999,
+          "nowMs": 1797974400000
+        },
+        "expectStatus": 401,
+        "note": "now-ts = 60001ms"
+      },
+      {
+        "name": "future-beyond-skew",
+        "mutate": {
+          "timestampMs": 1797974460001,
+          "nowMs": 1797974400000
+        },
+        "expectStatus": 401,
+        "note": "ts-now = 60001ms"
+      },
+      {
+        "name": "malformed-nonce-short",
+        "mutate": {
+          "nonce": "short"
+        },
+        "expectStatus": 401
+      },
+      {
+        "name": "malformed-sig",
+        "mutate": {
+          "signatureBase64Url": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        },
+        "expectStatus": 401
+      }
+    ],
+    "positiveSkewBoundary": [
+      {
+        "name": "stale-at-boundary",
+        "timestampMs": 1797974340000,
+        "nowMs": 1797974400000,
+        "expectStatus": 200,
+        "signatureBase64Url": "apiMAfH09F3vEkUhSTicgK5vdTK5koA49R3pbcwZc9JdcPIMs4aRqduJD8Q2vFu56dLxol-YGWR-LSJ7LxHoAA",
+        "canonicalMessage": "serafort-mcp-sig-v1\ndid:key:z6MkuNYMHw7Exp3ULQaBKTB8sFfey9rxycutDXxvyuEevDGX\nc64ae4d835fd38135461fdc47e5cd71cc436e2e2f8a039571724bdc9707e0b12\n1797974340000\ngolden_nonce_0123456789abcdef\nPOST\n/api/v1/mcp/tools/call?tenant=arelis\nb607de96140b1cdbeabc1a39dc7f568d926dd7ac424f996674409b25163099ab"
+      },
+      {
+        "name": "future-at-boundary",
+        "timestampMs": 1797974460000,
+        "nowMs": 1797974400000,
+        "expectStatus": 200,
+        "signatureBase64Url": "tKxyOGRJIYLQjSMfHV6uRqKvRg-yfJTvtifpabF2SCRluaMbd43mSMKGoUBjH94ISL4h2Jm2RGe4q95JvS5rDg",
+        "canonicalMessage": "serafort-mcp-sig-v1\ndid:key:z6MkuNYMHw7Exp3ULQaBKTB8sFfey9rxycutDXxvyuEevDGX\nc64ae4d835fd38135461fdc47e5cd71cc436e2e2f8a039571724bdc9707e0b12\n1797974460000\ngolden_nonce_0123456789abcdef\nPOST\n/api/v1/mcp/tools/call?tenant=arelis\nb607de96140b1cdbeabc1a39dc7f568d926dd7ac424f996674409b25163099ab"
+      }
+    ],
+    "negativeStateful": [
+      {
+        "name": "nonce-replay",
+        "expectStatus": 401,
+        "note": "same did+nonce twice => second Redis SET NX fails; assert via agent_signing functional/Redis-backed test only"
+      }
+    ]
+  },
+  "digests": {
+    "proposal": {
+      "zKey": 2,
+      "aKey": 1,
+      "nested": {
+        "b": true,
+        "a": false
+      }
+    },
+    "proposalCanonical": "{\"aKey\":1,\"nested\":{\"a\":false,\"b\":true},\"zKey\":2}",
+    "proposalDigestHex": "40c513bbe979a308e6126ea36172c97e00e2d18c39dc9e0acc89834c6517264d",
+    "callFingerprintInput": {
+      "tool": "policy.apply_prod",
+      "args": {
+        "policyId": "pol_1",
+        "proposal": {
+          "zKey": 2,
+          "aKey": 1,
+          "nested": {
+            "b": true,
+            "a": false
+          }
+        }
+      }
+    },
+    "callFingerprintHex": "11c88469d517b708f0448cf746ab48ef3a1b50d22293ce82ecddf553619f2268",
+    "approvalBinding": "Replay must bind identical tool+canonical(args minus _approvalId) + proposalDigest; mutated args or digest => refuse (fail closed)."
+  }
+}

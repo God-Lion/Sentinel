@@ -1,8 +1,13 @@
 /**
- * Canonical Request Signing & Fingerprinting for `serafort-mcp-sig-v1`.
+ * Canonical Ed25519 `did:key` Request Signing & Fingerprinting for `serafort-mcp-sig-v1`.
  *
- * Signs: version, did:key, sha256(token), timestamp, nonce, method, path+query, sha256(body).
- * Enforces ±60 s clock skew (`SERAFORT_SIGNATURE_SKEW_MS`) and strict nonce formatting.
+ * Byte-for-byte parity with:
+ *   - `SeraFort/serafort-auth-service/packages/agent-service/src/services/agents/request_signature.ts`
+ *   - `SeraFort/serafort-auth-service/packages/agent-service/src/services/agents/canonical_json.ts`
+ *   - `SeraFort/serafort-auth-service/packages/mcp-server/src/signing.mjs`
+ *
+ * Message format (8 newline-delimited fields):
+ *   serafort-mcp-sig-v1\n<did>\n<sha256hex(rawToken)>\n<timestampMs>\n<nonce>\n<METHOD>\n<pathAndQuery>\n<sha256hex(canonical(body ?? {}))>
  *
  * IMPORTANT SECURITY BOUNDARY:
  * Client-side signing, skew, and fingerprint checks prevent accidental/malformed requests
@@ -12,22 +17,43 @@
  *   - Token-bound `proposalDigest` freshness
  *   - Passkey / Slack HITL approval verification & single-use consumption
  */
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import {
+  createHash,
+  createPrivateKey,
+  createPublicKey,
+  randomBytes,
+  sign,
+  verify,
+} from 'node:crypto';
 import {
   SERAFORT_SIGNATURE_SKEW_MS,
   SERAFORT_SIGNATURE_VERSION,
+  type Ed25519PrivateJwk,
   type SerafortSignedHeaders,
 } from './schemas.js';
+
+const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+const DID_KEY_PREFIX = 'did:key:z';
+const NONCE_RE = /^[A-Za-z0-9_-]{16,64}$/;
+const SIGNATURE_RE = /^[A-Za-z0-9_-]{86}$/;
+const TIMESTAMP_RE = /^\d{10,16}$/;
+
+export interface Ed25519PublicJwk {
+  kty: 'OKP';
+  crv: 'Ed25519';
+  x: string;
+}
 
 export interface CanonicalSigningInput {
   agentDid: string;
   token: string;
-  timestampMs: number;
+  timestampMs: number | string;
   nonce: string;
   method: string;
   /** Exact path + query string (e.g. "/api/v1/mcp/tools/call?tenant=arelis") */
   pathAndQuery: string;
-  body: string;
+  /** Request body object (or undefined for GET/empty body -> canonicalized as `{}`). */
+  body?: unknown;
 }
 
 export function sha256Hex(value: string): string {
@@ -38,31 +64,75 @@ export function generateNonce(byteLength = 24): string {
   return randomBytes(byteLength).toString('base64url');
 }
 
+function base58btcDecode(text: string): Uint8Array | null {
+  let zeros = 0;
+  while (zeros < text.length && text[zeros] === '1') zeros++;
+  let n = 0n;
+  for (const ch of text) {
+    const digit = BASE58_ALPHABET.indexOf(ch);
+    if (digit < 0) return null;
+    n = n * 58n + BigInt(digit);
+  }
+  const bytes: number[] = [];
+  while (n > 0n) {
+    bytes.unshift(Number(n & 0xffn));
+    n >>= 8n;
+  }
+  return Uint8Array.from([...new Array(zeros).fill(0), ...bytes]);
+}
+
+/** Decodes an Ed25519 `did:key:z...` into its OKP Ed25519 public JWK, or null if malformed. */
+export function ed25519JwkFromDidKey(did: unknown): Ed25519PublicJwk | null {
+  if (typeof did !== 'string' || did.length > 100 || !did.startsWith(DID_KEY_PREFIX)) return null;
+  const bytes = base58btcDecode(did.slice(DID_KEY_PREFIX.length));
+  if (!bytes || bytes.length !== 34 || bytes[0] !== 0xed || bytes[1] !== 0x01) return null;
+  return { kty: 'OKP', crv: 'Ed25519', x: Buffer.from(bytes.slice(2)).toString('base64url') };
+}
+
+/** Encodes a raw 32-byte Ed25519 public key into a `did:key:z...` identifier. */
+export function didKeyFromEd25519PublicKey(publicKey: Uint8Array): string {
+  if (publicKey.length !== 32) throw new Error('An Ed25519 public key must be 32 bytes.');
+  const bytes = Uint8Array.from([0xed, 0x01, ...publicKey]);
+  let n = 0n;
+  for (const b of bytes) n = (n << 8n) | BigInt(b);
+  let out = '';
+  while (n > 0n) {
+    out = BASE58_ALPHABET[Number(n % 58n)] + out;
+    n /= 58n;
+  }
+  return DID_KEY_PREFIX + out;
+}
+
 /**
- * Deterministic JSON serialization with recursively sorted object keys
- * so `callFingerprint` and `proposalDigest` are invariant to key insertion order.
+ * Deterministic canonical JSON matching `agent-service/.../canonical_json.ts` and `mcp-server/src/canonical.mjs`:
+ * - Recursive object key sort (UTF-16 codepoint order)
+ * - `undefined` object properties omitted
+ * - `undefined` array elements normalized to `null`
  */
 export function canonicalJson(value: unknown): string {
-  if (value === null || typeof value !== 'object') {
-    return JSON.stringify(value);
-  }
-  if (Array.isArray(value)) {
-    return `[${value.map((item) => canonicalJson(item)).join(',')}]`;
-  }
-  const entries = Object.entries(value as Record<string, unknown>)
-    .filter(([, v]) => v !== undefined)
-    .sort(([a], [b]) => a.localeCompare(b));
-  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(',')}}`;
+  const walk = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(walk);
+    if (v && typeof v === 'object') {
+      return Object.fromEntries(
+        Object.entries(v as Record<string, unknown>)
+          .filter(([, val]) => val !== undefined)
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+          .map(([k, val]) => [k, walk(val)])
+      );
+    }
+    return v ?? null;
+  };
+  return JSON.stringify(walk(value));
 }
 
-/** Computes `sha256:<hex>` digest over a proposal or tool call. */
+/** Computes raw lowercase 64-char SHA-256 hex over a canonicalized proposal (matches gateway `digest()`). */
 export function computeProposalDigest(proposal: unknown): string {
-  return `sha256:${sha256Hex(canonicalJson(proposal))}`;
+  return sha256Hex(canonicalJson(proposal));
 }
 
 /**
- * Computes the deterministic call fingerprint used to bind a `202` approval
- * to the exact tool name + arguments (excluding `_approvalId`).
+ * Computes the deterministic raw lowercase 64-char SHA-256 call fingerprint
+ * binding a `202` approval to the exact tool name + arguments (excluding `_approvalId`).
  */
 export function computeCallFingerprint(toolName: string, args: Record<string, unknown>): string {
   const sanitized: Record<string, unknown> = {};
@@ -70,11 +140,11 @@ export function computeCallFingerprint(toolName: string, args: Record<string, un
     if (k === '_approvalId') continue;
     sanitized[k] = v;
   }
-  return `sha256:${sha256Hex(canonicalJson({ tool: toolName, args: sanitized }))}`;
+  return sha256Hex(canonicalJson({ tool: toolName, args: sanitized }));
 }
 
 /**
- * Builds the canonical newline-delimited signing payload for `serafort-mcp-sig-v1`.
+ * Builds the 8-field newline-delimited canonical signing message for `serafort-mcp-sig-v1`.
  */
 export function buildCanonicalSigningPayload(input: CanonicalSigningInput): string {
   return [
@@ -85,37 +155,36 @@ export function buildCanonicalSigningPayload(input: CanonicalSigningInput): stri
     input.nonce,
     input.method.toUpperCase(),
     input.pathAndQuery,
-    sha256Hex(input.body),
+    sha256Hex(canonicalJson(input.body ?? {})),
   ].join('\n');
 }
 
 /**
- * Signs a canonical request payload using HMAC-SHA256 keyed by the credential's signing secret,
- * returning the prefixed `serafort-mcp-sig-v1:<base64url>` header value.
+ * Signs a canonical request message using the agent's Ed25519 private JWK,
+ * returning the 86-char base64url signature matching `x-serafort-signature`.
  */
-export function signCanonicalPayload(payload: string, signingSecret: string): string {
-  const mac = createHmac('sha256', signingSecret).update(payload, 'utf8').digest('base64url');
-  return `${SERAFORT_SIGNATURE_VERSION}:${mac}`;
+export function signCanonicalPayload(payload: string, privateJwk: Ed25519PrivateJwk): string {
+  const key = createPrivateKey({ key: privateJwk, format: 'jwk' });
+  return sign(null, Buffer.from(payload, 'utf8'), key).toString('base64url');
 }
 
 /**
- * Builds the complete set of signed headers for a Serafort connector request.
+ * Builds the complete set of Ed25519-signed headers for a Serafort connector request.
  */
 export function buildSignedHeaders(params: {
   token: string;
   agentDid: string;
-  signingSecret: string;
+  privateJwk: Ed25519PrivateJwk;
   tenantId: string;
   method: string;
   pathAndQuery: string;
-  body?: string;
+  body?: unknown;
   timestampMs?: number;
   nonce?: string;
   pipelineClientTag?: string;
 }): SerafortSignedHeaders {
   const timestampMs = params.timestampMs ?? Date.now();
   const nonce = params.nonce ?? generateNonce();
-  const body = params.body ?? '';
   const payload = buildCanonicalSigningPayload({
     agentDid: params.agentDid,
     token: params.token,
@@ -123,14 +192,14 @@ export function buildSignedHeaders(params: {
     nonce,
     method: params.method,
     pathAndQuery: params.pathAndQuery,
-    body,
+    body: params.body ?? {},
   });
 
   const headers: SerafortSignedHeaders = {
     Authorization: `Bearer ${params.token}`,
     'x-serafort-timestamp': String(timestampMs),
     'x-serafort-nonce': nonce,
-    'x-serafort-signature': signCanonicalPayload(payload, params.signingSecret),
+    'x-serafort-signature': signCanonicalPayload(payload, params.privateJwk),
     'X-Tenant-Id': params.tenantId,
   };
   if (params.pipelineClientTag) {
@@ -140,17 +209,17 @@ export function buildSignedHeaders(params: {
 }
 
 /**
- * Verifies a `serafort-mcp-sig-v1` signature, clock skew (±60 s), and optional nonce replay store.
- * Useful for both connector self-tests and gateway-side verification.
+ * Verifies an Ed25519 `serafort-mcp-sig-v1` signature against `expectedAgentDid`,
+ * enforcing ±60 s clock skew (`abs(now - ts) > maxSkewMs` fails; `== maxSkewMs` passes)
+ * and optional in-memory nonce replay tracking (for unit/contract testing).
  */
 export function verifySignedRequest(params: {
   headers: Record<string, string | undefined>;
   expectedToken: string;
   expectedAgentDid: string;
-  signingSecret: string;
   method: string;
   pathAndQuery: string;
-  body?: string;
+  body?: unknown;
   nowMs?: number;
   maxSkewMs?: number;
   seenNonces?: Set<string>;
@@ -166,76 +235,47 @@ export function verifySignedRequest(params: {
   if (!auth || auth !== `Bearer ${params.expectedToken}`) {
     return { ok: false, error: 'Unauthorized: token mismatch' };
   }
-  if (!tsRaw || !/^\d{13}$/.test(tsRaw)) {
+  const jwk = ed25519JwkFromDidKey(params.expectedAgentDid);
+  if (!jwk) {
+    return { ok: false, error: 'Invalid Ed25519 did:key' };
+  }
+  if (!tsRaw || !TIMESTAMP_RE.test(tsRaw)) {
     return { ok: false, error: 'Invalid x-serafort-timestamp' };
   }
   const ts = Number(tsRaw);
   if (Math.abs(nowMs - ts) > maxSkewMs) {
     return { ok: false, error: `Clock skew exceeded (${Math.abs(nowMs - ts)}ms > ${maxSkewMs}ms)` };
   }
-  if (!nonce || !/^[A-Za-z0-9_-]{16,64}$/.test(nonce)) {
+  if (!nonce || !NONCE_RE.test(nonce)) {
     return { ok: false, error: 'Invalid x-serafort-nonce format' };
   }
   if (params.seenNonces?.has(nonce)) {
     return { ok: false, error: 'Replay detected: nonce already used' };
   }
-  if (!sig) {
-    return { ok: false, error: 'Missing x-serafort-signature' };
+  if (!sig || !SIGNATURE_RE.test(sig)) {
+    return { ok: false, error: 'Invalid x-serafort-signature format' };
   }
 
   const expectedPayload = buildCanonicalSigningPayload({
     agentDid: params.expectedAgentDid,
     token: params.expectedToken,
-    timestampMs: ts,
+    timestampMs: tsRaw,
     nonce,
     method: params.method,
     pathAndQuery: params.pathAndQuery,
-    body: params.body ?? '',
+    body: params.body ?? {},
   });
-  const expectedSig = signCanonicalPayload(expectedPayload, params.signingSecret);
 
-  const a = Buffer.from(sig, 'utf8');
-  const b = Buffer.from(expectedSig, 'utf8');
-  if (a.length !== b.length || !timingSafeEqual(a, b)) {
+  const valid = verify(
+    null,
+    Buffer.from(expectedPayload, 'utf8'),
+    createPublicKey({ key: jwk, format: 'jwk' }),
+    Buffer.from(sig, 'base64url')
+  );
+  if (!valid) {
     return { ok: false, error: 'Signature verification failed' };
   }
 
   params.seenNonces?.add(nonce);
   return { ok: true };
 }
-
-/**
- * Shared golden contract test vector for cross-repo verification between
- * Sentinel (`connectors/serafort/signing.ts`) and Serafort's gateway (`serafort-auth-service`).
- * Both sides must produce identical canonical payload, signature, proposalDigest, and callFingerprint.
- */
-export const SERAFORT_CONTRACT_VECTORS = (() => {
-  const input: CanonicalSigningInput = {
-    agentDid: 'did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH',
-    token: 'sft_agt_ro_golden_vector_token_001',
-    timestampMs: 1_797_974_400_000,
-    nonce: 'golden_nonce_0123456789abcdef',
-    method: 'POST',
-    pathAndQuery: '/api/v1/mcp/tools/call?tenant=arelis',
-    body: '{"args":{"windowDays":14},"tool":"policy.simulate_blast_radius"}',
-  };
-  const signingSecret = 'golden-vector-signing-secret-0123456789';
-  const canonicalPayload = buildCanonicalSigningPayload(input);
-  const signature = signCanonicalPayload(canonicalPayload, signingSecret);
-  const proposal = { zKey: 2, aKey: 1, nested: { b: true, a: false } };
-  const proposalDigest = computeProposalDigest(proposal);
-  const callFingerprint = computeCallFingerprint('policy.apply_prod', {
-    policyId: 'pol_1',
-    proposal,
-    _approvalId: 'apr_ignored_in_fingerprint',
-  });
-  return {
-    input,
-    signingSecret,
-    canonicalPayload,
-    signature,
-    proposal,
-    proposalDigest,
-    callFingerprint,
-  } as const;
-})();

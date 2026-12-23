@@ -1,0 +1,19 @@
+{
+  "id": "arelis",
+  "name": "Arelis Scraper & Submission Connector",
+  "version": "1.0.0",
+  "abiVersion": "1.0.0",
+  "category": "jobs-automation",
+  "trustTier": "governed",
+  "description": "Fail-closed connector bridging Sentinel to Arelis. Tier 0/1 read+health polling with deduped triage; Tier 2/3 live submission gated by scoped worker token, C1/C2 staging attestations, and 202 + callFingerprint approval.",
+  "author": "Sentinel Marketplace",
+  "tags": ["arelis", "jobs", "scraping", "automation", "hitl", "worker-token"],
+  "entrypoint": "./index.ts",
+  "capabilities": {
+    "egressHosts": [],
+    "allowLoopback": true,
+    "requiredEnv": [],
+    "supportedTiers": ["tier-0", "tier-1", "tier-2", "tier-3"],
+    "supportsApprovalSuspension": true
+  }
+}
