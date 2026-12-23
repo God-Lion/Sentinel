@@ -91,15 +91,16 @@ describe('Operational repository tools & Zero-Trust code audit', () => {
       expect(buildRes.simulated).toBe(true);
     });
 
-    it('dispatches engineering tasks via runClaudeCodeEngineerTool', async () => {
+    it('reports BLOCKED when runClaudeCodeEngineerTool cannot reach Claude Code in tests', async () => {
       const claudeRes = await invokeTool(runClaudeCodeEngineerTool, {
         prompt: 'Uncomment queue_provider in adonisrc.ts and bind Redis connection',
         subDirectory: 'Authentication',
         allowedTools: 'Read,Edit',
         maxTurns: 3,
       });
-      expect(claudeRes.status).toBe('COMPLETED');
-      expect(claudeRes.output).toBeDefined();
+      expect(claudeRes.status).toBe('BLOCKED');
+      expect(claudeRes.simulated).toBe(true);
+      expect(claudeRes.error).toMatch(/Claude Code is unavailable/);
     });
   });
 

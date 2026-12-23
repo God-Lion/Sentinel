@@ -9,12 +9,13 @@
  * The principal is the one in the Context, which only the assistant sets (and seals, see `seal.ts`); no agent can supply its own.
  * The result also says what the request must carry from here on: the profile's classification, and an approval for sensitive work.
  */
+import { evaluateTierGate } from './department.js';
 import type { RegistryEntry } from './registry.js';
-import type { A2APrincipal, DataClassification } from './types.js';
+import type { A2AConstraints, A2APrincipal, DataClassification } from './types.js';
 
 export type AccessDecision =
   | { allowed: true; classification: DataClassification; requireApproval: boolean }
-  | { allowed: false; reason: string; rule: 'roles' | 'attributes' | 'ungated' };
+  | { allowed: false; reason: string; rule: 'roles' | 'attributes' | 'ungated' | 'tier_gate' | 'cross_department' };
 
 const RANK: Record<DataClassification, number> = { public: 0, internal: 1, confidential: 2 };
 
@@ -31,9 +32,11 @@ export interface AccessRequest {
   classification: DataClassification;
   /** Whether the profile has a human checkpoint of its own. */
   profileHasGate: boolean;
+  /** Optional task constraints used to evaluate requested capability tiers. */
+  constraints?: Pick<A2AConstraints, 'requested_tier' | 'require_approval'>;
 }
 
-export function evaluateAccess({ principal, entry, classification, profileHasGate }: AccessRequest): AccessDecision {
+export function evaluateAccess({ principal, entry, classification, profileHasGate, constraints }: AccessRequest): AccessDecision {
   const { access } = entry;
 
   if (access.required_roles.length > 0 && !access.required_roles.some((role) => principal.roles.includes(role))) {
@@ -52,6 +55,11 @@ export function evaluateAccess({ principal, entry, classification, profileHasGat
       rule: 'ungated',
       reason: `${entry.id} handles sensitive work and has no human checkpoint of its own, and no role of yours is allowed to reach it without one.`,
     };
+  }
+
+  const tierDecision = evaluateTierGate({ principal, constraints, entry, profileHasGate });
+  if (!tierDecision.allowed) {
+    return { allowed: false, rule: tierDecision.rule, reason: tierDecision.reason };
   }
 
   return { allowed: true, classification: maxClassification(classification, access.classification), requireApproval: access.sensitive };

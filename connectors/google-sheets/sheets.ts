@@ -12,6 +12,34 @@ export interface SheetCellMatrix {
   range: string;
 }
 
+export interface AppendRowsOptions {
+  valueInputOption?: 'RAW' | 'USER_ENTERED';
+  insertDataOption?: 'INSERT_ROWS' | 'OVERWRITE';
+}
+
+export interface AppendRowsResult {
+  success: boolean;
+  appendedRows: number;
+  updatedRange?: string;
+}
+
+/**
+ * Formats an A1-notation range, quoting sheet names containing spaces or special characters.
+ */
+export function formatSheetRange(sheetName: string, cellRange?: string): string {
+  const trimmed = sheetName.trim();
+  if (!trimmed) {
+    throw new Error('Sheet name must not be empty');
+  }
+  const alreadyQuoted = trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2;
+  const formatted = alreadyQuoted
+    ? trimmed
+    : /[^A-Za-z0-9_]/.test(trimmed)
+    ? `'${trimmed.replace(/'/g, "''")}'`
+    : trimmed;
+  return cellRange ? `${formatted}!${cellRange}` : formatted;
+}
+
 export class GoogleSheetsHelper {
   private readonly composio: ComposioClient;
 
@@ -58,11 +86,55 @@ export class GoogleSheetsHelper {
   }
 
   /**
-   * Appends one or more rows to a sheet.
+   * Appends one or more rows to the end of a sheet table using true append semantics
+   * (`GOOGLE_SHEETS_APPEND_VALUES` with `INSERT_ROWS`), never overwriting row 1.
    */
-  async appendRow(spreadsheetId: string, sheetName: string, row: unknown[]): Promise<{ success: boolean }> {
-    const range = `${sheetName}!A1`;
-    return this.updateRange(spreadsheetId, range, [row]);
+  async appendRows(
+    spreadsheetId: string,
+    sheetName: string,
+    rows: unknown[][],
+    options: AppendRowsOptions = {}
+  ): Promise<AppendRowsResult> {
+    const id = spreadsheetId.trim();
+    if (!id) {
+      throw new Error('Spreadsheet ID must not be empty');
+    }
+    const range = formatSheetRange(sheetName, 'A1');
+    if (rows.length === 0) {
+      return { success: true, appendedRows: 0 };
+    }
+
+    const result = await this.composio.executeAction('GOOGLE_SHEETS_APPEND_VALUES', {
+      spreadsheetId: id,
+      range,
+      values: rows,
+      valueInputOption: options.valueInputOption ?? 'USER_ENTERED',
+      insertDataOption: options.insertDataOption ?? 'INSERT_ROWS',
+    });
+
+    if (!result.success) {
+      throw new Error(`Failed to append rows to sheet ${range}: ${result.error}`);
+    }
+
+    const data = result.data as any;
+    const updatedRange = (data?.updates?.updatedRange ?? data?.updatedRange) as string | undefined;
+    return {
+      success: true,
+      appendedRows: rows.length,
+      ...(updatedRange ? { updatedRange } : {}),
+    };
+  }
+
+  /**
+   * Appends a single row to a sheet using true append semantics.
+   */
+  async appendRow(
+    spreadsheetId: string,
+    sheetName: string,
+    row: unknown[],
+    options?: AppendRowsOptions
+  ): Promise<AppendRowsResult> {
+    return this.appendRows(spreadsheetId, sheetName, [row], options);
   }
 }
 

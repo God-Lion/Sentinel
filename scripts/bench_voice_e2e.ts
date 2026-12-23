@@ -24,6 +24,8 @@ import { ChannelGateway, WebAdapter } from '../src/core/channels/index.js';
 import { classifierFromEnv } from '../src/core/channels/intent_classifier.js';
 import { ChatStore, useChatStore } from '../src/core/chat/store.js';
 import { MIC_SAMPLE_RATE } from '../src/core/voice/audio.js';
+import { AdaptiveFullDuplexVad } from '../src/core/voice/adaptive_vad.js';
+import { EnergyVad } from '../src/core/voice/vad.js';
 import type { VoiceEngines } from '../src/core/voice/engines.js';
 import { VOICE_WS_PATH, attachVoiceSocket } from '../src/core/voice/ws.js';
 import { getDbDir } from '../src/core/utils/sqlite_file.js';
@@ -32,6 +34,143 @@ try {
   process.loadEnvFile('.env');
 } catch {
   // no .env: the defaults
+}
+
+const makeTone = (ms: number, amp = 0.25, freq = 220): Buffer => {
+  const n = Math.round((ms / 1000) * MIC_SAMPLE_RATE);
+  const out = Buffer.alloc(n * 2);
+  for (let i = 0; i < n; i++) out.writeInt16LE(Math.round(Math.sin((2 * Math.PI * freq * i) / MIC_SAMPLE_RATE) * amp * 32767), i * 2);
+  return out;
+};
+const makeQuiet = (ms: number, noiseAmp = 0): Buffer => {
+  const n = Math.round((ms / 1000) * MIC_SAMPLE_RATE);
+  const out = Buffer.alloc(n * 2);
+  if (noiseAmp > 0) {
+    for (let i = 0; i < n; i++) {
+      const sample = Math.sin(i * 12.9898) * noiseAmp;
+      out.writeInt16LE(Math.round(sample * 32767), i * 2);
+    }
+  }
+  return out;
+};
+
+if (process.argv.includes('--synthetic')) {
+  interface SyntheticResult {
+    scenario: string;
+    staticMetric: string;
+    adaptiveMetric: string;
+    details: Record<string, number | string | boolean>;
+  }
+  const results: SyntheticResult[] = [];
+  const FRAME_BYTES = Math.round((20 / 1000) * MIC_SAMPLE_RATE) * 2;
+  const pushFrames = (
+    vad: { push(c: Buffer): Array<{ type: string; speechMs?: number }> },
+    buf: Buffer,
+    onFrame?: (offsetMs: number, evs: Array<{ type: string; speechMs?: number }>) => void,
+    startMs = 0
+  ) => {
+    const out: Array<{ atMs: number; type: string; speechMs?: number }> = [];
+    for (let off = 0; off < buf.length; off += FRAME_BYTES) {
+      const slice = buf.subarray(off, Math.min(buf.length, off + FRAME_BYTES));
+      const evs = vad.push(slice);
+      const atMs = startMs + ((off / FRAME_BYTES) + 1) * 20;
+      onFrame?.(atMs, evs);
+      for (const e of evs) out.push({ atMs, ...e });
+    }
+    return out;
+  };
+
+  // Scenario 1: short utterance turn-end latency
+  {
+    const sVad = new EnergyVad();
+    const aVad = new AdaptiveFullDuplexVad();
+    const sig = Buffer.concat([makeQuiet(200), makeTone(500, 0.22), makeQuiet(1200)]);
+    const sEnd = pushFrames(sVad, sig).find((e) => e.type === 'speech_end')?.atMs;
+    const aEnd = pushFrames(aVad, sig).find((e) => e.type === 'speech_end')?.atMs;
+    const sLat = sEnd !== undefined ? sEnd - 700 : -1;
+    const aLat = aEnd !== undefined ? aEnd - 700 : -1;
+    results.push({
+      scenario: '1. Short utterance turn-end latency',
+      staticMetric: `${sLat} ms`,
+      adaptiveMetric: `${aLat} ms`,
+      details: { staticLatencyMs: sLat, adaptiveLatencyMs: aLat },
+    });
+  }
+
+  // Scenario 2: intra-phrase natural pause retention (180 ms pause inside sentence)
+  {
+    const sVad = new EnergyVad();
+    const aVad = new AdaptiveFullDuplexVad();
+    const sig = Buffer.concat([makeQuiet(200), makeTone(400, 0.22), makeQuiet(180), makeTone(400, 0.22), makeQuiet(1200)]);
+    const sEnds = pushFrames(sVad, sig).filter((e) => e.type === 'speech_end').length;
+    const aEnds = pushFrames(aVad, sig).filter((e) => e.type === 'speech_end').length;
+    results.push({
+      scenario: '2. Intra-phrase natural pause retention',
+      staticMetric: `${sEnds} utterance(s)`,
+      adaptiveMetric: `${aEnds} utterance(s)`,
+      details: { staticUtterances: sEnds, adaptiveUtterances: aEnds },
+    });
+  }
+
+  // Scenario 3: TTS speaker echo rejection with AEC (must have 0 false-positive barge-ins)
+  {
+    const sVad = new EnergyVad();
+    const aVad = new AdaptiveFullDuplexVad();
+    sVad.setAgentSpeaking(true);
+    aVad.setAgentSpeaking(true);
+    const echo = makeTone(900, 0.14);
+    const sFp = pushFrames(sVad, echo).filter((e) => e.type === 'speech_start').length;
+    let aFp = 0;
+    for (let off = 0; off < echo.length; off += FRAME_BYTES) {
+      const slice = echo.subarray(off, Math.min(echo.length, off + FRAME_BYTES));
+      aVad.feedTtsReference(slice);
+      aFp += aVad.push(slice).filter((e) => e.type === 'speech_start').length;
+    }
+    const metrics = aVad.getMetrics();
+    results.push({
+      scenario: '3. TTS speaker echo rejection (AEC)',
+      staticMetric: `${sFp} false positive(s)`,
+      adaptiveMetric: `${aFp} false positive(s) (${metrics.echoSuppressedFrames} suppressed)`,
+      details: { staticFalsePositives: sFp, adaptiveFalsePositives: aFp, echoSuppressedFrames: metrics.echoSuppressedFrames },
+    });
+    if (aFp !== 0) {
+      console.error('Synthetic AEC benchmark failed: falsePositiveBargeIns =', aFp);
+      process.exit(1);
+    }
+  }
+
+  // Scenario 4: true user barge-in confirm latency + atomic buffer purge bytes
+  {
+    const sVad = new EnergyVad();
+    const aVad = new AdaptiveFullDuplexVad();
+    sVad.setAgentSpeaking(true);
+    aVad.setAgentSpeaking(true);
+    const ttsEcho = makeTone(800, 0.08);
+    const userBarge = makeTone(800, 0.35, 310);
+    const sStart = pushFrames(sVad, userBarge).find((e) => e.type === 'speech_start')?.atMs ?? -1;
+    let aStart = -1;
+    for (let off = 0; off < userBarge.length; off += FRAME_BYTES) {
+      aVad.feedTtsReference(ttsEcho.subarray(off, Math.min(ttsEcho.length, off + FRAME_BYTES)));
+      const evs = aVad.push(userBarge.subarray(off, Math.min(userBarge.length, off + FRAME_BYTES)));
+      if (aStart < 0 && evs.some((e) => e.type === 'speech_start')) aStart = ((off / FRAME_BYTES) + 1) * 20;
+    }
+    const purgedBytes = aVad.purgeBuffers();
+    results.push({
+      scenario: '4. True barge-in confirm + atomic purge',
+      staticMetric: `${sStart} ms`,
+      adaptiveMetric: `${aStart} ms (purged ${purgedBytes} B)`,
+      details: { staticConfirmMs: sStart, adaptiveConfirmMs: aStart, purgedBytes },
+    });
+  }
+
+  console.log('\nSynthetic VAD Benchmark (offline CI): Static EnergyVad vs AdaptiveFullDuplexVad');
+  console.log('Scenario'.padEnd(42), 'Static'.padEnd(22), 'Adaptive');
+  console.log('-'.repeat(96));
+  for (const row of results) {
+    console.log(row.scenario.padEnd(42), row.staticMetric.padEnd(22), row.adaptiveMetric);
+  }
+  console.log('\nJSON:', JSON.stringify({ mode: 'synthetic', ok: true, results }));
+  process.exit(0);
 }
 
 const source = process.argv[2] ?? process.env.PIPELINE_BOARD_DB?.trim() ?? join(getDbDir(), 'board.db');

@@ -220,7 +220,8 @@ describe('Human Reviewer Veto Gate - State Machine & Fail-Closed Invariants', ()
   it('fails closed in production when no approval signing secret is configured', () => {
     const env = { NODE_ENV: 'production' } as NodeJS.ProcessEnv;
     expect(() => approvalSigningSecretFromEnv(env)).toThrow(/PIPELINE_APPROVAL_SIGNING_SECRET/);
-    expect(approvalSigningSecretFromEnv({ ...env, PIPELINE_APPROVAL_SIGNING_SECRET: 'fixed' })).toBe('fixed');
+    expect(() => approvalSigningSecretFromEnv({ ...env, PIPELINE_APPROVAL_SIGNING_SECRET: 'fixed' })).toThrow(/at least 16/);
+    expect(approvalSigningSecretFromEnv({ ...env, PIPELINE_APPROVAL_SIGNING_SECRET: 'fixed-secret-16chars' })).toBe('fixed-secret-16chars');
   });
 
   it('fails closed to ABORTED on non-hex signature (wrong length)', () => {

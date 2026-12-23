@@ -177,6 +177,8 @@ export interface ApplyProposalOptions {
   note?: string;
   autoRestart?: boolean;
   skipQualityGate?: boolean;
+  /** Validate and commit inside a disposable Git worktree, merging via `--ff-only` when green. */
+  useWorktree?: boolean;
   provenance?: WriteProvenance;
 }
 

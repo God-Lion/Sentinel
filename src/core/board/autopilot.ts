@@ -34,9 +34,11 @@ import type { Alerts } from './alerts.js';
 import type { BoardService } from './service.js';
 import type { BoardLauncher } from './service.js';
 import { startOfLocalDay, type BoardStore, type TaskRecord } from './store.js';
-import type { AutopilotStatus } from './types.js';
+import { defaultPartitionKey, partitionLeaseName, type IoWaitRecord } from './partition_store.js';
+import type { EventBusBridge } from '../events/event_bus_bridge.js';
+import type { AutopilotPartitionStatus, AutopilotStatus } from './types.js';
 
-export type { AutopilotStatus } from './types.js';
+export type { AutopilotPartitionStatus, AutopilotStatus } from './types.js';
 
 export interface AutopilotOptions {
   board: BoardService;
@@ -64,6 +66,12 @@ export interface AutopilotOptions {
   trust?: { sweep(): void };
   /** Hook called when the board has no tasks to run and goal planning added no new tasks. */
   onIdle?: (context: { now: number }) => Promise<void> | void;
+  /** Optional partition key extractor (defaults to `task.app`). */
+  partitionKeyOf?: (task: TaskRecord) => string;
+  /** When set, acquires independent leases per partition (`autopilot:partition:<p>`) instead of one global lease. */
+  partitions?: readonly string[];
+  /** Optional Phase 2 Event Sourcing bridge for emitting `task.waiting_io`, `task.io_resumed`, and `task.io_expired`. */
+  eventBridge?: EventBusBridge;
   log?: (level: 'info' | 'warn', message: string) => void;
 }
 
@@ -114,6 +122,11 @@ export class Autopilot {
   /** Tasks it said it would not start, so the log says it once. */
   private readonly skippedAlready = new Set<string>();
   private readonly lease: LeaseBackend;
+  private readonly partitionKeyOf: (task: TaskRecord) => string;
+  private readonly configuredPartitions: readonly string[] | null;
+  private readonly heldPartitions = new Set<string>();
+  private readonly partitionMetrics = new Map<string, { completedCount: number; totalWaitIoMs: number }>();
+  private readonly eventBridge: EventBusBridge | undefined;
 
   constructor(options: AutopilotOptions) {
     this.board = options.board;
@@ -130,6 +143,9 @@ export class Autopilot {
     this.trust = options.trust;
     this.followUpMs = options.followUpMs ?? 200;
     this.onIdle = options.onIdle;
+    this.partitionKeyOf = options.partitionKeyOf ?? defaultPartitionKey;
+    this.configuredPartitions = options.partitions?.length ? [...new Set(options.partitions)] : null;
+    this.eventBridge = options.eventBridge;
     this.log = options.log ?? ((level, message) => (level === 'warn' ? console.warn : console.log)(`[Autopilot] ${message}`));
   }
 
@@ -168,15 +184,140 @@ export class Autopilot {
     this.followUpTimer = null;
     this.unsubscribe?.();
     this.unsubscribe = null;
-    if (this.leading) {
+    if (this.configuredPartitions) {
+      const toRelease = [...this.heldPartitions];
+      this.heldPartitions.clear();
+      this.leading = false;
+      for (const p of toRelease) {
+        void Promise.resolve(this.lease.release(partitionLeaseName(p), this.owner)).catch(() => undefined);
+      }
+    } else if (this.leading) {
       this.leading = false;
       // The lease runs out by itself if this fails
       void Promise.resolve(this.lease.release('autopilot', this.owner)).catch(() => undefined);
     }
   }
 
+  /** Suspends a running task into `WAITING_IO`, releasing its path lease & worker slot immediately. */
+  suspendForIo(
+    taskId: string,
+    params: { idempotencyKey: string; reason: string; ttlMs?: number; callbackToken?: string }
+  ): IoWaitRecord {
+    const now = this.clock();
+    const task = this.store.get(taskId);
+    const partitionKey = task ? this.partitionKeyOf(task) : 'default';
+    const record = this.store.partitions().suspendForIo(taskId, {
+      partitionKey,
+      idempotencyKey: params.idempotencyKey,
+      reason: params.reason,
+      callbackToken: params.callbackToken,
+      ttlMs: params.ttlMs,
+      now,
+    });
+    this.activeTasks.delete(taskId);
+    this.emitTaskEvent(taskId, 'task.waiting_io', `${taskId}:io:${params.idempotencyKey}:suspend`, {
+      partitionKey,
+      reason: record.reason,
+      expiresAt: record.expiresAt,
+    });
+    this.soon();
+    return record;
+  }
+
+  /** Extends the TTL of an active `WAITING_IO` suspension. */
+  heartbeatIoWait(taskId: string, ttlMs?: number): boolean {
+    return this.store.partitions().heartbeatIoWait(taskId, this.clock(), ttlMs);
+  }
+
+  /** Resumes a `WAITING_IO` task idempotently into `todo` and wakes Autopilot. */
+  resumeFromIo(
+    taskId: string,
+    params: { idempotencyKey: string; payload?: Record<string, unknown> }
+  ): { resumed: boolean; deduplicated?: boolean; reason?: string; waitedMs?: number; partitionKey?: string } {
+    const result = this.store.partitions().resumeFromIo(taskId, {
+      idempotencyKey: params.idempotencyKey,
+      payload: params.payload,
+      now: this.clock(),
+    });
+    if (result.resumed && result.partitionKey) {
+      const m = this.ensurePartitionMetrics(result.partitionKey);
+      m.totalWaitIoMs += result.waitedMs ?? 0;
+      this.emitTaskEvent(taskId, 'task.io_resumed', `${taskId}:io:${params.idempotencyKey}:resume`, {
+        partitionKey: result.partitionKey,
+        waitedMs: result.waitedMs ?? 0,
+      });
+      this.wake();
+    }
+    return result;
+  }
+
+  private ensurePartitionMetrics(partitionKey: string): { completedCount: number; totalWaitIoMs: number } {
+    let m = this.partitionMetrics.get(partitionKey);
+    if (!m) {
+      m = { completedCount: 0, totalWaitIoMs: 0 };
+      this.partitionMetrics.set(partitionKey, m);
+    }
+    return m;
+  }
+
+  private emitTaskEvent(
+    taskId: string,
+    eventType: string,
+    idempotencyKey: string,
+    payload: Record<string, unknown>
+  ): void {
+    if (!this.eventBridge) return;
+    const task = this.store.get(taskId);
+    void this.eventBridge
+      .publish({
+        idempotencyKey,
+        aggregateType: 'task',
+        aggregateId: taskId,
+        eventType,
+        correlationId: task?.rootTaskId ?? taskId,
+        payload: { taskId, ...payload },
+      })
+      .catch(() => undefined);
+  }
+
+  private sweepIoWaits(now: number): void {
+    const expired = this.store.partitions().sweepExpiredIoWaits(now);
+    for (const item of expired) {
+      const m = this.ensurePartitionMetrics(item.partitionKey);
+      m.totalWaitIoMs += item.waitedMs;
+      this.emitTaskEvent(item.taskId, 'task.io_expired', `${item.taskId}:io:expired:${now}`, {
+        partitionKey: item.partitionKey,
+        waitedMs: item.waitedMs,
+      });
+    }
+  }
+
+  private partitionStatusSnapshot(): Record<string, AutopilotPartitionStatus> | undefined {
+    const keys = new Set<string>([
+      ...(this.configuredPartitions ?? []),
+      ...this.partitionMetrics.keys(),
+    ]);
+    if (keys.size === 0) return undefined;
+    const running = this.store.running();
+    const waits = this.store.partitions().listActiveIoWaits();
+    const out: Record<string, AutopilotPartitionStatus> = {};
+    for (const key of keys) {
+      const m = this.partitionMetrics.get(key) ?? { completedCount: 0, totalWaitIoMs: 0 };
+      out[key] = {
+        active: this.configuredPartitions ? this.heldPartitions.has(key) : this.leading,
+        runningTaskIds: running.filter((t) => this.partitionKeyOf(t) === key).map((t) => t.id),
+        waitingIoCount: waits.filter((w) => w.partitionKey === key).length,
+        completedCount: m.completedCount,
+        totalWaitIoMs: m.totalWaitIoMs,
+      };
+    }
+    return out;
+  }
+
   status(): AutopilotStatus {
     const settings = this.store.settings();
+    const waitingIo = this.store.partitions().waitingIoTaskIds();
+    const partitions = this.partitionStatusSnapshot();
     return {
       enabled: settings.autopilotEnabled,
       active: this.leading,
@@ -185,6 +326,8 @@ export class Autopilot {
       stoppedBecause: settings.autopilotEnabled ? null : this.stoppedBecause,
       current: [...this.activeTasks][0] ?? null,
       ...(clampMaxConcurrent(settings.maxConcurrentTasks) > 1 && { activeTasks: [...this.activeTasks] }),
+      ...(waitingIo.length > 0 && { waitingIo }),
+      ...(partitions && { partitions }),
       spentTodayUsd: this.store.spentToday(this.clock()),
       dailyBudgetUsd: this.store.dailyLimit(this.clock()),
       budgetExtraUsd: this.store.budgetExtraToday(this.clock()),
@@ -219,6 +362,8 @@ export class Autopilot {
       this.board.sweepApprovals();
       // Re-check tasks parked in blocked_by_env so recovered dependencies unblock automatically
       await this.board.sweepEnvBlocked();
+      // Expire timed-out WAITING_IO suspensions cleanly
+      this.sweepIoWaits(now);
       // A permission the owner granted may cover what waits at the gate; it never decides what it was not granted for
       try {
         this.trust?.sweep();
@@ -277,10 +422,18 @@ export class Autopilot {
     }
   }
 
+  private relevantRunning(running: readonly TaskRecord[]): readonly TaskRecord[] {
+    if (!this.configuredPartitions) return running;
+    return running.filter((t) => this.heldPartitions.has(this.partitionKeyOf(t)));
+  }
+
   /** Claims and starts up to `maxConcurrent` eligible To Do tasks, skipping tasks blocked by env probes or scope conflicts. */
   private async fillSlots(settings: ReturnType<BoardStore['settings']>, now: number): Promise<number> {
     const maxConcurrent = clampMaxConcurrent(settings.maxConcurrentTasks);
-    const occupied = Math.max(this.store.running().length, this.launcher.activeRuns());
+    const activeRunning = this.relevantRunning(this.store.running());
+    const occupied = this.configuredPartitions
+      ? activeRunning.length
+      : Math.max(activeRunning.length, this.launcher.activeRuns());
     const slots = Math.max(0, maxConcurrent - occupied);
     const tried = new Set<string>();
     let started = 0;
@@ -319,11 +472,11 @@ export class Autopilot {
   /** Why nothing should be started now, or null when something may be. */
   private reasonToWait(settings: ReturnType<BoardStore['settings']>, now: number): Wait | null {
     const maxConcurrent = clampMaxConcurrent(settings.maxConcurrentTasks);
-    const runningCount = this.store.running().length;
+    const runningCount = this.relevantRunning(this.store.running()).length;
     if (runningCount >= maxConcurrent) {
       return { kind: 'running', message: maxConcurrent === 1 ? 'A task is running.' : `${runningCount} tasks are running (limit is ${maxConcurrent}).` };
     }
-    if (this.launcher.activeRuns() >= maxConcurrent) return { kind: 'busy', message: 'Another run is in progress.' };
+    if (!this.configuredPartitions && this.launcher.activeRuns() >= maxConcurrent) return { kind: 'busy', message: 'Another run is in progress.' };
     const vramDefer = shouldDeferBackgroundWork();
     if (vramDefer.defer) return { kind: 'busy', message: vramDefer.reason ?? 'Deferred for active voice session or VRAM pressure.' };
     if (this.board.planning) return { kind: 'planning', message: 'The planner is reading a finished run.' };
@@ -364,10 +517,11 @@ export class Autopilot {
 
   /** The best task that may be started, or undefined. */
   private nextTask(settings: ReturnType<BoardStore['settings']>, skipIds?: Set<string>): TaskRecord | undefined {
-    const running = this.store.running();
+    const running = this.relevantRunning(this.store.running());
     const maxConcurrent = clampMaxConcurrent(settings.maxConcurrentTasks);
     for (const task of this.store.nextTodo()) {
       if (skipIds?.has(task.id)) continue;
+      if (this.configuredPartitions && !this.heldPartitions.has(this.partitionKeyOf(task))) continue;
       if (task.highImpact && !this.launcher.hasGate(task.app)) {
         this.saySkipped(task, 'it is high-impact and this profile has no human gate, so a person has to run it');
         continue;
@@ -441,8 +595,11 @@ export class Autopilot {
         this.retryAt = 0;
         this.alerts?.resolve('provider');
       }
-      if (event.outcome === 'completed') this.failures = 0;
-      else if (event.outcome === 'failed') {
+      if (event.outcome === 'completed') {
+        this.failures = 0;
+        const finishedTask = this.store.get(event.taskId);
+        if (finishedTask) this.ensurePartitionMetrics(this.partitionKeyOf(finishedTask)).completedCount++;
+      } else if (event.outcome === 'failed') {
         this.failures++;
         if (this.failures >= this.maxFailures) {
           this.stopFor(`Switched off after ${this.failures} failed runs in a row. Look at what failed, then switch it on again.`);
@@ -496,8 +653,36 @@ export class Autopilot {
     return total;
   }
 
+  /** Acquires independent leases for each configured partition (`autopilot:partition:<p>`). */
+  private async leadPartitions(now: number): Promise<boolean> {
+    const wasLeading = this.leading;
+    const nextHeld = new Set<string>();
+    for (const partition of this.configuredPartitions ?? []) {
+      const name = partitionLeaseName(partition);
+      try {
+        const res = this.lease.acquire(name, this.owner, this.leaseMs, now);
+        const held = typeof res === 'boolean' ? res : await res;
+        if (held) nextHeld.add(partition);
+      } catch (err) {
+        this.log('warn', `could not take partition lease '${name}': ${messageOf(err)}`);
+      }
+    }
+    this.heldPartitions.clear();
+    for (const p of nextHeld) this.heldPartitions.add(p);
+    const heldAny = this.heldPartitions.size > 0;
+    if (heldAny && !wasLeading) {
+      this.log('info', `this server now runs Autopilot partitions: ${[...this.heldPartitions].join(', ')}`);
+      this.board.reconcile('parked');
+    } else if (!heldAny && wasLeading) {
+      this.log('warn', 'another server now holds all configured Autopilot partitions; this one stands by');
+    }
+    this.leading = heldAny;
+    return heldAny;
+  }
+
   /** Takes or renews the lease. A server that has just taken over closes what its predecessor left running. */
   private lead(now: number): boolean | Promise<boolean> {
+    if (this.configuredPartitions) return this.leadPartitions(now);
     let outcome: boolean | Promise<boolean>;
     try {
       outcome = this.lease.acquire('autopilot', this.owner, this.leaseMs, now);

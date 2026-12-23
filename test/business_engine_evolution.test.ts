@@ -425,6 +425,7 @@ describe('Modular Artifact-Driven Business Engine Evolution', () => {
     it('supports natural language goal triggering via chat channels', async () => {
       let createdGoalTitle = '';
       const mockBoard = {
+        snapshot: () => ({ tasks: [] }),
         create: () => ({ id: 'task-1', title: 'Task' }),
         createGoal: (_app: string, raw: any) => {
           createdGoalTitle = raw.title;

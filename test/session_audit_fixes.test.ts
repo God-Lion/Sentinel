@@ -5,7 +5,11 @@ import { join } from 'node:path';
 vi.mock('@google/adk', () => ({
   BaseLlm: class {},
   BasePlugin: class {},
-  FunctionTool: class {},
+  FunctionTool: class {
+    execute(): unknown {
+      return undefined;
+    }
+  },
   LlmAgent: class {},
   InMemoryRunner: class {},
 }));

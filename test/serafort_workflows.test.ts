@@ -179,6 +179,7 @@ describe('serafort partner workflow', () => {
     const { ctx } = createContext({ 'user:co_ceo_approval:t-3': true });
     const result = await run(ctx, task('t-3', { claudeCodePrompt: 'Uncomment queue_provider in adonisrc.ts' }));
     expect(result.status).toBe('TASK_COMPLETED');
+    expect(result.executionOutput).toMatch(/Claude Code is unavailable/);
     expect(result.executionOutput).not.toBe('Direct implementation completed.');
   });
 

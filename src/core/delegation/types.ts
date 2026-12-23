@@ -99,4 +99,10 @@ export interface DelegationOptions {
   maxDepth?: number;
   defaultTimeoutMs?: number;
   agentExecutor?: (targetAgent: string, prompt: string, input: Record<string, unknown>) => Promise<unknown>;
+  /** Optional map of lowercase agent name -> department id for strict intra-department peer routing. */
+  agentDepartments?: Readonly<Record<string, string>>;
+  /** Optional resolver returning the department id owning an agent name. */
+  departmentOf?: (agentName: string) => string | undefined;
+  /** When true, fails closed if either sender or recipient department cannot be resolved. */
+  enforceDepartments?: boolean;
 }

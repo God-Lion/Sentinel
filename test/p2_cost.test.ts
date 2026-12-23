@@ -312,7 +312,7 @@ describe('routines that yield nothing', () => {
       const alerts = { raise: (() => {}) as any, resolve: (() => {}) as any };
       const raised: any[] = [];
       alerts.raise = (a: any) => void raised.push(a);
-      const board = { create: () => {} };
+      const board = { create: () => {}, snapshot: () => ({ tasks: [] }) };
       // A successful run whose summary has no proposals: the board gets nothing
       const entity = entityWith(async () => ({ status: 'EXECUTED_SUCCESSFULLY', summary: '' }), alerts, board);
 
@@ -330,7 +330,7 @@ describe('routines that yield nothing', () => {
     });
 
     it('counts an ideation that filed a proposal as productive, which keeps the routine going', async () => {
-      const board = { create: () => {} };
+      const board = { create: () => {}, snapshot: () => ({ tasks: [] }) };
       const entity = entityWith(async () => ({ status: 'EXECUTED_SUCCESSFULLY', summary: '1. Add a retry to the sync job: it drops writes.' }), undefined, board);
       for (let i = 0; i < YIELD_WINDOW; i++) {
         await entity.ideate();

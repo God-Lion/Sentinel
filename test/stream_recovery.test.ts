@@ -122,7 +122,7 @@ describe('server run journal', () => {
     expect(rest).not.toContain('id: 1\n');
     expect(rest).toMatch(/event: result\n/);
     // What a late subscriber is sent is history, and says so
-    expect(rest).toMatch(/\nat: \d{13}\nreplay: 1\ndata: /);
+    expect(rest).toMatch(/\nat: \d{13}\n(?:epoch: \d+\n)?replay: 1\ndata: /);
 
     // A finished run can be replayed in full for a page that reloaded after it ended
     const all = await (await fetch(`${base}/initiatives/j-1/events`, { headers })).text();

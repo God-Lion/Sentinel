@@ -10,9 +10,9 @@ import type { ExecutionResult } from '../app/schemas.js';
  * `needs_human_elevation` is parked because policy/Zero-Trust requires human sign-off or a protected-path change;
  * `archived` is a backlog idea put away (never deleted) that a person can restore.
  */
-export type TaskStatus = 'backlog' | 'todo' | 'running' | 'awaiting_approval' | 'blocked_by_env' | 'needs_human_elevation' | 'done' | 'failed' | 'archived';
+export type TaskStatus = 'backlog' | 'todo' | 'running' | 'waiting_io' | 'awaiting_approval' | 'blocked_by_env' | 'needs_human_elevation' | 'done' | 'failed' | 'archived';
 
-export const TASK_STATUSES: readonly TaskStatus[] = ['backlog', 'todo', 'running', 'awaiting_approval', 'blocked_by_env', 'needs_human_elevation', 'done', 'failed', 'archived'];
+export const TASK_STATUSES: readonly TaskStatus[] = ['backlog', 'todo', 'running', 'waiting_io', 'awaiting_approval', 'blocked_by_env', 'needs_human_elevation', 'done', 'failed', 'archived'];
 
 /** Pre-flight environment health probe attached to a task. */
 export type EnvProbe =
@@ -312,6 +312,15 @@ export const DEFAULT_BOARD_SETTINGS: BoardSettings = {
   maxConcurrentTasks: 1,
 };
 
+/** Per-partition status & I/O wait metrics reported by Autopilot. */
+export interface AutopilotPartitionStatus {
+  active: boolean;
+  runningTaskIds: string[];
+  waitingIoCount: number;
+  completedCount: number;
+  totalWaitIoMs: number;
+}
+
 /** What the UI shows about Autopilot. */
 export interface AutopilotStatus {
   enabled: boolean;
@@ -325,6 +334,10 @@ export interface AutopilotStatus {
   current: string | null;
   /** All task ids currently running under Autopilot when concurrent execution is enabled. */
   activeTasks?: string[];
+  /** Task ids currently suspended in `WAITING_IO` with released worker slots. */
+  waitingIo?: string[];
+  /** Per-partition worker activity and I/O wait telemetry when partitioned mode is active. */
+  partitions?: Record<string, AutopilotPartitionStatus>;
   /** Dollars spent by all runs today (local time), and the daily limit. */
   spentTodayUsd: number;
   /** Today's limit: the setting plus `budgetExtraUsd`. */

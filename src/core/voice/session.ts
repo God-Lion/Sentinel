@@ -29,7 +29,7 @@ import type { SttEngine, SttResult, TtsEngine } from './engines.js';
 import { correctTranscript } from './lexicon.js';
 import { BACKCHANNEL, SentenceChunker, TranscriptAggregator, cleanDisfluencies, isTranscriptNoise, joinHalves, looksUnfinished, plainSpeech, POINTER, punctuateTranscript, SpokenBudget, spokenVersion } from './speech.js';
 import { Duck, Floor } from './floor.js';
-import { EnergyVad } from './vad.js';
+import { createVoiceVad, type VoiceVadEngine } from './adaptive_vad.js';
 import {
   AUDIO_CHUNK_BYTES,
   HOLDING_PHRASES,
@@ -46,20 +46,13 @@ import {
   type VoiceState,
 } from './session_types.js';
 
-export type {
-  ServerMessage,
-  TurnHooks,
-  TurnOutcome,
-  TurnRunner,
-  VoiceSessionOptions,
-  VoiceState,
-};
+export type { ServerMessage, TurnHooks, TurnOutcome, TurnRunner, VoiceSessionOptions, VoiceState };
 
 export class VoiceSession {
   private state: VoiceState = 'idle';
   private mode: 'vad' | 'ptt' = 'vad';
   private bargeIn = false;
-  private readonly vad: EnergyVad;
+  private readonly vad: VoiceVadEngine;
   private readonly clock: () => number;
   private readonly minConfidence: number;
   private readonly spokenChars: number;
@@ -96,7 +89,7 @@ export class VoiceSession {
   private backlog: Buffer[] = [];
 
   constructor(private readonly options: VoiceSessionOptions) {
-    this.vad = new EnergyVad(options.vad);
+    this.vad = createVoiceVad(options.vad);
     this.clock = options.now ?? Date.now;
     this.minConfidence = options.minConfidence ?? 0.12;
     const fromEnv = (name: string, fallback: number) => (process.env[name] !== undefined && Number.isFinite(Number(process.env[name])) ? Math.max(0, Number(process.env[name])) : fallback);
@@ -245,6 +238,8 @@ export class VoiceSession {
 
   /** Words were said over the answer (or enough of them): it stops now. */
   private confirmBargeIn(): void {
+    this.backlog = [];
+    this.vad.purgeBuffers?.();
     this.options.onBargeIn?.();
     this.interrupt('barge_in');
   }
@@ -781,6 +776,7 @@ export class VoiceSession {
         cpu_load: Number(avgCpuLoad.toFixed(3)),
       });
     }
+    this.vad.feedTtsReference?.(pcm);
     for (let at = 0; at < pcm.length; at += AUDIO_CHUNK_BYTES) this.options.sendAudio(pcm.subarray(at, at + AUDIO_CHUNK_BYTES));
     // Sent faster than it is played: the page plays it in order, so it ends when everything before it and this have played
     this.playbackEndsAt = Math.max(this.playbackEndsAt, this.clock()) + pcmMs(pcm, rate);

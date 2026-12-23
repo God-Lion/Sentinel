@@ -39,7 +39,7 @@ const LAST_TASK_OUTCOME_REGEX =
   /\b(?:summari[sz]e\s+(?:what\s+)?(?:the\s+|that\s+)?(?:last|latest|recent|completed|running|current|active|ideation)?\s*(?:task|run|job)|what\s+(?:was|is)\s+(?:the\s+|that\s+)?(?:last|latest|recent|completed|running|current|active|ideation)?\s*(?:task|run|job|ideation)\s+about|what\s+(?:is|was)\s+(?:currently\s+)?(?:running|processing|executing)\s+(?:about|for|on)|explain\s+(?:the\s+|that\s+)?(?:running|current|active|ideation)\s*(?:task|run|job)|what\s+did\s+(?:the\s+|that\s+)?(?:last|latest|recent)\s+(?:completed\s+)?task\s+(?:do|produce|find|output|say)|last\s+completed\s+task)\b/i;
 
 const DETAILS_FOLLOWUP_REGEX =
-  /^(?:(?:no|yes|yeah|yep|ok(?:ay)?|well|so|please)[,!.\s]+)*(?:read\s+me\s+the\s+details|give\s+me\s+the\s+details|show\s+(?:me\s+)?the\s+details|(?:that'?s\s+what\s+i\s+want[.!\s]+)?(?:so\s+)?tell\s+me\s+what\s+(?:it|that)(?:'s|\s+is|\s+was)?\s+about|what(?:'s|\s+is|\s+was)\s+(?:it|that|this|the\s+running\s+task)\s+about|about\s+what)\W*$/i;
+  /^(?:(?:no|yes|yeah|yep|ok(?:ay)?|well|so|please)[,!.\s]+)*(?:read\s+me\s+the\s+details|give\s+me\s+the\s+details|show\s+(?:me\s+)?the\s+details|(?:that'?s\s+what\s+i\s+want[.!\s]+)?(?:so\s+)?tell\s+me\s+what\s+(?:(?:it|that)(?:'s|\s+is|\s+was)?\s+|(?:was|is)\s+)?about|what(?:'s|\s+is|\s+was)\s+(?:it|that|this|the\s+running\s+task)\s+about|about\s+what)\W*$/i;
 
 export function isTaskOutcomeQuery(text: string): boolean {
   const trimmed = (text || '').trim();

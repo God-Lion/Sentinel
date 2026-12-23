@@ -145,6 +145,7 @@ describe('A2A Context Seal - Tenant + Constraints Binding', () => {
     const env = { NODE_ENV: 'production' } as NodeJS.ProcessEnv;
     expect(() => contextSecretFromEnv(env)).toThrow(/PIPELINE_A2A_CONTEXT_SECRET/);
     expect(() => contextSecretFromEnv({ ...env, PIPELINE_A2A_CONTEXT_SECRET: '  ' })).toThrow(/PIPELINE_A2A_CONTEXT_SECRET/);
-    expect(contextSecretFromEnv({ ...env, PIPELINE_A2A_CONTEXT_SECRET: 'fixed' })).toBe('fixed');
+    expect(() => contextSecretFromEnv({ ...env, PIPELINE_A2A_CONTEXT_SECRET: 'fixed' })).toThrow(/at least 16/);
+    expect(contextSecretFromEnv({ ...env, PIPELINE_A2A_CONTEXT_SECRET: 'fixed-secret-16chars' })).toBe('fixed-secret-16chars');
   });
 });

@@ -25,6 +25,7 @@
  */
 import type { AuditSink } from './audit.js';
 import { evaluateAccess, maxClassification, type AccessDecision } from './authz.js';
+import { evaluateDepartmentRouting } from './department.js';
 import type { SemanticCache } from './cache.js';
 import type { HealthTracker } from './health.js';
 import type { LifecycleManager } from './lifecycle.js';
@@ -278,43 +279,41 @@ export class A2ADispatcher {
     };
   }
 
-  async send(task: A2ATaskMessage, sendOptions: SendOptions = {}): Promise<A2AMessage> {
-    const started = this.now();
-    const note: Note = (kind, t, reason, detail) =>
-      this.options.audit?.record({
-        trace_id: t.trace_id,
-        task_id: t.task_id,
-        kind,
-        actor: kind === 'handoff_result' ? t.recipient : t.sender,
-        target: kind === 'handoff_result' ? t.sender : t.recipient,
-        reason,
-        detail,
-      });
-    const refuse: Refuse = (t, code, message, detail = {}) => {
-      note('guard_block', t, message, { status: 'failure', code, ms: this.now() - started, ...detail });
-      return replyFailure(t, code, message, false);
-    };
-
-    // ---- the checks that need nothing but the task ----
+  /** Validates seal, hop budget, registry entry, departmental isolation, input screen, and optional windowing. */
+  private async preflight(
+    task: A2ATaskMessage,
+    note: Note,
+    refuse: Refuse
+  ): Promise<{ ok: true; currentTask: A2ATaskMessage; screened: A2ATaskMessage; entry: RegistryEntry; clean: boolean } | { ok: false; reply: A2AMessage }> {
     if (this.options.contextSecret && !verifySeal(task.context, this.options.contextSecret)) {
-      return refuse(task, 'denied', "The task's identity could not be verified: its Context was not sealed by the assistant, or was changed.", { rule: 'seal' });
+      return { ok: false, reply: refuse(task, 'denied', "The task's identity could not be verified: its Context was not sealed by the assistant, or was changed.", { rule: 'seal' }) };
     }
 
     // Hop budget: fail closed once the context has used all its allowed hops.
     if (task.context.hop_index >= maxA2AHops()) {
-      return refuse(task, 'denied', `A2A hop budget exceeded: ${task.context.hop_index} hops used, max ${maxA2AHops()} allowed.`, { rule: 'hop_budget' });
+      return { ok: false, reply: refuse(task, 'denied', `A2A hop budget exceeded: ${task.context.hop_index} hops used, max ${maxA2AHops()} allowed.`, { rule: 'hop_budget' }) };
     }
 
     // Increment the hop for this dispatch and reseal the context so the hop count is bound to the seal.
-    let currentTask: A2ATaskMessage = this.nextHop(task);
+    const currentTask: A2ATaskMessage = this.nextHop(task);
+    const registry = this.options.registry();
+    const entry = registry.get(currentTask.recipient);
+    if (!entry) return { ok: false, reply: refuse(currentTask, 'unknown_recipient', `"${currentTask.recipient}" is not in the registry, so it cannot be routed to.`) };
 
-    const entry = this.options.registry().get(currentTask.recipient);
-    if (!entry) return refuse(currentTask, 'unknown_recipient', `"${currentTask.recipient}" is not in the registry, so it cannot be routed to.`);
+    // Strict intra-department A2A isolation: cross-department calls must route via control-plane orchestrator.
+    const deptDecision = evaluateDepartmentRouting({
+      sender: currentTask.sender,
+      senderEntry: registry.get(currentTask.sender),
+      recipientEntry: entry,
+    });
+    if (!deptDecision.allowed) {
+      return { ok: false, reply: refuse(currentTask, 'denied', deptDecision.reason, { rule: deptDecision.rule }) };
+    }
 
     const screen = screenAll([currentTask.payload.instruction, currentTask.payload.expected_output ?? '', ...stringsIn(currentTask.payload.input), ...stringsIn(currentTask.context.variables)]);
     const findings = screen.findings.map((f) => ({ rule: f.rule, excerpt: f.excerpt }));
     if (screen.verdict === 'blocked') {
-      return refuse(currentTask, 'denied', 'The task contains text that looks like an attempt to give instructions to the agents, so it was not sent.', { rule: 'input-screen', findings });
+      return { ok: false, reply: refuse(currentTask, 'denied', 'The task contains text that looks like an attempt to give instructions to the agents, so it was not sent.', { rule: 'input-screen', findings }) };
     }
 
     // A suspicious task goes ahead, but with the owner's approval in force
@@ -332,6 +331,69 @@ export class A2ADispatcher {
         // Windowing is an optimisation: the whole Context is still valid
       }
     }
+
+    return { ok: true, currentTask, screened, entry, clean: screen.verdict === 'clean' };
+  }
+
+  /** Redirects an unavailable primary target to its registered fallback after hop and department checks. */
+  private async tryFallback(
+    screened: A2ATaskMessage,
+    currentTask: A2ATaskMessage,
+    entry: RegistryEntry,
+    first: Delivery,
+    started: number,
+    handling: Handling,
+    note: Note,
+    refuse: Refuse
+  ): Promise<A2AMessage> {
+    if (first.reply.kind !== 'error' || !first.fallbackable || !entry.fallback_to) {
+      return first.reply;
+    }
+
+    const registry = this.options.registry();
+    const fallback = registry.get(entry.fallback_to);
+    if (!fallback) return first.reply;
+
+    // Enforce departmental isolation on fallback redirection as well.
+    const fallbackDept = evaluateDepartmentRouting({
+      sender: currentTask.sender,
+      senderEntry: registry.get(currentTask.sender),
+      recipientEntry: fallback,
+    });
+    if (!fallbackDept.allowed) {
+      return refuse(screened, 'denied', fallbackDept.reason, { rule: fallbackDept.rule });
+    }
+
+    // Hop budget check before the fallback hop: the fallback is another profile handoff.
+    if (screened.context.hop_index >= maxA2AHops()) {
+      return refuse(screened, 'denied', `A2A hop budget exceeded: ${screened.context.hop_index} hops used, max ${maxA2AHops()} allowed.`, { rule: 'hop_budget' });
+    }
+    note('negotiation_failure', currentTask, `${entry.id} is unavailable; handing the task to ${fallback.id}`, { fallback: fallback.id, after: first.reply.payload.message });
+    // The fallback's agents are not the primary's, so the task goes through its workflow
+    const redirected: A2ATaskMessage = this.nextHop({ ...screened, recipient: fallback.id, payload: { ...screened.payload, target: { mode: 'workflow' } } });
+    return (await this.deliver(redirected, fallback, started, handling, note, refuse)).reply;
+  }
+
+  async send(task: A2ATaskMessage, sendOptions: SendOptions = {}): Promise<A2AMessage> {
+    const started = this.now();
+    const note: Note = (kind, t, reason, detail) =>
+      this.options.audit?.record({
+        trace_id: t.trace_id,
+        task_id: t.task_id,
+        kind,
+        actor: kind === 'handoff_result' ? t.recipient : t.sender,
+        target: kind === 'handoff_result' ? t.sender : t.recipient,
+        reason,
+        detail,
+      });
+    const refuse: Refuse = (t, code, message, detail = {}) => {
+      note('guard_block', t, message, { status: 'failure', code, ms: this.now() - started, ...detail });
+      return replyFailure(t, code, message, false);
+    };
+
+    const checked = await this.preflight(task, note, refuse);
+    if (!checked.ok) return checked.reply;
+    const { currentTask, screened, entry, clean } = checked;
 
     // ---- delivery, with the profile's fallback when it is unavailable ----
     const handoffBus = sendOptions.conversationId ? (this.options.handoffBus ?? getSharedHandoffBus()) : undefined;
@@ -375,25 +437,11 @@ export class A2ADispatcher {
     };
 
     try {
-      const handling: Handling = { fresh: sendOptions.fresh === true, clean: screen.verdict === 'clean' };
+      const handling: Handling = { fresh: sendOptions.fresh === true, clean };
       const first = await this.deliver(screened, entry, started, handling, note, refuse);
-      if (first.reply.kind !== 'error' || !first.fallbackable || !entry.fallback_to) {
-        return publishHandoffOutcome(first.reply);
-      }
-
-      const fallback = this.options.registry().get(entry.fallback_to);
-      if (!fallback) return publishHandoffOutcome(first.reply);
-
-      // Hop budget check before the fallback hop: the fallback is another profile handoff.
-      if (screened.context.hop_index >= maxA2AHops()) {
-        return publishHandoffOutcome(
-          refuse(screened, 'denied', `A2A hop budget exceeded: ${screened.context.hop_index} hops used, max ${maxA2AHops()} allowed.`, { rule: 'hop_budget' })
-        );
-      }
-      note('negotiation_failure', currentTask, `${entry.id} is unavailable; handing the task to ${fallback.id}`, { fallback: fallback.id, after: first.reply.payload.message });
-      // The fallback's agents are not the primary's, so the task goes through its workflow
-      const redirected: A2ATaskMessage = this.nextHop({ ...screened, recipient: fallback.id, payload: { ...screened.payload, target: { mode: 'workflow' } } });
-      return publishHandoffOutcome((await this.deliver(redirected, fallback, started, handling, note, refuse)).reply);
+      return publishHandoffOutcome(
+        await this.tryFallback(screened, currentTask, entry, first, started, handling, note, refuse)
+      );
     } finally {
       parentSignal?.removeEventListener('abort', onParentAbort);
     }
@@ -423,7 +471,7 @@ export class A2ADispatcher {
     const classification = task.context.constraints.classification;
     const cacheable = this.options.cache && entry.cache && !handling.fresh && handling.clean && !entry.access.sensitive && maxClassification(classification, entry.access.classification) !== 'confidential';
     if (cacheable) {
-      const early = authorize({ principal: task.context.principal, entry, classification, profileHasGate: true });
+      const early = authorize({ principal: task.context.principal, entry, classification, profileHasGate: true, constraints: task.context.constraints });
       if (!early.allowed) return done(refuse(task, 'denied', early.reason, { rule: early.rule }));
       const hit = await this.options.cache!.lookup(task);
       if (hit) {
@@ -493,6 +541,7 @@ export class A2ADispatcher {
       entry,
       classification: task.context.constraints.classification,
       profileHasGate: service.humanApproval !== 'none',
+      constraints: task.context.constraints,
     });
     if (!decision.allowed) {
       breaker.release();

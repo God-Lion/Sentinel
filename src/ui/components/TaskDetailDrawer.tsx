@@ -37,6 +37,7 @@ const STATUS_LABEL: Record<TaskStatus, { label: string; color: 'default' | 'prim
   backlog: { label: 'Backlog', color: 'default' },
   todo: { label: 'To Do', color: 'info' },
   running: { label: 'In progress', color: 'primary' },
+  waiting_io: { label: 'Waiting I/O', color: 'info' },
   awaiting_approval: { label: 'Needs your approval', color: 'warning' },
   blocked_by_env: { label: 'Blocked (Env)', color: 'warning' },
   needs_human_elevation: { label: 'Needs Elevation', color: 'warning' },

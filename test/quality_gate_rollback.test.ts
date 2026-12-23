@@ -162,7 +162,7 @@ describe('QualityGate: real verification and rollback', () => {
     expect(result.state).toBe('ROLLED_BACK');
     expect(result.qualityGateResult?.passed).toBe(false);
     expect(result.qualityGateResult?.testValidationPassed).toBe(false);
-    expect(result.qualityGateResult?.iterationCount).toBe(3);
+    expect(result.qualityGateResult?.iterationCount).toBe(2);
     expect(result.qualityGateResult?.findings.join(' ')).toContain('Verification failed: `npm test`');
     expect(result.rolledBackFiles?.sort()).toEqual(['src/existing.ts', 'src/new.ts']);
     expect(result.mutatedFiles).toEqual([]);
@@ -171,7 +171,7 @@ describe('QualityGate: real verification and rollback', () => {
     const applyFlags = ctx.calls
       .filter((c: any) => c.node === 'SoftwareEngineerNode')
       .map((c: any) => c.input.applyMutations);
-    expect(applyFlags).toEqual([true, false, false]);
+    expect(applyFlags).toEqual([true, false]);
 
     expect(await fs.readFile(path.join(dir, 'src/existing.ts'), 'utf-8')).toBe('ORIGINAL');
     expect(await exists(path.join(dir, 'src/new.ts'))).toBe(false);
@@ -264,13 +264,13 @@ describe('QualityGate: autonomous engineer and empty diffs', () => {
     expect(result.qualityGateResult?.passed).toBe(false);
     expect(result.qualityGateResult?.filesChanged).toBe(0);
     expect(result.qualityGateResult?.findings.join(' ')).toContain('No files were changed');
-    expect(result.qualityGateResult?.iterationCount).toBe(3);
+    expect(result.qualityGateResult?.iterationCount).toBe(2);
 
-    // First the implementation turn, then a remediation turn per retry. Each prompt is unique, so a
+    // First the implementation turn, then a remediation turn. Each prompt is unique, so a
     // memoizing context cannot answer a retry from the previous attempt's cached output.
     const prompts: string[] = engineerCalls(ctx).map((c: any) => c.input);
-    expect(prompts).toHaveLength(3);
-    expect(new Set(prompts).size).toBe(3);
+    expect(prompts).toHaveLength(2);
+    expect(new Set(prompts).size).toBe(2);
     expect(prompts[1]).toContain('attempt 2');
     expect(prompts[1]).toContain('No files were changed');
   });

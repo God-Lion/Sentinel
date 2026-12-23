@@ -56,10 +56,13 @@ describe('Phase 2 — Ingress payload caps, claimable idempotency, and ReplyDisp
     expect(adapter.received).toHaveLength(0);
 
     // Valid webhook with idempotency-key admitted once, replay suppressed
+    const payload = { text: '/help', threadId: 't-1', userId: 'u-1' };
+    const rawBody = JSON.stringify(payload);
     const first = await gw.handleWebhook(
       'webhook',
-      { text: '/help', threadId: 't-1', userId: 'u-1' },
-      { 'idempotency-key': 'wh-evt-001' }
+      payload,
+      { 'idempotency-key': 'wh-evt-001' },
+      rawBody
     );
     expect(first.ok).toBe(true);
     await new Promise((r) => setTimeout(r, 20));
@@ -67,10 +70,12 @@ describe('Phase 2 — Ingress payload caps, claimable idempotency, and ReplyDisp
 
     const replay = await gw.handleWebhook(
       'webhook',
-      { text: '/help', threadId: 't-1', userId: 'u-1' },
-      { 'idempotency-key': 'wh-evt-001' }
+      payload,
+      { 'idempotency-key': 'wh-evt-001' },
+      rawBody
     );
     expect(replay.ok).toBe(true);
+    expect(replay.deduplicated).toBe(true);
     await new Promise((r) => setTimeout(r, 20));
     expect(gw.getOverview().messageCount).toBe(1);
   });

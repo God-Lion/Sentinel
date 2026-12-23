@@ -307,18 +307,16 @@ describe('learning across attempts and runs (godlion pipeline)', () => {
 
     expect(result.status).toBe('FAILED_EXECUTION');
     const engineer = ctx.prompts.filter((p: any) => p.agent === 'SoftwareEngineerAgent').map((p: any) => p.prompt);
-    expect(engineer).toHaveLength(2);
+    expect(engineer).toHaveLength(1);
     expect(engineer[0]).toContain('Attempt 1:');
-    expect(engineer[0]).not.toContain('Attempt 2:');
-    expect(engineer[1]).toContain('Attempt 1:');
-    expect(engineer[1]).toContain('Attempt 2:');
-    expect(engineer[1]).toContain('2 tests failed in passkey.test.ts');
-    expect(engineer[1]).toContain('Files changed so far: src/passkey.ts');
+    expect(engineer[0]).toContain('(attempt 2)');
+    expect(engineer[0]).toContain('2 tests failed in passkey.test.ts');
+    expect(engineer[0]).toContain('Files changed so far: src/passkey.ts');
 
     expect(store.count(dir)).toBe(1);
     const [recorded] = store.recall(dir, 'passkey login');
     expect(recorded).toMatchObject({ outcome: 'failed', title: 'Add passkey login' });
-    expect(recorded.text).toContain('failed the quality gate after 3 attempt(s)');
+    expect(recorded.text).toContain('failed the quality gate after 2 attempt(s)');
   });
 
   it('leaves a lesson, marked as recovered, when a retry is what made the run pass', async () => {

@@ -238,6 +238,29 @@ function buildClearSessionCookieHeader(req: http.IncomingMessage): string {
   return `${API_SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure}`;
 }
 
+type DecodedStaticPath = { ok: true; path: string } | { ok: false; handled: boolean };
+
+/** Decodes and screens a static-file request path, sending 400 itself when the encoding is invalid. */
+function decodeStaticRequestPath(pathname: string, res: http.ServerResponse): DecodedStaticPath {
+  let decodedPath: string;
+  try {
+    decodedPath = decodeURIComponent(pathname);
+  } catch {
+    res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end('Bad Request');
+    return { ok: false, handled: true };
+  }
+  if (decodedPath.includes('\0')) return { ok: false, handled: false };
+  const normalizedPath = decodedPath.replace(/\\/g, '/');
+  if (BLOCKED_STATIC_PREFIXES.some((prefix) => normalizedPath === prefix.slice(0, -1) || normalizedPath.startsWith(prefix))) {
+    return { ok: false, handled: false };
+  }
+  if (normalizedPath.endsWith('.map') || normalizedPath.endsWith('.d.ts')) {
+    return { ok: false, handled: false };
+  }
+  return { ok: true, path: normalizedPath };
+}
+
 function tryServeStaticUi(req: http.IncomingMessage, res: http.ServerResponse, pathname: string): boolean {
   if (req.method !== 'GET' && req.method !== 'HEAD') return false;
   if (pathname.startsWith('/api/')) return false;
@@ -250,22 +273,9 @@ function tryServeStaticUi(req: http.IncomingMessage, res: http.ServerResponse, p
     return false;
   }
 
-  let decodedPath: string;
-  try {
-    decodedPath = decodeURIComponent(pathname);
-  } catch {
-    res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' });
-    res.end('Bad Request');
-    return true;
-  }
-  if (decodedPath.includes('\0')) return false;
-  const normalizedPath = decodedPath.replace(/\\/g, '/');
-  if (BLOCKED_STATIC_PREFIXES.some((prefix) => normalizedPath === prefix.slice(0, -1) || normalizedPath.startsWith(prefix))) {
-    return false;
-  }
-  if (normalizedPath.endsWith('.map') || normalizedPath.endsWith('.d.ts')) {
-    return false;
-  }
+  const decoded = decodeStaticRequestPath(pathname, res);
+  if (!decoded.ok) return decoded.handled;
+  const normalizedPath = decoded.path;
 
   const rel = normalizedPath === '/' ? 'index.html' : normalizedPath.replace(/^\/+/, '');
   const candidate = path.resolve(uiRoot, rel);
@@ -323,6 +333,51 @@ function tryServeStaticUi(req: http.IncomingMessage, res: http.ServerResponse, p
     return true;
   }
   createReadStream(realTarget).pipe(res);
+  return true;
+}
+
+type AuthSessionRoute = {
+  req: http.IncomingMessage;
+  res: http.ServerResponse;
+  url: URL;
+  services: HttpDispatchOptions['services'];
+  sendJson: ApiContext['sendJson'];
+};
+
+/** Handles `/auth/logout` and the one-time bootstrap redirect; returns true when it answered the request. */
+async function handleAuthSessionRoutes({ req, res, url, services, sendJson }: AuthSessionRoute): Promise<boolean> {
+  if (req.method === 'POST' && url.pathname === '/auth/logout') {
+    res.writeHead(200, {
+      'set-cookie': buildClearSessionCookieHeader(req),
+      'content-type': 'application/json',
+      'cache-control': 'no-store',
+    });
+    res.end(JSON.stringify({ ok: true }));
+    return true;
+  }
+
+  const isBootstrapRoute =
+    (req.method === 'GET' && url.pathname === '/auth/bootstrap') ||
+    (req.method === 'GET' && url.pathname === '/' && url.searchParams.has('token'));
+  if (!isBootstrapRoute || !services.apiAuth) return false;
+
+  const bootstrapToken = url.searchParams.get('token')?.trim();
+  if (!bootstrapToken) {
+    sendJson(res, 401, { error: 'Missing bootstrap token' });
+    return true;
+  }
+  const principal = await services.apiAuth.authenticate({ [API_TOKEN_HEADER]: bootstrapToken });
+  if (!principal) {
+    sendJson(res, 401, { error: 'Invalid bootstrap token' });
+    return true;
+  }
+  res.writeHead(302, {
+    'set-cookie': buildSessionCookieHeader(bootstrapToken, req),
+    location: '/',
+    'cache-control': 'no-store',
+    'referrer-policy': 'no-referrer',
+  });
+  res.end();
   return true;
 }
 
@@ -421,38 +476,7 @@ export function createHttpRequestHandler(opts: HttpDispatchOptions): http.Reques
 
     try {
       const isApiRoute = url.pathname === '/api' || url.pathname.startsWith('/api/');
-      const isBootstrapRoute =
-        (req.method === 'GET' && url.pathname === '/auth/bootstrap') ||
-        (req.method === 'GET' && url.pathname === '/' && url.searchParams.has('token'));
-
-      if (req.method === 'POST' && url.pathname === '/auth/logout') {
-        res.writeHead(200, {
-          'set-cookie': buildClearSessionCookieHeader(req),
-          'content-type': 'application/json',
-          'cache-control': 'no-store',
-        });
-        res.end(JSON.stringify({ ok: true }));
-        return;
-      }
-
-      if (isBootstrapRoute && services.apiAuth) {
-        const bootstrapToken = url.searchParams.get('token')?.trim();
-        if (!bootstrapToken) {
-          return sendJson(res, 401, { error: 'Missing bootstrap token' });
-        }
-        const principal = await services.apiAuth.authenticate({ [API_TOKEN_HEADER]: bootstrapToken });
-        if (!principal) {
-          return sendJson(res, 401, { error: 'Invalid bootstrap token' });
-        }
-        res.writeHead(302, {
-          'set-cookie': buildSessionCookieHeader(bootstrapToken, req),
-          location: '/',
-          'cache-control': 'no-store',
-          'referrer-policy': 'no-referrer',
-        });
-        res.end();
-        return;
-      }
+      if (await handleAuthSessionRoutes({ req, res, url, services, sendJson })) return;
 
       const isHealthCheck = req.method === 'GET' && url.pathname === '/api/health';
       const isGithubAuthFrame = req.method === 'GET' && url.pathname === '/api/auth/github/frame';

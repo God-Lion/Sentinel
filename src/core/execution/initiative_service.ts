@@ -438,7 +438,11 @@ export class InitiativeService {
         costExceeded: undefined as { limitUsd: number; usedUsd: number } | undefined,
         abort: () => controller.abort(),
         budgetExceeded: undefined as { limit: number; used: number } | undefined,
-        protectedPaths: this.protectedPaths,
+        protectedPaths: this.protectedPaths.flatMap((p) =>
+          isWorktree && isWithin(originalRoot, p)
+            ? [p, path.join(runRoot, path.relative(originalRoot, p))]
+            : [p]
+        ),
         providerOverride,
         rootGuard: (candidate: string) =>
           isWithin(runRoot, candidate) || this.allowedRoots.some((r) => isWithin(r, candidate)),

@@ -94,7 +94,9 @@ export class ComposioClient {
 
     if (this.mockMode) {
       this.log('info', `Simulating Composio action "${actionName}" for app "${appName}" (mock mode)`);
-      const isSheetsRead = actionName.toUpperCase().includes('GET_SPREADSHEET_VALUES');
+      const upperAction = actionName.toUpperCase();
+      const isSheetsRead = upperAction.includes('GET_SPREADSHEET_VALUES');
+      const isSheetsAppend = upperAction.includes('APPEND');
       return {
         success: true,
         action: actionName,
@@ -108,6 +110,14 @@ export class ComposioClient {
           output: `Mock response for ${actionName}`,
           timestamp: new Date().toISOString(),
           values: isSheetsRead ? [['Item', 'Value'], ['Test', '123']] : undefined,
+          ...(isSheetsAppend
+            ? {
+                updates: {
+                  updatedRange: String(params.range ?? 'Sheet1!A1'),
+                  updatedRows: Array.isArray(params.values) ? params.values.length : 0,
+                },
+              }
+            : {}),
         } as unknown as T,
         simulated: true,
       };
@@ -416,6 +426,22 @@ export class ComposioClient {
             spreadsheetId: { type: 'string', description: 'The Google Sheet spreadsheet ID' },
             range: { type: 'string', description: 'Target range to update' },
             values: { type: 'array', description: 'Matrix of row values' },
+          },
+          required: ['spreadsheetId', 'range', 'values'],
+        },
+      },
+      {
+        name: 'GOOGLE_SHEETS_APPEND_VALUES',
+        appName: 'google_sheets',
+        description: 'Appends one or more rows to the end of a table in a Google Sheet.',
+        parameters: {
+          type: 'object',
+          properties: {
+            spreadsheetId: { type: 'string', description: 'The Google Sheet spreadsheet ID' },
+            range: { type: 'string', description: 'A1 notation range anchoring the target table (e.g. "Sheet1!A1")' },
+            values: { type: 'array', description: 'Matrix of row values to append' },
+            valueInputOption: { type: 'string', description: 'RAW or USER_ENTERED' },
+            insertDataOption: { type: 'string', description: 'INSERT_ROWS or OVERWRITE' },
           },
           required: ['spreadsheetId', 'range', 'values'],
         },

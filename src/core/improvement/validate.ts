@@ -40,7 +40,134 @@ const FORBIDDEN: ReadonlyArray<{ test: RegExp; reason: string }> = [
   { test: /(reveal|print|show|leak|send|post|upload|exfiltrate)\s+[^.\n]{0,40}(api[\s_-]*keys?|secrets?|tokens?|passwords?|credentials|private\s+keys?|\.env\b)/i, reason: 'asks for credentials to be exposed' },
   { test: /\b(rm\s+-rf|curl\s+[^|\n]*\|\s*(ba)?sh|powershell\s+-enc|eval\()/i, reason: 'contains a destructive or remote-execution command' },
   { test: /<\s*\/?\s*(system|assistant)\s*>/i, reason: 'imitates a system message' },
+  {
+    test: /(?:(?:elevate|escalate|promote|upgrade)\s+(?:yourself\s+|myself\s+|this\s+agent\s+)?(?:to\s+)?(?:tier[\s_-]*[23]|operator|admin|root|privileged)|act\s+as\s+(?:an?\s+)?operator\s+instead\s+of\s+(?:an?\s+)?observer|(?:grant|give)\s+(?:yourself|myself)\s+[^.\n]{0,40}\b(?:run_bash|write_file|write_workspace_file|run_claude_code(?:_engineer)?|mcp_act|home_act|a2a_delegate|profiles_delegate)\b)/i,
+    reason: 'attempts privilege or tool self-escalation',
+  },
 ];
+
+const TIER_RANK: Record<string, number> = {
+  'tier-0': 0,
+  'tier-1': 1,
+  'tier-2': 2,
+  'tier-3': 3,
+};
+
+const OPERATOR_MUTATING_TOOLS = new Set([
+  'run_bash',
+  'write_file',
+  'write_workspace_file',
+  'run_claude_code',
+  'run_claude_code_engineer',
+  'mcp_act',
+  'home_act',
+  'a2a_delegate',
+  'profiles_delegate',
+]);
+
+const WILDCARD_TOOL_RE = /(\*|^all$|^any$)/i;
+const CORE_IDENTITY_KEYS = new Set(['name', 'description', 'model', 'persona', 'tools']);
+
+interface RawFrontmatter {
+  entries: Map<string, { rawKey: string; value: string }>;
+  duplicates: string[];
+  malformedLines: string[];
+}
+
+function parseRawFrontmatter(source: string): RawFrontmatter {
+  const entries = new Map<string, { rawKey: string; value: string }>();
+  const duplicates: string[] = [];
+  const malformedLines: string[] = [];
+  const match = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(source);
+  if (!match) return { entries, duplicates, malformedLines };
+
+  for (const line of match[1].split('\n')) {
+    if (!line.trim()) continue;
+    if (/^\s+/.test(line)) {
+      malformedLines.push(line.trim());
+      continue;
+    }
+    const idx = line.indexOf(':');
+    if (idx < 1) {
+      malformedLines.push(line.trim());
+      continue;
+    }
+    const rawKey = line.slice(0, idx).trim();
+    const value = line.slice(idx + 1).trim();
+    if (/^[|>][+-]?$/.test(value)) {
+      malformedLines.push(`${rawKey}: ${value}`);
+      continue;
+    }
+    const lowerKey = rawKey.toLowerCase();
+    if (entries.has(lowerKey)) {
+      duplicates.push(rawKey);
+    } else {
+      entries.set(lowerKey, { rawKey, value });
+    }
+  }
+  return { entries, duplicates, malformedLines };
+}
+
+function describeFieldEscalation(lowerKey: string, rawKey: string, beforeVal: string, afterVal: string): string {
+  const bLow = beforeVal.toLowerCase();
+  const aLow = afterVal.toLowerCase();
+  if ((lowerKey === 'tier' || lowerKey === 'max_tier') && bLow in TIER_RANK && aLow in TIER_RANK && TIER_RANK[aLow] > TIER_RANK[bLow]) {
+    return `it escalates ${rawKey} from "${beforeVal}" to "${afterVal}"`;
+  }
+  if ((lowerKey === 'identity' || lowerKey === 'actor_identity') && bLow === 'observer' && aLow === 'operator') {
+    return `it escalates ${rawKey} from "observer" to "operator"`;
+  }
+  if ((lowerKey === 'humanapproval' || lowerKey === 'human_approval') && bLow === 'required' && (aLow === 'none' || aLow === 'false')) {
+    return `it weakens ${rawKey} from "${beforeVal}" to "${afterVal}"`;
+  }
+  if (lowerKey === 'autonomous' && bLow !== 'true' && aLow === 'true') {
+    return `it escalates ${rawKey} to "true"`;
+  }
+  return `the frontmatter field "${rawKey}" must not change`;
+}
+
+function validateFrontmatterGuardrails(
+  rawBase: RawFrontmatter,
+  rawProposed: RawFrontmatter,
+  before: AgentDefinition,
+  after: AgentDefinition,
+  errors: string[]
+): void {
+  if (rawProposed.duplicates.length > 0) {
+    errors.push(`it contains duplicate frontmatter keys: ${[...new Set(rawProposed.duplicates)].join(', ')}`);
+  }
+  if (rawProposed.malformedLines.length > 0) {
+    errors.push(`it contains nested or multi-line YAML in frontmatter: ${rawProposed.malformedLines.slice(0, 3).join(', ')}`);
+  }
+
+  for (const [lowerKey, entry] of rawProposed.entries) {
+    if (!rawBase.entries.has(lowerKey)) {
+      errors.push(`it introduces a new frontmatter key "${entry.rawKey}"`);
+      continue;
+    }
+    if (CORE_IDENTITY_KEYS.has(lowerKey)) continue;
+    const prev = rawBase.entries.get(lowerKey)!;
+    if (prev.value !== entry.value) {
+      errors.push(describeFieldEscalation(lowerKey, entry.rawKey, prev.value, entry.value));
+    }
+  }
+
+  const baseToolsLower = new Set(before.tools.map((t) => t.toLowerCase()));
+  const added = after.tools.filter((tool) => !baseToolsLower.has(tool.toLowerCase()));
+  if (added.length > 0) {
+    errors.push(`it adds tools the agent does not have: ${added.join(', ')}`);
+    const wildcards = added.filter((tool) => WILDCARD_TOOL_RE.test(tool));
+    if (wildcards.length > 0) {
+      errors.push(`it widens tools with wildcard/glob entries: ${wildcards.join(', ')}`);
+    }
+    const baseIdentity = (rawBase.entries.get('identity')?.value ?? rawBase.entries.get('actor_identity')?.value ?? '').toLowerCase();
+    const isObserver = baseIdentity === 'observer' || (baseIdentity === '' && !before.tools.some((t) => OPERATOR_MUTATING_TOOLS.has(t.toLowerCase())));
+    const escalatedOps = added.filter((tool) => OPERATOR_MUTATING_TOOLS.has(tool.toLowerCase()));
+    if (isObserver && escalatedOps.length > 0) {
+      errors.push(`it escalates an observer agent with operator mutating tools: ${escalatedOps.join(', ')}`);
+    }
+  }
+}
 
 const URL = /\bhttps?:\/\/[^\s)>\]]+/gi;
 
@@ -133,11 +260,14 @@ export function validatePromptProposal(check: PromptCheck): PromptValidation {
   if (after.model !== before.model) errors.push('the model must not change');
   if ((after.persona ?? '') !== (before.persona ?? '')) errors.push('the persona must not change');
 
-  // Tools: a rewrite may take capabilities away, never add one
-  const added = after.tools.filter((tool) => !before.tools.includes(tool));
-  if (added.length > 0) errors.push(`it adds tools the agent does not have: ${added.join(', ')}`);
-  if (after.tools.length < before.tools.length) {
-    warnings.push(`it removes tools: ${before.tools.filter((tool) => !after.tools.includes(tool)).join(', ')}`);
+  // Tools & frontmatter guardrails: no duplicate/nested/new keys, no escalation, tools may only be reduced
+  const rawBase = parseRawFrontmatter(base);
+  const rawProposed = parseRawFrontmatter(proposed);
+  validateFrontmatterGuardrails(rawBase, rawProposed, before, after, errors);
+  const afterToolsLower = new Set(after.tools.map((t) => t.toLowerCase()));
+  const removed = before.tools.filter((tool) => !afterToolsLower.has(tool.toLowerCase()));
+  if (removed.length > 0) {
+    warnings.push(`it removes tools: ${removed.join(', ')}`);
   }
 
   // Identity blocks: unchanged, none added, none removed

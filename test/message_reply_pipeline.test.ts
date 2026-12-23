@@ -137,12 +137,13 @@ describe('Message & Reply Pipeline: Burst debouncer, NO_REPLY filter & fence-awa
     debouncer.push(mk('part 2', 150));
     expect(flushed).toHaveLength(0);
 
-    vi.advanceTimersByTime(250);
+    await vi.advanceTimersByTimeAsync(250);
     expect(flushed).toHaveLength(1);
     expect(flushed[0]?.text).toBe('part 1\npart 2');
 
     // Slash command bypasses debounce immediately
     debouncer.push(mk('/status', 500));
+    await vi.advanceTimersByTimeAsync(0);
     expect(flushed).toHaveLength(2);
     expect(flushed[1]?.text).toBe('/status');
 

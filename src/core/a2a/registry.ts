@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { parse } from 'yaml';
 import { z } from 'zod';
 import { defaultProfileRoots, discoverProfiles, profileChain, userProfilesDir, type ProfileSource } from '../app/profile.js';
-import { DataClassificationSchema } from './types.js';
+import { A2ACapabilityTierSchema, DataClassificationSchema } from './types.js';
 
 export const REGISTRY_FILE_NAME = 'registry.yaml';
 const MAX_REGISTRY_BYTES = 256 * 1024;
@@ -49,11 +49,17 @@ const AccessSchema = z.object({
   classification: DataClassificationSchema.default('internal'),
   /** Asking for this changes money, access or records: the check is stricter and the owner is told. */
   sensitive: z.boolean().default(false),
+  /** Optional ceiling on the capability tier this profile may execute. */
+  max_tier: A2ACapabilityTierSchema.optional(),
+  /** Optional default capability tier required when a caller does not specify `requested_tier`. */
+  required_tier: A2ACapabilityTierSchema.optional(),
 });
 
 export const RegistryEntrySchema = z.object({
   /** The profile id (the folder name). */
   id: z.string().min(1),
+  /** Organizational department owning this profile for strict intra-department A2A routing. */
+  department: CapabilityTag.optional(),
   summary: z.string().min(1),
   capabilities: z.array(CapabilityTag).min(1),
   /** Example requests, in the owner's words. They anchor the semantic router and its cache. */
@@ -175,7 +181,13 @@ export function loadRegistry(options: LoadRegistryOptions = {}): LoadedRegistry 
   const envelope = z.object({ version: z.literal(1), ignore: z.array(z.string()).default([]), entries: z.array(z.unknown()) }).safeParse(doc);
   if (!envelope.success) return fail(`${file}: ${envelope.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ')}`);
 
-  const { profiles } = discoverProfiles(options.roots ?? defaultProfileRoots(env));
+  const { profiles, problems: profileProblems } = discoverProfiles(options.roots ?? defaultProfileRoots(env));
+  for (const problem of profileProblems) {
+    const match = problem.error.match(/profile id "([^"]+)" is already taken/);
+    if (match) {
+      problems.push({ id: match[1], error: `profile-id collision in ${problem.dir}: ${problem.error}` });
+    }
+  }
   const entries: RegistryEntry[] = [];
   const seen = new Set<string>();
 

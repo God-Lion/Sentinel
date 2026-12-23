@@ -224,11 +224,10 @@ export class ChannelGateway {
 
   registerAdapter(adapter: ChannelAdapter): void {
     adapter.onMessage = (msg) => {
-      if (this.debouncer) {
-        this.debouncer.push(msg);
-        return;
-      }
-      return this.dispatchInboundSafe(msg);
+      // Mark activity synchronously before routing/await can delay preemption.
+      this.activity.touch(msg.channel);
+      if (!this.debouncer) return this.dispatchInboundSafe(msg);
+      this.debouncer.push(msg);
     };
     this.adapters.set(adapter.id, adapter);
     this.log('info', `Registered adapter for channel "${adapter.id}" (${adapter.name})`);
@@ -682,7 +681,7 @@ export class ChannelGateway {
     payload: unknown,
     headers: Record<string, string | string[] | undefined> = {},
     rawBody?: string | Buffer
-  ): Promise<{ ok: boolean; status?: number; error?: string; challenge?: string }> {
+  ): Promise<{ ok: boolean; status?: number; error?: string; challenge?: string; deduplicated?: boolean }> {
     return dispatchGatewayWebhook(
       this.adapters.get(channelId),
       this.idempotency,

@@ -238,9 +238,9 @@ describe('Sprint 3 (Phase 2): Zero-Trust Security Layer', () => {
 
     it('resolves out-of-repo appdata paths and fails closed when SQLCipher is required but unavailable', () => {
       const winDir = resolveOutOfRepoDataDir({ LOCALAPPDATA: 'C:\\Users\\test\\AppData\\Local' }, 'win32');
-      expect(winDir).toContain('agent_pipline');
+      expect(winDir).toContain('sentinel');
       const linDir = resolveOutOfRepoDataDir({ XDG_DATA_HOME: '/home/test/.local/share' }, 'linux');
-      expect(linDir).toContain('agent_pipline');
+      expect(linDir).toContain('sentinel');
 
       const db = new Database(':memory:');
       try {

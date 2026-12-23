@@ -19,7 +19,7 @@
 import { node, Workflow, type NodeContext } from '@google/adk';
 import { getRunScope } from '../runtime/run_scope.js';
 import { compileTemplate, isTrue, renderTree, textOf, UnknownVariableError, type Scope } from './expr.js';
-import { resolveRoute, type RoutePlan } from './router.js';
+import { resolveRoute, routingFeatureValues, type RoutePlan } from './router.js';
 import type { StageDefinition, Step, ApprovalDefinition, EventDefinition, WorkflowSpec } from './workflow_spec.js';
 import type { WorkflowDefinition } from './workflows.js';
 import { askStructured, StructuredReplyError } from './structured.js';
@@ -389,6 +389,7 @@ async function execute(
   if (spec.routing) {
     rs.plan = resolveRoute(definition, request);
     scope.plan = rs.plan;
+    Object.assign(scope, routingFeatureValues(rs.plan));
     const event = spec.routing.event;
     if (event) await emit(rs, event);
   }

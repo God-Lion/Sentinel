@@ -83,7 +83,7 @@ describe('Devlopement Matrix & Human-in-the-Loop Orchestrator', () => {
   });
 
   describe('Sub-AI Delegation Tool (Headless Claude Code)', () => {
-    it('executes Claude Code tool runner with fallback simulation when CLI is absent', async () => {
+    it('fails closed as BLOCKED when Claude Code is unavailable in tests', async () => {
       const result = await runClaudeCode({
         prompt: 'Refactor passkey registration flow to enforce WebAuthn Level 3',
         workingDir: '.',
@@ -91,11 +91,13 @@ describe('Devlopement Matrix & Human-in-the-Loop Orchestrator', () => {
         allowedTools: 'Bash,Read,Edit',
       });
 
-      expect(result.status).toBe('COMPLETED');
-      expect(result.output).toBeDefined();
+      expect(result.status).toBe('BLOCKED');
+      expect(result.simulated).toBe(true);
+      expect(result.output).toBeNull();
+      expect(result.error).toMatch(/Claude Code is unavailable/);
     });
 
-    it('executes runClaudeCodeTool through ADK FunctionTool wrapper', async () => {
+    it('executes runClaudeCodeTool through ADK FunctionTool wrapper and reports the blocked result', async () => {
       const res = await invokeTool(runClaudeCodeTool, {
         prompt: 'Verify MFA bypass resistance',
         workingDir: '.',
@@ -103,7 +105,8 @@ describe('Devlopement Matrix & Human-in-the-Loop Orchestrator', () => {
         maxTurns: 1,
       });
 
-      expect(res.status).toBe('COMPLETED');
+      expect(res.status).toBe('BLOCKED');
+      expect(res.error).toMatch(/Claude Code is unavailable/);
     });
   });
 

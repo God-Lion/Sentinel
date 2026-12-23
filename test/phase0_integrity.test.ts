@@ -21,7 +21,7 @@ describe('Phase 0 Integrity & No-Silent-Mocks', () => {
     const gen = new ContextSynthesisGenerator();
     const report = await gen.generateReport(process.cwd(), { maxDepth: 1, maxFiles: 50 });
     expect(report).toContain('# Project Overview:');
-    expect(report).toContain('agent_pipline');
+    expect(report).toContain('sentinel');
     expect(report).not.toContain('placeholder');
   });
 

@@ -8,6 +8,7 @@ import {
 } from '../connectors/composio/index.js';
 import {
   GoogleSheetsHelper,
+  formatSheetRange,
   sheetsReadRangeTool,
   sheetsAppendRowTool,
 } from '../connectors/google-sheets/index.js';
@@ -41,6 +42,34 @@ describe('Phase 2: Composio & SaaS Connectors', () => {
     it('falls back to act on unknown actions for zero-trust safety', () => {
       expect(classifyComposioAction('STRIPE_CHARGE_CUSTOMER', 'Execute financial transaction')).toBe('act');
       expect(classifyComposioAction('CUSTOM_MYSTERY_ACTION', 'Do something completely undefined')).toBe('act');
+      expect(classifyComposioAction('', '')).toBe('act');
+      expect(classifyComposioAction('___---___', '')).toBe('act');
+      expect(classifyComposioAction('UNKNOWN_OP', 'Ambiguous helper')).toBe('act');
+    });
+
+    it('matches compound snake_case write verbs and destructive act verbs', () => {
+      expect(classifyComposioAction('SHEETS_ADD_ROW', '')).toBe('write');
+      expect(classifyComposioAction('SHEETS_BATCH_UPDATE', '')).toBe('write');
+      expect(classifyComposioAction('MAIL_CREATE_DRAFT', '')).toBe('write');
+      expect(classifyComposioAction('STRIPE_CHARGE_CARD', '')).toBe('act');
+      expect(classifyComposioAction('STRIPE_REFUND_PAYMENT', '')).toBe('act');
+      expect(classifyComposioAction('IAM_REVOKE_TOKEN', '')).toBe('act');
+      expect(classifyComposioAction('IAM_GRANT_ROLE', '')).toBe('act');
+      expect(classifyComposioAction('APP_DEPLOY_PROD', '')).toBe('act');
+      expect(classifyComposioAction('DATA_PURGE_LOGS', '')).toBe('act');
+      expect(classifyComposioAction('ORG_INVITE_MEMBER', '')).toBe('act');
+      expect(classifyComposioAction('CACHE_WIPE_ALL', '')).toBe('act');
+      expect(classifyComposioAction('NODE_TERMINATE_INSTANCE', '')).toBe('act');
+    });
+
+    it('enforces strict precedence act > write > read for mixed-verb actions', () => {
+      expect(classifyComposioAction('GMAIL_GET_AND_DELETE', 'Read then remove')).toBe('act');
+      expect(classifyComposioAction('GMAIL_UPDATE_AND_SEND', 'Modify and send')).toBe('act');
+      expect(classifyComposioAction('DOCS_READ_AND_UPDATE', 'Inspect and edit')).toBe('write');
+      expect(classifyComposioAction('CUSTOM_ACTION', 'Fetch and delete record')).toBe('act');
+      expect(classifyComposioAction('CUSTOM_ACTION', 'Fetch and update record')).toBe('write');
+      expect(classifyComposioAction('CUSTOM_ACTION', 'List items only')).toBe('read');
+      expect(classifyComposioAction('CUSTOM_ACTION', 'Fetches and updates record')).toBe('act');
     });
   });
 
@@ -216,11 +245,101 @@ describe('Phase 2: Composio & SaaS Connectors', () => {
       expect(res.success).toBe(true);
     });
 
-    it('appends rows to spreadsheet', async () => {
+    it('appends rows to spreadsheet using true append semantics (not overwrite)', async () => {
       const helper = new GoogleSheetsHelper({ mockMode: true });
       const res = await helper.appendRow('sheet-456', 'Transactions', ['2026-10-03', 'Subscription', 49.99]);
 
       expect(res.success).toBe(true);
+      expect(res.appendedRows).toBe(1);
+      expect(res.updatedRange).toBe('Transactions!A1');
+    });
+
+    it('sends GOOGLE_SHEETS_APPEND_VALUES with INSERT_ROWS and never calls GOOGLE_SHEETS_BATCH_UPDATE', async () => {
+      const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+      const mockFetch = vi.fn().mockImplementation(async (url: string, init: RequestInit) => {
+        calls.push({ url, body: JSON.parse(String(init.body)) });
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            data: {
+              updates: {
+                updatedRange: `'Q3 Expenses'!A${calls.length + 1}:C${calls.length + 1}`,
+                updatedRows: 1,
+              },
+            },
+          }),
+        };
+      });
+
+      const helper = new GoogleSheetsHelper({
+        apiKey: 'comp_test_key',
+        fetch: mockFetch as any,
+        mockMode: false,
+      });
+
+      const r1 = await helper.appendRow('sheet-123', 'Q3 Expenses', ['2026-12-01', 'Cloud', 120]);
+      const r2 = await helper.appendRow('sheet-123', "O'Brien's Ledger", ['2026-12-02', 'Domain', 15]);
+      const r3 = await helper.appendRows('sheet-123', 'Batch', [['a', 1], ['b', 2]], {
+        valueInputOption: 'RAW',
+        insertDataOption: 'OVERWRITE',
+      });
+
+      expect(calls).toHaveLength(3);
+      expect(calls[0].url).toContain('/actions/GOOGLE_SHEETS_APPEND_VALUES/execute');
+      expect(calls[0].url).not.toContain('GOOGLE_SHEETS_BATCH_UPDATE');
+      expect(calls[0].body).toMatchObject({
+        spreadsheetId: 'sheet-123',
+        range: "'Q3 Expenses'!A1",
+        values: [['2026-12-01', 'Cloud', 120]],
+        valueInputOption: 'USER_ENTERED',
+        insertDataOption: 'INSERT_ROWS',
+      });
+      expect(calls[1].body.range).toBe("'O''Brien''s Ledger'!A1");
+      expect(calls[2].body).toMatchObject({
+        range: 'Batch!A1',
+        values: [['a', 1], ['b', 2]],
+        valueInputOption: 'RAW',
+        insertDataOption: 'OVERWRITE',
+      });
+      expect(r1).toEqual({ success: true, appendedRows: 1, updatedRange: "'Q3 Expenses'!A2:C2" });
+      expect(r2.appendedRows).toBe(1);
+      expect(r3.appendedRows).toBe(2);
+    });
+
+    it('handles empty appendRows as a no-op and rejects blank ids or sheet names', async () => {
+      const mockFetch = vi.fn();
+      const helper = new GoogleSheetsHelper({
+        apiKey: 'comp_test_key',
+        fetch: mockFetch as any,
+        mockMode: false,
+      });
+
+      const empty = await helper.appendRows('sheet-123', 'Sheet1', []);
+      expect(empty).toEqual({ success: true, appendedRows: 0 });
+      expect(mockFetch).not.toHaveBeenCalled();
+
+      await expect(helper.appendRow('   ', 'Sheet1', ['x'])).rejects.toThrow(/Spreadsheet ID/i);
+      await expect(helper.appendRow('sheet-123', '   ', ['x'])).rejects.toThrow(/Sheet name/i);
+      expect(formatSheetRange('Plain_Tab', 'A1:B2')).toBe('Plain_Tab!A1:B2');
+      expect(formatSheetRange("'Already Quoted'", 'A1')).toBe("'Already Quoted'!A1");
+    });
+
+    it('propagates remote API errors from appendRows', async () => {
+      const mockFetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 500,
+        text: async () => 'upstream sheets failure',
+      });
+      const helper = new GoogleSheetsHelper({
+        apiKey: 'comp_test_key',
+        fetch: mockFetch as any,
+        mockMode: false,
+      });
+
+      await expect(helper.appendRow('sheet-123', 'Logs', ['entry'])).rejects.toThrow(
+        /Failed to append rows/i
+      );
     });
 
     it('executes sheetsReadRangeTool and sheetsAppendRowTool', async () => {

@@ -8,6 +8,7 @@ import { renderTaskBrief } from '../src/core/a2a/dispatcher.js';
 import { createContext, createTask } from '../src/core/a2a/index.js';
 import { decode, toonIfSmaller, TOON_NOTE } from '../src/core/utils/toon.js';
 import { runContextSizeSuite, syntheticBankFeed, syntheticDirectory } from '../src/core/evals/context_size.js';
+import { resetRunGuards } from '../src/core/runtime/run_guards.js';
 
 /**
  * The places an agent is handed uniform JSON: a long directory listing, a JSON data file, the input of a delegated task. Each is
@@ -38,6 +39,10 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await fs.rm(workspace, { recursive: true, force: true }).catch(() => undefined);
+});
+
+beforeEach(() => {
+  resetRunGuards();
 });
 
 afterEach(() => {

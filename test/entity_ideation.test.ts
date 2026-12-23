@@ -29,7 +29,7 @@ describe('Entity ideation never builds on its own', () => {
     const submit = vi.fn(async () => report);
     const create = vi.fn();
     const directory: any = { get: vi.fn(() => ({ service: { submit } })), defaultName: () => 'godlion', names: () => ['godlion'] };
-    const entity = new Entity({ directory, board: { create } as any });
+    const entity = new Entity({ directory, board: { create, snapshot: () => ({ tasks: [] }) } as any });
     return { submit, create, entity };
   };
 
@@ -107,7 +107,7 @@ describe('Entity ideation never builds on its own', () => {
       let now = 10_000_000;
       const submit = vi.fn(async () => report);
       const directory: any = { get: vi.fn(() => ({ service: { submit } })), defaultName: () => 'godlion', names: () => ['godlion'] };
-      const entity = new Entity({ directory, board: { create: vi.fn() } as any, now: () => now });
+      const entity = new Entity({ directory, board: { create: vi.fn(), snapshot: () => ({ tasks: [] }) } as any, now: () => now });
       for (let i = 0; i < 8; i++) {
         await entity.idle();
         now += 60_000;

@@ -21,6 +21,7 @@ RUN pnpm install --frozen-lockfile
 # Copy application source code and configuration
 COPY tsconfig.json vite.config.ts ./
 COPY scripts/ ./scripts/
+COPY bin/ ./bin/
 COPY profiles/ ./profiles/
 COPY src/ ./src/
 
@@ -70,6 +71,7 @@ COPY --from=builder --chown=node:node /build/package.json ./package.json
 COPY --from=builder --chown=node:node /build/dist ./dist
 COPY --from=builder --chown=node:node /build/profiles ./profiles
 COPY --from=builder --chown=node:node /build/scripts ./scripts
+COPY --from=builder --chown=node:node /build/bin ./bin
 
 # Environment configurations
 ENV NODE_ENV=production
@@ -81,6 +83,8 @@ ENV PIPELINE_SCHEDULE_DB=/app/db/schedules.db
 ENV PIPELINE_PREFS_DB=/app/db/preferences.db
 ENV PIPELINE_LESSONS_DB=/app/db/lessons.db
 ENV PIPELINE_RUN_DB=/app/db/run_state.db
+ENV PIPELINE_EVENTS_DB=/app/db/events.db
+ENV PIPELINE_CONTEXT_DB=/app/db/context.db
 ENV PIPELINE_LOG_DIR=/app/logs
 
 # Switch to non-root node user for zero-trust container security

@@ -31,6 +31,7 @@ ignore: [assistant]
 # Owner decision (2026-10-06): the owner may reach software-engineering and godlion (no human checkpoint of their own) straight from the assistant, without a confirmation each time.
 entries:
   - id: software-engineering
+    department: engineering
     summary: "Autonomous software team: PRD, architecture spec, implementation, and a zero-trust quality gate."
     capabilities: [software-delivery, code-implementation, code-review, product-requirements, devops, ui-design]
     examples:
@@ -47,10 +48,11 @@ entries:
       - { name: ux-ui-designer, capabilities: [ui-design] }
     sla: { typical_seconds: 900, max_seconds: 7200 }
     fallback_to: godlion
-    access: { required_roles: [owner], classification: internal, sensitive: true, allow_ungated_roles: [owner] }
+    access: { required_roles: [owner], classification: internal, sensitive: true, allow_ungated_roles: [owner], max_tier: tier-2 }
 
 
   - id: architecture
+    department: architecture
     summary: "Enterprise systems modelling, C4 blueprints, cloud cost forecasting and compliance validation."
     capabilities: [system-design, cloud-architecture, cost-estimation, compliance-validation]
     examples:
@@ -64,6 +66,7 @@ entries:
     sla: { typical_seconds: 300, max_seconds: 2400 }
 
   - id: accounting
+    department: finance
     summary: "Bank reconciliation, spreadsheet formula audit, tax analysis and balance sheet integrity, with a finance controller approval."
     capabilities: [invoicing, audit, reconciliation, tax-analysis, financial-reporting]
     examples:
@@ -78,6 +81,7 @@ entries:
     access: { required_roles: [owner], classification: confidential, sensitive: true }
 
   - id: research-and-writing
+    department: research
     summary: "Literature synthesis, deep topic research, long-form drafting and editorial review."
     capabilities: [research, literature-review, long-form-writing, editing]
     examples:
@@ -92,6 +96,7 @@ entries:
     sla: { typical_seconds: 240, max_seconds: 1800 }
 
   - id: media-production
+    department: media
     summary: "Media production: creative direction, scripts, storyboards and asset packaging."
     capabilities: [creative-direction, scriptwriting, storyboarding, asset-packaging, visual-production]
     examples:
@@ -106,6 +111,7 @@ entries:
     sla: { typical_seconds: 300, max_seconds: 2400 }
 
   - id: project-management
+    department: project-management
     summary: "Agile delivery: milestones, acceptance criteria, board tasks and risk checks on timeline, budget and dependencies."
     capabilities: [project-planning, risk-assessment, task-breakdown, sprint-planning]
     examples:
@@ -118,6 +124,7 @@ entries:
     sla: { typical_seconds: 120, max_seconds: 900 }
 
   - id: general-it
+    department: it
     summary: "IT service management, access authorization, incident postmortems and asset provisioning, with an IT director approval."
     capabilities: [it-support, access-management, incident-postmortem, asset-provisioning]
     examples:
@@ -132,6 +139,7 @@ entries:
     access: { required_roles: [owner], classification: confidential, sensitive: true }
 
   - id: corporate-governance
+    department: governance
     summary: "Enterprise deliberation by autonomous agents with a mandatory human governance gate (extends serafort)."
     capabilities: [corporate-governance, board-deliberation, policy-review, risk-oversight]
     examples:
@@ -140,9 +148,10 @@ entries:
     can_arbitrate: true
     sla: { typical_seconds: 600, max_seconds: 7200 }
     fallback_to: serafort
-    access: { required_roles: [owner], classification: confidential, sensitive: true }
+    access: { required_roles: [owner], classification: confidential, sensitive: true, max_tier: tier-3 }
 
   - id: serafort
+    department: governance
     summary: "C-suite enterprise deliberation (CEO, CFO, CTO, CISO and more) with a human gate, plus an operational partner workflow."
     capabilities: [executive-deliberation, enterprise-strategy, security-governance, compliance-audit, identity-governance]
     examples:
@@ -155,9 +164,10 @@ entries:
       - { name: compliance-auditor, capabilities: [compliance-audit] }
       - { name: iam-administrator, capabilities: [identity-governance] }
     sla: { typical_seconds: 600, max_seconds: 7200 }
-    access: { required_roles: [owner], classification: confidential, sensitive: true }
+    access: { required_roles: [owner], classification: confidential, sensitive: true, max_tier: tier-3 }
 
   - id: godlion
+    department: engineering
     summary: "Software-delivery specialists: product, architecture, engineering, design and DevOps, with no human gate."
     capabilities: [software-delivery, code-implementation, code-review, product-requirements, devops, ui-design]
     examples:
@@ -169,4 +179,4 @@ entries:
       - { name: system-architect, capabilities: [system-design] }
       - { name: dev-ops, capabilities: [devops] }
     sla: { typical_seconds: 900, max_seconds: 7200 }
-    access: { required_roles: [owner], classification: internal, sensitive: true, allow_ungated_roles: [owner] }
+    access: { required_roles: [owner], classification: internal, sensitive: true, allow_ungated_roles: [owner], max_tier: tier-2 }

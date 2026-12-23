@@ -165,7 +165,7 @@ export async function dispatchGatewayWebhook(
   payload: unknown,
   headers: Record<string, string | string[] | undefined>,
   rawBody?: string | Buffer
-): Promise<{ ok: boolean; status?: number; error?: string; challenge?: string }> {
+): Promise<{ ok: boolean; status?: number; error?: string; challenge?: string; deduplicated?: boolean }> {
   if (!adapter) {
     return { ok: false, status: 404, error: `Channel adapter "${channelId}" not found or disabled` };
   }
@@ -176,7 +176,7 @@ export async function dispatchGatewayWebhook(
   const deliveryId = extractWebhookDeliveryId(headers);
   const claimKey = deliveryId ? `${channelId}:${deliveryId}` : undefined;
   if (claimKey && !idempotency.claim('webhook', claimKey).claimed) {
-    return { ok: true, status: 200 };
+    return { ok: true, status: 200, deduplicated: true };
   }
 
   try {

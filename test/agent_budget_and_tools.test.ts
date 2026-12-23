@@ -5,6 +5,7 @@ import * as path from 'path';
 import { setWorkspaceRoot, setRepoPath, listWorkspaceDirTool, resolveWorkspacePath } from '../src/core/index.js';
 import { turnTimeoutMs, DEFAULT_TURN_TIMEOUT_MS, WRITER_TURN_TIMEOUT_MS, maxLlmCalls, DEFAULT_MAX_LLM_CALLS, WRITER_MAX_LLM_CALLS } from '../src/core/server/agent_runner.js';
 import { invokeTool } from '../src/core/utils/tool_helper.js';
+import { resetRunGuards } from '../src/core/runtime/run_guards.js';
 import { godlion } from './support/apps.js'; // the application whose agents these tests use
 
 const { getAgent } = godlion;
@@ -76,6 +77,7 @@ describe('list_workspace_directory with a blank path', () => {
   afterEach(() => fs.rm(dir, { recursive: true, force: true }));
 
   const names = async (args: Record<string, unknown>) => {
+    resetRunGuards();
     const res: any = await invokeTool(listWorkspaceDirTool as any, args);
     return { status: res.status, names: (res.entries ?? []).map((e: any) => e.name).sort() };
   };

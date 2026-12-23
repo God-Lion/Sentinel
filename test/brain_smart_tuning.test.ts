@@ -281,6 +281,7 @@ describe('codebase snapshot awareness, delegation, and cross-platform MCP config
   it('delegates codebase initiatives away from assistant to an engineering profile via A2A', async () => {
     const created: Array<{ app: string; title: string }> = [];
     const board = {
+      snapshot: () => ({ tasks: [] }),
       create: vi.fn((app: string, input: { title: string }) => {
         created.push({ app, title: input.title });
         return { id: 'TASK-CODE1', title: input.title };

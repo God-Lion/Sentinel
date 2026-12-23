@@ -14,6 +14,8 @@ import {
 } from '../../core/server/lease.js';
 import { getDbDir } from '../../core/utils/sqlite_file.js';
 import { SESSION_DATABASE_ALLOWLIST } from '../../core/utils/session_export.js';
+import { verifyBundleChecksum } from '../../core/deploy/canary_verify.js';
+import { inspectSqliteStorageDirectory } from '../../core/utils/storage_gate.js';
 import { CliApiClient, resolveApiBaseUrl } from '../client.js';
 import { CliError, EXIT_CODE, type CommandHandler } from '../contracts.js';
 
@@ -267,6 +269,44 @@ export interface DoctorCheck {
   meta?: Record<string, unknown>;
 }
 
+function readStringFlag(args: readonly string[], name: string): string | undefined {
+  const idx = args.indexOf(name);
+  if (idx >= 0 && idx + 1 < args.length) return args[idx + 1];
+  return undefined;
+}
+
+function runDeepStorageCheck(dbDir: string): DoctorCheck {
+  const verdict = inspectSqliteStorageDirectory(dbDir);
+  return {
+    id: 'sqlite_wal_health',
+    ok: true,
+    severity: verdict.decision === 'keep_sqlite' ? 'ok' : 'warn',
+    detail: `${verdict.decision}: ${verdict.snapshot.dbCount} db(s), maxWal=${verdict.snapshot.maxWalSizeMb}MB`,
+    meta: {
+      engine: verdict.engine,
+      decision: verdict.decision,
+      triggeredGates: verdict.triggeredGates,
+      dbCount: verdict.snapshot.dbCount,
+      maxWalSizeMb: verdict.snapshot.maxWalSizeMb,
+    },
+  };
+}
+
+function runBundleChecksumCheck(bundlePath: string, expectedSha?: string): DoctorCheck {
+  const result = verifyBundleChecksum(bundlePath, expectedSha ?? '');
+  return {
+    id: 'bundle_checksum',
+    ok: result.ok,
+    severity: result.ok ? 'ok' : 'fail',
+    detail: result.ok ? `Bundle SHA-256 verified (${result.actualSha256})` : (result.error ?? 'Bundle verification failed'),
+    meta: {
+      archivePath: result.archivePath,
+      ...(result.expectedSha256 ? { expectedSha256: result.expectedSha256 } : {}),
+      ...(result.actualSha256 ? { actualSha256: result.actualSha256 } : {}),
+    },
+  };
+}
+
 export const cmdDoctor: CommandHandler = async (ctx) => {
   const deep = ctx.args.includes('--deep');
   const checks: DoctorCheck[] = [];
@@ -375,6 +415,15 @@ export const cmdDoctor: CommandHandler = async (ctx) => {
         severity: 'warn',
         detail: `Ollama unreachable at ${target} (${err instanceof Error ? err.message : String(err)})`,
       });
+    }
+  }
+
+  // 6. Deep storage gate + optional release bundle SHA-256 check
+  if (deep) {
+    checks.push(runDeepStorageCheck(dbDir));
+    const bundlePath = readStringFlag(ctx.args, '--bundle');
+    if (bundlePath) {
+      checks.push(runBundleChecksumCheck(bundlePath, readStringFlag(ctx.args, '--sha256')));
     }
   }
 

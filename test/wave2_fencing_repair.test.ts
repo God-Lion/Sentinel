@@ -73,11 +73,13 @@ describe('Wave 2: Webhook idempotency keys', () => {
       callbackUrl: 'https://example.test/hook',
       fetch: fetchSpy as unknown as typeof fetch,
       now: () => 1_000_000,
+      secret: 'wave2-webhook-secret',
     });
     adapter.onMessage = (msg) => received.push(msg.text);
 
-    const first = await adapter.handlePayload({ text: 'deploy' }, { 'idempotency-key': 'req-123' });
-    const replay = await adapter.handlePayload({ text: 'deploy' }, { 'idempotency-key': 'req-123' });
+    const reqHeaders = { 'idempotency-key': 'req-123', 'x-webhook-secret': 'wave2-webhook-secret' };
+    const first = await adapter.handlePayload({ text: 'deploy' }, reqHeaders);
+    const replay = await adapter.handlePayload({ text: 'deploy' }, reqHeaders);
     expect(first).toEqual({ ok: true, status: 200 });
     expect(replay).toEqual({ ok: true, status: 200, deduplicated: true });
     expect(received).toEqual(['deploy']);

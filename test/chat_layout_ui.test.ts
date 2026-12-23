@@ -42,7 +42,7 @@ describe('Chat UI decluttered layout, progress strip & morphing dock contracts',
 
     const dock = readUi('components/ChatInputDock.tsx');
     expect(dock).toContain("pb: 'max(12px, env(safe-area-inset-bottom))'");
-    expect(dock).toContain('width: 48,\n                    height: 48');
+    expect(dock).toMatch(/width:\s*48,\s*height:\s*48/);
     expect(dock).toContain('ResizeObserver');
   });
 

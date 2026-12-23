@@ -22,6 +22,12 @@ export type A2AStatus = z.infer<typeof A2AStatusSchema>;
 export const DataClassificationSchema = z.enum(['public', 'internal', 'confidential']);
 export type DataClassification = z.infer<typeof DataClassificationSchema>;
 
+export const A2ACapabilityTierSchema = z.enum(['tier-0', 'tier-1', 'tier-2', 'tier-3']);
+export type A2ACapabilityTier = z.infer<typeof A2ACapabilityTierSchema>;
+
+export const A2AActorIdentitySchema = z.enum(['observer', 'operator']);
+export type A2AActorIdentity = z.infer<typeof A2AActorIdentitySchema>;
+
 /** Who is asking. The roles and attributes are what the authorization check (RBAC/ABAC) reads; the assistant fills them in, an agent never does. */
 export const A2APrincipalSchema = z
   .object({
@@ -55,6 +61,8 @@ export const A2AConstraintsSchema = z
     forbidden_actions: z.array(z.string().min(1)).default([]),
     /** When set, anything that changes the world waits for the owner, whatever the recipient's own gate says. */
     require_approval: z.boolean().default(false),
+    /** Optional capability tier requested for this delegation (Observer: tier-0/1, Operator: tier-2/3). */
+    requested_tier: A2ACapabilityTierSchema.optional(),
     /** Epoch ms after which the result is no longer wanted. */
     deadline_at: z.number().int().positive().optional(),
   })

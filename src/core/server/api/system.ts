@@ -5,6 +5,8 @@ import { refreshSlmTelemetryHealth } from '../../channels/slm_dispatcher.js';
 import { ServiceError, describeLlm } from '../initiative_service.js';
 import { mnemoryClient } from '../../memory/mnemory/client.js';
 import { sharedGitHubAuthMonitor } from '../../daemon/github_auth_guard.js';
+import { getDbDir } from '../../utils/sqlite_file.js';
+import { inspectSqliteStorageDirectory } from '../../utils/storage_gate.js';
 import { NEXT, type ApiHandler } from './types.js';
 
 export const systemRoutes: ApiHandler = async (rq, deps) => {
@@ -36,6 +38,7 @@ export const systemRoutes: ApiHandler = async (rq, deps) => {
 
   if (route === 'GET /api/health') {
     const llm = describeLlm();
+    const storageVerdict = inspectSqliteStorageDirectory(getDbDir());
     return sendJson(res, 200, {
       ok: true,
       running: directory.runningCount(),
@@ -48,6 +51,12 @@ export const systemRoutes: ApiHandler = async (rq, deps) => {
       claudeCode: process.env.ANTHROPIC_API_KEY && process.env.MOCK_CLAUDE_CODE !== 'true' ? 'configured' : 'simulated',
       // Whether what the agents remember outlives a restart, and what is held (the Mnemory server is probed, never written to)
       memory: mnemoryClient.status(),
+      storage: {
+        engine: storageVerdict.engine,
+        decision: storageVerdict.decision,
+        dbCount: storageVerdict.snapshot.dbCount,
+        maxWalSizeMb: storageVerdict.snapshot.maxWalSizeMb,
+      },
       ...(sharedGitHubAuthMonitor.getStatus() ? { githubAuth: sharedGitHubAuthMonitor.getStatus() } : {}),
     });
   }

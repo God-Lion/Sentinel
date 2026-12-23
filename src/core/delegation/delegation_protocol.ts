@@ -18,6 +18,9 @@ export class DelegationManager {
   private readonly maxDepth: number;
   private readonly defaultTimeoutMs: number;
   private readonly executor?: (agent: string, task: string, input: Record<string, unknown>) => Promise<unknown>;
+  private readonly agentDepartments: Map<string, string>;
+  private readonly departmentOf?: (agentName: string) => string | undefined;
+  private readonly enforceDepartments: boolean;
   private readonly activeRequests = new Map<string, DelegationRequest>();
 
   constructor(options: DelegationOptions = {}, threadManager: ThreadManager = getSharedThreadManager()) {
@@ -25,6 +28,20 @@ export class DelegationManager {
     this.maxDepth = options.maxDepth ?? 3;
     this.defaultTimeoutMs = options.defaultTimeoutMs ?? 30000;
     this.executor = options.agentExecutor;
+    this.agentDepartments = new Map(
+      Object.entries(options.agentDepartments ?? {}).map(([agent, dept]) => [
+        agent.toLowerCase().trim(),
+        dept.toLowerCase().trim(),
+      ])
+    );
+    this.departmentOf = options.departmentOf;
+    this.enforceDepartments = options.enforceDepartments ?? false;
+  }
+
+  private resolveAgentDepartment(agentName: string): string | undefined {
+    const normalized = agentName.toLowerCase().trim();
+    const resolved = this.departmentOf?.(normalized) ?? this.agentDepartments.get(normalized);
+    return resolved?.toLowerCase().trim() || undefined;
   }
 
   /**
@@ -81,6 +98,30 @@ export class DelegationManager {
         fromAgent,
         toAgent,
         error: `Delegation recursion depth limit exceeded (current: ${depth}, max: ${this.maxDepth})`,
+        durationMs: Date.now() - startTime,
+      };
+    }
+
+    // 4. Intra-department boundary check
+    const fromDept = this.resolveAgentDepartment(fromAgent);
+    const toDept = this.resolveAgentDepartment(toAgent);
+    if (this.enforceDepartments && (!fromDept || !toDept)) {
+      return {
+        delegationId,
+        success: false,
+        fromAgent,
+        toAgent,
+        error: `Cross-department delegation denied: unknown department for ${!fromDept ? `"${fromAgent}"` : `"${toAgent}"`}`,
+        durationMs: Date.now() - startTime,
+      };
+    }
+    if (fromDept && toDept && fromDept !== toDept) {
+      return {
+        delegationId,
+        success: false,
+        fromAgent,
+        toAgent,
+        error: `Cross-department peer delegation denied: "${fromAgent}" (${fromDept}) cannot directly delegate to "${toAgent}" (${toDept}); route via central orchestrator.`,
         durationMs: Date.now() - startTime,
       };
     }

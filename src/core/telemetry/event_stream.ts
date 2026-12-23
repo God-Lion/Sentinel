@@ -10,7 +10,7 @@ import {
   AuditLogArchivalJob,
 } from '../types/telemetry.js';
 import { sanitizeLogValue } from './log_sanitizer.js';
-import type { AuditStore } from './audit_store.js';
+import type { AuditRow, AuditStore } from './audit_store.js';
 
 export interface VoiceLatencyMetricsEvent {
   traceId?: string;
@@ -70,12 +70,18 @@ export const AUDIT_WINDOW = 5000;
 export class AuditQueue {
   public jobs: AuditLogArchivalJob[] = [];
   private store?: AuditStore;
+  private shadowWriter?: { mirrorAuditRow(row: AuditRow): unknown };
   private storeFailed = false;
 
   /** Records from now on are also written to `store` (a record already in the window is not back-filled). */
   attach(store: AuditStore | undefined): void {
     this.store = store;
     this.storeFailed = false;
+  }
+
+  /** Optionally mirrors committed audit rows into a shadow Event Sourcing writer (non-blocking, fail-safe). */
+  attachShadowWriter(writer: { mirrorAuditRow(row: AuditRow): unknown } | undefined): void {
+    this.shadowWriter = writer;
   }
 
   get durable(): boolean {
@@ -89,7 +95,11 @@ export class AuditQueue {
     let id = `job-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
     if (this.store) {
       try {
-        id = `audit-${this.store.append(sanitizedJob).id}`;
+        const row = this.store.append(sanitizedJob);
+        id = `audit-${row.id}`;
+        if (this.shadowWriter) {
+          Promise.resolve(this.shadowWriter.mirrorAuditRow(row)).catch(() => {});
+        }
       } catch (err) {
         // A broken audit file must not stop the work, but it must not be silent either: say so once, until it recovers
         if (!this.storeFailed) console.error('[Audit] could not write the audit trail to disk:', (err as Error)?.message ?? err);

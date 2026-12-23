@@ -15,6 +15,7 @@ import type { BoardRunRecord, GoalCounts, GoalPatch, GoalRecord, NewGoalRecord, 
 import { buildTaskPatchSql, cleanDetail, toGoal, toRun, toTask, type GoalRow, type RunRow, type TaskRow } from './store_rows.js';
 import { createBoardSchema } from './store_schema.js';
 import { sweepOrphanedBoardRuns, updateTaskIfRevision, type OrphanSweepResult } from './recovery.js';
+import { PartitionStore } from './partition_store.js';
 
 // The records are defined in store_types.ts; they are named here too because this is where the rest of the code imports them from
 export type { BoardRunRecord, GoalCounts, GoalPatch, GoalRecord, NewGoalRecord, NewTaskRecord, TaskPatch, TaskRecord } from './store_types.js';
@@ -190,6 +191,11 @@ export class BoardStore {
       heartbeatAt: row.heartbeat_at,
       expiresAt: row.expires_at,
     }));
+  }
+
+  /** Partition-scoped lease naming & crash-safe `WAITING_IO` suspension persistence. */
+  partitions(): PartitionStore {
+    return new PartitionStore({ db: () => this.db, getTask: (id) => this.get(id), bump: () => this.bump(), releasePathLease: (id) => this.releasePathLease(id) });
   }
 
   private get db(): Database.Database {

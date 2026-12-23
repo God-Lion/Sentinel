@@ -90,6 +90,20 @@ export function createBoardSchema(conn: Database.Database): void {
       expires_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS board_path_leases_by_root ON board_path_leases (workspace_root, expires_at);
+    CREATE TABLE IF NOT EXISTS board_io_waits (
+      task_id TEXT PRIMARY KEY,
+      partition_key TEXT NOT NULL,
+      idempotency_key TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      callback_token TEXT,
+      suspended_at INTEGER NOT NULL,
+      heartbeat_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      resumed_at INTEGER,
+      resume_payload TEXT
+    );
+    CREATE INDEX IF NOT EXISTS board_io_waits_by_expiry ON board_io_waits (resumed_at, expires_at);
+    CREATE INDEX IF NOT EXISTS board_io_waits_by_partition ON board_io_waits (partition_key, resumed_at);
     CREATE TABLE IF NOT EXISTS board_settings (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL

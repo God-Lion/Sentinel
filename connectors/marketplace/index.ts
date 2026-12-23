@@ -10,11 +10,14 @@
  *
  * Completely domain-agnostic: knows nothing about RLS, tenants, agents, Serafort, or SaaS apps.
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
+  isTierAllowedForIdentity,
   validateConnectorManifest,
+  writeJsonAtomic,
+  type ActorIdentity,
   type CapabilityTier,
   type ConnectorHealth,
   type ConnectorHostContext,
@@ -385,13 +388,35 @@ export class ConnectorMarketplace {
   }
 
   /**
-   * Pre-flight gate for Tier 2/3 dispatch: refuses mutation dispatch if the connector
-   * is unmounted or its enforcement floor / health is degraded or error.
+   * Pre-flight gate for capability-tier dispatch:
+   * - Enforces dual-identity split when `actorIdentity` is supplied (Observer: tier-0/1 only)
+   * - Enforces manifest `capabilities.supportedTiers` declaration when present
+   * - Refuses Tier 2/3 mutation dispatch if the connector is unmounted or unhealthy
    */
   async checkTierGate(
     connectorId: string,
-    tier: CapabilityTier
+    tier: CapabilityTier,
+    options?: { actorIdentity?: ActorIdentity }
   ): Promise<{ allowed: boolean; reason?: string; health: ConnectorHealth }> {
+    if (options?.actorIdentity && !isTierAllowedForIdentity(tier, options.actorIdentity)) {
+      return {
+        allowed: false,
+        reason: `Fail-closed Tier gate: identity "${options.actorIdentity}" cannot invoke "${tier}" on connector "${connectorId}" (Observer is restricted to tier-0/tier-1).`,
+        health: { status: 'error', detail: 'Blocked by dual-identity split before health check' },
+      };
+    }
+
+    const supportedTiers =
+      this.mountedMap.get(connectorId)?.manifest.capabilities.supportedTiers ??
+      this.catalogMap.get(connectorId)?.manifest.capabilities.supportedTiers;
+    if (supportedTiers && supportedTiers.length > 0 && !supportedTiers.includes(tier)) {
+      return {
+        allowed: false,
+        reason: `Fail-closed Tier gate: tier "${tier}" is not declared in connector "${connectorId}" manifest supportedTiers (${supportedTiers.join(', ')}).`,
+        health: { status: 'error', detail: 'Undeclared capability tier' },
+      };
+    }
+
     const report = await this.health(connectorId);
     const health = report[connectorId] ?? { status: 'error', detail: 'Connector health unavailable' };
     if (tier === 'tier-0' || tier === 'tier-1') {
@@ -494,24 +519,11 @@ export class ConnectorMarketplace {
   /** Atomic write (temp file + rename) to prevent partial/corrupt JSON on crash. */
   private saveState(): void {
     if (!this.statePath) return;
-    const dir = dirname(this.statePath);
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
     const data: MarketplaceStateFile = {
       version: 1,
       installed: Object.fromEntries(this.installedMap.entries()),
     };
-    const tmpPath = `${this.statePath}.tmp.${process.pid}.${Date.now()}`;
-    try {
-      writeFileSync(tmpPath, JSON.stringify(data, null, 2) + '\n', 'utf8');
-      renameSync(tmpPath, this.statePath);
-    } catch (err) {
-      try {
-        if (existsSync(tmpPath)) rmSync(tmpPath, { force: true });
-      } catch {
-        // Ignore cleanup failure
-      }
-      throw err;
-    }
+    writeJsonAtomic(this.statePath, data);
   }
 }
 

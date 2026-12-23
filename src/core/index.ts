@@ -22,6 +22,12 @@ export * from './tenancy/index.js';
 // Real-Time Telemetry & Log Sanitization (CWE-532 Mitigation)
 export * from './telemetry/index.js';
 
+// Append-Only Event Sourcing Spine & Fail-Closed Pre-Bus Filter
+export * from './events/index.js';
+
+// Conversation Context & History Manager (Thread Tracker, Status Narrator, Dedup Guard)
+export * from './context/index.js';
+
 // Shared Types & Utilities
 export * from './types/index.js';
 export * from './types/telemetry.js';

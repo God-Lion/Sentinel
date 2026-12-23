@@ -7,6 +7,7 @@ export * from './types.js';
 export * from './registry.js';
 export * from './audit.js';
 export * from './authz.js';
+export * from './department.js';
 export * from './seal.js';
 export * from './guard.js';
 export * from './resilience.js';

@@ -54,7 +54,14 @@ describe('the bus keeps chatter apart', () => {
   });
 
   it('knows which kinds are chatter', () => {
-    expect([...CHATTER_KINDS].sort()).toEqual(['a2a.task', 'home.state', 'run.event', 'workspace.changed']);
+    expect([...CHATTER_KINDS].sort()).toEqual([
+      'a2a.task',
+      'home.state',
+      'run.event',
+      'slm.dispatch',
+      'slm.model_state',
+      'workspace.changed',
+    ]);
   });
 });
 

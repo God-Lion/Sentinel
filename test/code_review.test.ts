@@ -218,7 +218,7 @@ describe('the reviewer in the godlion pipeline', () => {
     const result = await godlion.executeInitiative(t.ctx, ask());
 
     expect(result.status).toBe('FAILED_EXECUTION');
-    expect(t.count('CodeReviewerAgent')).toBe(3);
+    expect(t.count('CodeReviewerAgent')).toBe(2);
     expect(result.qualityGateResult?.findings.join(' ')).toContain('Review: src/widget.ts: registry ignores duplicate names');
     expect(result.qualityGateResult).toMatchObject({ reviewVerdict: 'changes_requested', passed: false });
     await expect(fs.access(path.join(dir, 'src/widget.ts'))).rejects.toThrow();

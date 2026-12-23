@@ -23,6 +23,9 @@ export default defineConfig({
       PIPELINE_TRUST_DB: 'off',
       // A run that changes files must not start `graphify update` in whatever workspace a suite points at
       PIPELINE_GRAPH_LIVE_REFRESH: '0',
+      // Tests create and delete temporary workspace folders; the codebase watcher's background `git`
+      // probes would hold a cwd handle there on Windows and make cleanup fail with EBUSY.
+      PIPELINE_CODEBASE_WATCH: '0',
     },
     globalSetup: ['test/support/global_setup.ts'],
     // Runs in every worker before the test file's imports: blanks what the developer's .env would otherwise put in the environment

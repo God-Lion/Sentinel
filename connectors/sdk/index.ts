@@ -16,6 +16,15 @@ export const CONNECTOR_ABI_VERSION = '1.0.0' as const;
 export const CapabilityTierSchema = z.enum(['tier-0', 'tier-1', 'tier-2', 'tier-3']);
 export type CapabilityTier = z.infer<typeof CapabilityTierSchema>;
 
+export const ActorIdentitySchema = z.enum(['observer', 'operator']);
+export type ActorIdentity = z.infer<typeof ActorIdentitySchema>;
+
+/** Dual-identity split: Observer is restricted to Tier 0/1; Operator may invoke Tier 2/3. */
+export function isTierAllowedForIdentity(tier: CapabilityTier, identity: ActorIdentity): boolean {
+  if (identity === 'operator') return true;
+  return tier === 'tier-0' || tier === 'tier-1';
+}
+
 export const ApprovalStateSchema = z.enum([
   'not_required',
   'pending',
@@ -180,3 +189,5 @@ export function validateConnectorManifest(raw: unknown): {
   }
   return { valid: true, manifest: parsed.data, errors: [] };
 }
+
+export * from './durability.js';

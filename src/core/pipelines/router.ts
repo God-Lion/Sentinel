@@ -23,6 +23,13 @@ export interface RoutePlan {
   [flag: string]: unknown;
 }
 
+const planFeatures = new WeakMap<RoutePlan, Record<string, unknown>>();
+
+/** Routing feature values (for example `isBackendOnly`) computed while resolving a plan. */
+export function routingFeatureValues(plan: RoutePlan): Record<string, unknown> {
+  return planFeatures.get(plan) ?? {};
+}
+
 function routingOf(definition: WorkflowDefinition): RoutingDefinition {
   const routing = definition.spec.routing;
   if (!routing) throw new Error(`Workflow "${definition.id}" has no "routing" section`);
@@ -104,6 +111,11 @@ export function resolveRoute(definition: WorkflowDefinition, request: unknown): 
 
   // Archetypes read the features (for example `hasVerification`), so they are known whichever way the archetype is chosen
   computeFeatures(definition, scope);
+  const features = Object.fromEntries(routing.features.map((feature) => [feature.name, scope[feature.name]]));
+  const finish = (plan: RoutePlan): RoutePlan => {
+    planFeatures.set(plan, features);
+    return plan;
+  };
 
   const forced = routing.override ? evaluateIn(definition, 'override', routing.override, scope) : undefined;
   if (typeof forced === 'string' && forced && forced !== routing.auto) {
@@ -111,15 +123,15 @@ export function resolveRoute(definition: WorkflowDefinition, request: unknown): 
     if (!named) {
       throw new Error(`Workflow "${definition.id}" has no archetype "${forced}" (have: ${[...routing.archetypes.keys()].join(', ')})`);
     }
-    return buildPlan(definition, forced, named.reason ?? `Explicitly configured archetype: ${forced}`, scope);
+    return finish(buildPlan(definition, forced, named.reason ?? `Explicitly configured archetype: ${forced}`, scope));
   }
 
   for (const rule of routing.rules) {
     if (within(definition, `rule for "${rule.archetype}"`, () => isTrue(rule.when, scope))) {
-      return buildPlan(definition, rule.archetype, rule.reason, scope);
+      return finish(buildPlan(definition, rule.archetype, rule.reason, scope));
     }
   }
-  return buildPlan(definition, routing.default.archetype, routing.default.reason, scope);
+  return finish(buildPlan(definition, routing.default.archetype, routing.default.reason, scope));
 }
 
 // Re-export model tier routing and frontier resolution from the models subsystem

@@ -16,10 +16,13 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
+      - run: pnpm typecheck:connectors
       # Functions and files may not grow past the budget in scripts/complexity_baseline.json (old offenders may stay, none may get worse)
       - run: pnpm complexity
       # Architectural DAG boundary gate: kernel, foundation layers, and UI import-type boundaries
       - run: pnpm boundaries
+      # External connector ABI v1.0.0 manifests and serafort-mcp-sig-v1 contract vectors
+      - run: pnpm verify:connectors
       - run: pnpm test
       # Synthetic prompt-injection attacks against the input screen; no model, no network. Fails the build below the thresholds
       # in src/core/evals/gate.ts, and uploads the report.

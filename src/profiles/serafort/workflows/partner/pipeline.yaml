@@ -138,6 +138,6 @@ results:
       ctoPlan: "{{ stages.cto_plan }}"
       cisoAudit: "{{ cisoAudit }}"
       mutatedFiles: "{{ written[*].filePath }}"
-      executionOutput: "{{ claudeCode.output ?? 'Direct implementation completed.' }}"
+      executionOutput: "{{ claudeCode.output ?? claudeCode.error ?? 'Direct implementation completed.' }}"
       testOrBuildOutput: "{{ commandResult }}"
       executedAt: "{{ run.timestamp }}"

@@ -35,6 +35,7 @@ function canonical(context: A2AContext): string {
         classification: context.constraints.classification,
         forbidden_actions: [...context.constraints.forbidden_actions].sort(),
         require_approval: context.constraints.require_approval,
+        requested_tier: context.constraints.requested_tier,
         deadline_at: context.constraints.deadline_at,
       })
     )

@@ -19,6 +19,7 @@ export interface PipelineDbSpec {
 
 export const PIPELINE_DB_REGISTRY: readonly PipelineDbSpec[] = [
   { envVar: 'PIPELINE_CHAT_DB', defaultFile: 'db/chat.db', domain: 'session_core', includeInSessionBundle: true, description: 'Web & channel conversations and turns' },
+  { envVar: 'PIPELINE_CONTEXT_DB', defaultFile: 'db/context.db', domain: 'session_core', includeInSessionBundle: true, description: 'Conversation thread state, rolling summaries, and status dedup anchors' },
   { envVar: 'PIPELINE_RUN_DB', defaultFile: 'db/run_state.db', domain: 'session_core', includeInSessionBundle: true, description: 'Suspended approval-gated initiative runs' },
   { envVar: 'PIPELINE_PREFS_DB', defaultFile: 'db/preferences.db', domain: 'session_core', includeInSessionBundle: true, description: 'UI & operator preferences' },
   { envVar: 'PIPELINE_BOARD_DB', defaultFile: 'db/board.db', domain: 'board', includeInSessionBundle: true, description: 'Task board, runs, goals, and path leases' },
@@ -32,6 +33,7 @@ export const PIPELINE_DB_REGISTRY: readonly PipelineDbSpec[] = [
   { envVar: 'PIPELINE_WORKSPACE_DB', defaultFile: 'db/workspaces', domain: 'ops', includeInSessionBundle: false, description: 'Per-workspace identity and ledger directory' },
   { envVar: 'PIPELINE_TRUST_DB', defaultFile: 'db/trust.db', domain: 'ops', includeInSessionBundle: false, description: 'Standing permission grants and trust audit trail' },
   { envVar: 'PIPELINE_AUDIT_DB', defaultFile: 'db/audit.db', domain: 'ops', includeInSessionBundle: false, description: 'Hash-chained command and workflow audit trail' },
+  { envVar: 'PIPELINE_EVENTS_DB', defaultFile: 'db/events.db', domain: 'ops', includeInSessionBundle: true, description: 'Append-only event sourcing log, transactional outbox, snapshots, and deferred pre-bus backlog' },
   { envVar: 'PIPELINE_A2A_AUDIT_DB', defaultFile: 'db/a2a_audit.db', domain: 'a2a', includeInSessionBundle: false, description: 'A2A delegation audit log' },
   { envVar: 'PIPELINE_A2A_MEMORY_DB', defaultFile: 'db/a2a_memory.db', domain: 'a2a', includeInSessionBundle: false, description: 'A2A per-profile memory store' },
   { envVar: 'PIPELINE_A2A_TASKS_DB', defaultFile: 'db/a2a_tasks.db', domain: 'a2a', includeInSessionBundle: false, description: 'A2A delegated task ledger' },

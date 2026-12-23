@@ -17,6 +17,15 @@ function tokenize(name: string): string[] {
     .filter(Boolean);
 }
 
+/** Expands unigrams with adjacent snake_case bigrams so compound verbs (e.g. `create_draft`, `add_row`) match. */
+function expandTokens(tokens: string[]): string[] {
+  const expanded = [...tokens];
+  for (let i = 0; i < tokens.length - 1; i++) {
+    expanded.push(`${tokens[i]}_${tokens[i + 1]}`);
+  }
+  return expanded;
+}
+
 const READ_VERBS = new Set([
   'list', 'get', 'fetch', 'read', 'search', 'query', 'find', 'retrieve', 'inspect', 'describe', 'check', 'view',
 ]);
@@ -27,6 +36,7 @@ const WRITE_VERBS = new Set([
 
 const ACT_VERBS = new Set([
   'send', 'delete', 'remove', 'drop', 'post', 'publish', 'merge', 'push', 'fork', 'pay', 'transfer', 'execute', 'kill',
+  'charge', 'refund', 'revoke', 'grant', 'deploy', 'invite', 'purge', 'wipe', 'terminate',
 ]);
 
 /**
@@ -34,7 +44,7 @@ const ACT_VERBS = new Set([
  * Fails closed to 'act' (requires human verification) when intent is uncertain.
  */
 export function classifyComposioAction(actionName: string, description: string = ''): McpAccess {
-  const tokens = tokenize(actionName);
+  const tokens = expandTokens(tokenize(actionName));
 
   // 1. Act verbs take highest precedence (external side effects or destructive actions)
   if (tokens.some((t) => ACT_VERBS.has(t))) {
@@ -52,7 +62,7 @@ export function classifyComposioAction(actionName: string, description: string =
   }
 
   // 4. Check description tokens if name was ambiguous
-  const descTokens = tokenize(description);
+  const descTokens = expandTokens(tokenize(description));
   if (descTokens.some((t) => ACT_VERBS.has(t))) {
     return 'act';
   }

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BUILTIN_PROFILES_DIR, REPO_ROOT } from '../src/core/app/profile.js';
+import { BUILTIN_PROFILES_DIR, REPO_ROOT, discoverProfiles } from '../src/core/app/profile.js';
 import { CapabilityRegistry, loadRegistry } from '../src/core/a2a/index.js';
 
 // The suites point PIPELINE_PROFILES_DIR away from the repo's profiles/, so the shipped file and folders are named outright
@@ -54,6 +54,35 @@ describe('SERAPH capabilities registry: the shipped file', () => {
     const text = loadRegistry(SHIPPED).registry.describe();
     expect(text).toMatch(/^- accounting: /m);
     expect(text).toMatch(/capabilities: invoicing, audit/);
+  });
+
+  it('discovers built-in serafort and godlion unambiguously with zero profile collisions', () => {
+    const { profiles, problems } = discoverProfiles(SHIPPED.roots);
+    expect(problems).toEqual([]);
+    expect(profiles.get('serafort')?.builtin).toBe(true);
+    expect(profiles.get('serafort')?.dir).toContain('src');
+    expect(profiles.get('godlion')?.builtin).toBe(true);
+    expect(profiles.get('godlion')?.dir).toContain('src');
+  });
+
+  it('surfaces simulated user/built-in profile-id collisions in loadRegistry problems', () => {
+    const collisionDir = mkdtempSync(join(tmpdir(), 'a2a-collision-'));
+    try {
+      const fakeUser = join(collisionDir, 'profiles');
+      mkdirSync(join(fakeUser, 'serafort'), { recursive: true });
+      writeFileSync(join(fakeUser, 'serafort', 'profile.yaml'), 'version: 1\nid: serafort\nname: Shadow\nworkflow: enterprise\n');
+      const result = loadRegistry({
+        file: join(REPO_PROFILES, 'registry.yaml'),
+        roots: [
+          { dir: BUILTIN_PROFILES_DIR, builtin: true },
+          { dir: fakeUser, builtin: false },
+        ],
+      });
+      expect(result.problems.some((p) => p.id === 'serafort' && /profile-id collision/i.test(p.error))).toBe(true);
+      expect(result.registry.has('serafort')).toBe(true);
+    } finally {
+      rmSync(collisionDir, { recursive: true, force: true });
+    }
   });
 });
 

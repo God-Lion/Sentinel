@@ -30,6 +30,7 @@ FORCE_INSTALL=0
 RESTART_OLLAMA=0
 REFRESH_GRAPH=0
 ENABLE_SELF_IMPROVEMENT=0
+CANARY_MODE=0
 API_PORT_ARG=""
 TIMEOUT_SEC=60
 
@@ -75,6 +76,10 @@ while [ $# -gt 0 ]; do
       ENABLE_SELF_IMPROVEMENT=1
       shift
       ;;
+    --canary)
+      CANARY_MODE=1
+      shift
+      ;;
     --api-port)
       [ $# -ge 2 ] || { echo "✖ --api-port requires a value" >&2; exit 2; }
       API_PORT_ARG="$2"
@@ -94,6 +99,7 @@ Options:
   --mode <mode>      Deploy mode: source (default) or bundle (dist/ release tarball)
   --dist-url <src>   Tarball URL (GitHub Release) or local path (e.g. Drive); implies --mode bundle
   --sha256 <val>     Expected SHA-256 hex digest or .sha256 file path for bundle verification
+  --canary           Require SHA-256, verify /api/health ok:true + agentp doctor --deep, and rollback on failure
   --install          Force `pnpm install` even if package manifests did not change
   --restart-ollama   Restart Ollama with updated GPU context/KV settings and pre-warm models
   --refresh-graph    Ensure graphify[mcp] is installed and refresh graphify-out/graph.json
@@ -211,6 +217,9 @@ if [ "${DEPLOY_MODE}" = "bundle" ]; then
       exit 1
     fi
     echo "✔ SHA-256 verified: ${ACTUAL_SHA}"
+  elif [ "${CANARY_MODE}" -eq 1 ]; then
+    echo "✖ --canary requires a valid SHA-256 checksum (--sha256 or .sha256 sidecar)" >&2
+    exit 1
   else
     echo "⚠ No SHA-256 provided/found; proceeding with digest ${ACTUAL_SHA}"
   fi
@@ -230,8 +239,19 @@ if [ "${DEPLOY_MODE}" = "bundle" ]; then
   echo "▶ Installing production dependencies (native ABI match)..."
   (cd "${RELEASE_DIR}" && CI=true pnpm install --prod --frozen-lockfile)
 
+  PREV_RELEASE="$(readlink -f "${CURRENT_LINK}" 2>/dev/null || true)"
   ln -sfn "${RELEASE_DIR}" "${CURRENT_LINK}"
   echo "✔ Atomically switched ${CURRENT_LINK} -> ${RELEASE_DIR}"
+
+  rollback_canary() {
+    local reason="$1"
+    echo "✖ Canary verification failed: ${reason}" >&2
+    if [ -n "${PREV_RELEASE}" ] && [ -d "${PREV_RELEASE}" ]; then
+      ln -sfn "${PREV_RELEASE}" "${CURRENT_LINK}"
+      echo "↩ Rolled back ${CURRENT_LINK} -> ${PREV_RELEASE}" >&2
+    fi
+    exit 1
+  }
 
   OLD_NODE_PIDS="$(pgrep -f 'dist/server/index\.js|src/server/index\.ts' || true)"
   if [ -n "${OLD_NODE_PIDS}" ]; then
@@ -258,13 +278,28 @@ if [ "${DEPLOY_MODE}" = "bundle" ]; then
   )
 
   for _ in $(seq 1 "${TIMEOUT_SEC}"); do
-    CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 -H 'x-pipeline-client: ui' "http://127.0.0.1:${API_PORT}/api/health" 2>/dev/null || true)"
-    if [ "${CODE}" = "200" ] || [ "${CODE}" = "401" ]; then
-      echo "✔ Bundle server listening on :${API_PORT} (release: ${RELEASE_ID}, http=${CODE})"
+    BODY="$(curl -sS -w $'\n%{http_code}' --max-time 2 -H 'x-pipeline-client: ui' "http://127.0.0.1:${API_PORT}/api/health" 2>/dev/null || true)"
+    CODE="${BODY##*$'\n'}"
+    PAYLOAD="${BODY%$'\n'*}"
+    if [ "${CODE}" = "200" ] || { [ "${CANARY_MODE}" -eq 0 ] && [ "${CODE}" = "401" ]; }; then
+      if [ "${CANARY_MODE}" -eq 1 ]; then
+        echo "${PAYLOAD}" | grep -q '"ok"[[:space:]]*:[[:space:]]*true' || rollback_canary "/api/health missing ok:true"
+        if [ -f "${CURRENT_LINK}/bin/agentp.mjs" ]; then
+          PIPELINE_DB_DIR="${DB_DIR_VAL}" node "${CURRENT_LINK}/bin/agentp.mjs" doctor --deep --json >/dev/null || rollback_canary "agentp doctor --deep failed"
+        else
+          PIPELINE_DB_DIR="${DB_DIR_VAL}" pnpm exec tsx src/cli/index.ts doctor --deep --json >/dev/null || rollback_canary "agentp doctor --deep failed"
+        fi
+        echo "✔ Canary verified on :${API_PORT} (release: ${RELEASE_ID}, health=200 ok:true, doctor --deep=ok)"
+      else
+        echo "✔ Bundle server listening on :${API_PORT} (release: ${RELEASE_ID}, http=${CODE})"
+      fi
       exit 0
     fi
     sleep 1
   done
+  if [ "${CANARY_MODE}" -eq 1 ]; then
+    rollback_canary "timed out waiting for healthy bundle server on :${API_PORT}"
+  fi
   echo "✖ Timed out waiting for bundle server on :${API_PORT}. Last log lines:" >&2
   tail -n 30 "${LOG_FILE}" >&2 || true
   exit 1

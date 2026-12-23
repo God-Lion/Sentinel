@@ -39,6 +39,10 @@ export interface VadOptions {
   bargeInMinSpeechMs?: number;
   /** Minimum RMS level required to qualify for barge-in over agent speech. Default 0.04. */
   bargeInMinLevel?: number;
+  /** Opt-in adaptive SNR/AEC full-duplex VAD windowing. Defaults to PIPELINE_VOICE_ADAPTIVE_VAD env flag. */
+  adaptive?: boolean;
+  /** Optional overrides for adaptive VAD windowing and AEC parameters. */
+  adaptiveConfig?: Partial<Record<string, number | boolean>>;
 }
 
 const FRAME_MS = 20;
