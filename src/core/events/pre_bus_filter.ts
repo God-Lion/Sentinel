@@ -24,9 +24,14 @@ const DEFAULT_MAX_PAYLOAD_BYTES = 65_536;
 const DEFAULT_TIMEOUT_MS = 500;
 const RAW_BEARER_RE = /Bearer\s+(?!\[REDACTED_TOKEN\])[A-Za-z0-9._~+/-]{16,}/i;
 
+export interface SemanticFilterTraceDetail {
+  traceId?: string;
+  detail?: Record<string, unknown>;
+}
+
 export type SemanticFilterDecision =
-  | { allowed: true; intent?: string; entities?: string[]; confidence?: number }
-  | { allowed: false; reason: string; intent?: string; entities?: string[] };
+  | { allowed: true; intent?: string; entities?: string[]; confidence?: number; traceId?: string; detail?: Record<string, unknown> }
+  | { allowed: false; reason: string; intent?: string; entities?: string[]; traceId?: string; detail?: Record<string, unknown> };
 
 export interface SemanticFilterContext {
   readonly aggregateType: SentinelAggregateType;
@@ -36,6 +41,8 @@ export interface SemanticFilterContext {
   readonly untrusted: boolean;
   readonly payload: Record<string, unknown>;
   readonly canonicalPayloadJson: string;
+  readonly state?: Record<string, unknown>;
+  readonly question?: string;
 }
 
 export type SemanticFilterFn = (
@@ -47,6 +54,8 @@ export interface PreBusFilterOptions {
   maxPayloadBytes?: number;
   timeoutMs?: number;
   semanticFilter?: SemanticFilterFn;
+  stateProvider?: () => Record<string, unknown> | undefined;
+  typedQuestion?: string;
   extraSecretPatterns?: readonly RegExp[];
   now?: () => number;
 }
@@ -58,6 +67,8 @@ export type PreBusFilterResult =
       canonicalPayloadJson: string;
       intent?: string;
       entities?: string[];
+      traceId?: string;
+      detail?: Record<string, unknown>;
       durationMs: number;
     }
   | {
@@ -66,6 +77,8 @@ export type PreBusFilterResult =
       reason: string;
       scrubbedPayload: Record<string, unknown>;
       canonicalPayloadJson: string;
+      traceId?: string;
+      detail?: Record<string, unknown>;
       durationMs: number;
     };
 
@@ -98,6 +111,8 @@ export class PreBusFilter {
   private readonly maxPayloadBytes: number;
   private readonly timeoutMs: number;
   private readonly semanticFilter?: SemanticFilterFn;
+  private readonly stateProvider?: () => Record<string, unknown> | undefined;
+  private readonly typedQuestion?: string;
   private readonly extraSecretPatterns: readonly RegExp[];
   private readonly now: () => number;
 
@@ -105,6 +120,8 @@ export class PreBusFilter {
     this.maxPayloadBytes = options.maxPayloadBytes ?? DEFAULT_MAX_PAYLOAD_BYTES;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.semanticFilter = options.semanticFilter;
+    this.stateProvider = options.stateProvider;
+    this.typedQuestion = options.typedQuestion;
     this.extraSecretPatterns = options.extraSecretPatterns ?? [];
     this.now = options.now ?? Date.now;
   }
@@ -117,12 +134,18 @@ export class PreBusFilter {
     const scrubbedPayload = toPlainRecord(redactCwe532Secrets(rawInput?.payload ?? {}));
     const canonicalPayloadJson = canonicalJson(scrubbedPayload);
 
-    const defer = (code: PreBusRejectCode, reason: string): PreBusFilterResult => ({
+    const defer = (
+      code: PreBusRejectCode,
+      reason: string,
+      meta: SemanticFilterTraceDetail = {}
+    ): PreBusFilterResult => ({
       status: 'defer',
       code,
       reason,
       scrubbedPayload,
       canonicalPayloadJson,
+      ...(meta.traceId ? { traceId: meta.traceId } : {}),
+      ...(meta.detail ? { detail: meta.detail } : {}),
       durationMs: elapsed(),
     });
 
@@ -170,7 +193,7 @@ export class PreBusFilter {
     scrubbedPayload: Record<string, unknown>,
     canonicalPayloadJson: string,
     elapsed: () => number,
-    defer: (code: PreBusRejectCode, reason: string) => PreBusFilterResult
+    defer: (code: PreBusRejectCode, reason: string, meta?: SemanticFilterTraceDetail) => PreBusFilterResult
   ): Promise<PreBusFilterResult> {
     const controller = new AbortController();
     let timer: NodeJS.Timeout | undefined;
@@ -182,6 +205,8 @@ export class PreBusFilter {
     });
 
     try {
+      const rawState = this.stateProvider?.();
+      const state = rawState ? toPlainRecord(redactCwe532Secrets(rawState)) : undefined;
       const ctx: SemanticFilterContext = {
         aggregateType: scrubbedInput.aggregateType,
         aggregateId: scrubbedInput.aggregateId,
@@ -190,6 +215,8 @@ export class PreBusFilter {
         untrusted: scrubbedInput.untrusted === true,
         payload: scrubbedPayload,
         canonicalPayloadJson,
+        ...(state ? { state } : {}),
+        ...(this.typedQuestion ? { question: this.typedQuestion } : {}),
       };
       const outcome = await Promise.race([
         Promise.resolve().then(() => this.semanticFilter!(ctx, controller.signal)),
@@ -205,7 +232,8 @@ export class PreBusFilter {
       if (!outcome || outcome.allowed !== true) {
         return defer(
           'semantic_rejected',
-          outcome?.reason || 'Rejected by pre-bus semantic filter'
+          outcome?.reason || 'Rejected by pre-bus semantic filter',
+          { ...(outcome?.traceId ? { traceId: outcome.traceId } : {}), ...(outcome?.detail ? { detail: outcome.detail } : {}) }
         );
       }
       return {
@@ -214,6 +242,8 @@ export class PreBusFilter {
         canonicalPayloadJson,
         intent: outcome.intent,
         entities: outcome.entities,
+        ...(outcome.traceId ? { traceId: outcome.traceId } : {}),
+        ...(outcome.detail ? { detail: outcome.detail } : {}),
         durationMs: elapsed(),
       };
     } catch (err) {

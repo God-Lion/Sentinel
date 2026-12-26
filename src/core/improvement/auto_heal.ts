@@ -127,6 +127,13 @@ export function isAutoHealEnabled(env: NodeJS.ProcessEnv = process.env): boolean
   return selfImprovementEnabled(env);
 }
 
+function autoHealApplyFlags(target: string, env: NodeJS.ProcessEnv = process.env): { autoApply: boolean; autoRestart: boolean } {
+  const isEngineOrServer = target.startsWith('src/core/') || target.startsWith('server/routes/');
+  const autoApply = /^(1|true|yes|on)$/i.test(env.PIPELINE_AUTO_APPLY_CRASH_FIX?.trim() ?? '');
+  const autoRestartAllowed = !/^(0|false|off|no)$/i.test(env.PIPELINE_AUTO_RESTART?.trim() ?? '');
+  return { autoApply, autoRestart: autoApply && isEngineOrServer && autoRestartAllowed };
+}
+
 /**
  * Triggers the autonomous improver team to analyze logs/ and repair the crash.
  */
@@ -228,9 +235,7 @@ export async function triggerAutoHealAfterCrash(
     const failedTarget = target;
     target = healing.target;
 
-    const isEngineOrServer = target.startsWith('src/core/') || target.startsWith('server/routes/');
-    const autoApply = process.env.PIPELINE_AUTO_APPLY_CRASH_FIX !== '0';
-    const autoRestartAllowed = !/^(0|false|off|no)$/i.test(process.env.PIPELINE_AUTO_RESTART?.trim() ?? '');
+    const { autoApply, autoRestart } = autoHealApplyFlags(target);
 
     logWriter?.write({
       level: 'info',
@@ -252,7 +257,7 @@ export async function triggerAutoHealAfterCrash(
       targetDirectory: target,
       autoApply,
       autonomousDelegation: true,
-      autoRestart: isEngineOrServer && autoRestartAllowed,
+      autoRestart,
       skipQualityGate: false,
     };
 

@@ -10,6 +10,7 @@ import type { FourTierCategory, Provider } from '../models/types.js';
 import { categorizeFourTier } from '../models/config.js';
 import { localTierPerformance } from '../improvement/tier_performance.js';
 import { calculateEntropyScore, type SynapticTier } from '../config/bascule.js';
+import { isLayaShadowEnabled, scheduleLayaShadow } from '../laya/shadow.js';
 
 const env = (k: string): string | undefined =>
   (typeof process !== 'undefined' ? process.env?.[k] : undefined) || undefined;
@@ -328,7 +329,7 @@ function evaluateAdaptiveSignals(signals: RoutingSignals, activeFrontier: 'gemin
  * Evaluates whether a cognitive request runs on local SLM or escalates to Frontier.
  * Single source of truth for both task pipeline pre-flight routing and neuromodulation bascule.
  */
-export function decideTier(signals: RoutingSignals): TierDecision {
+function computeTierDecision(signals: RoutingSignals): TierDecision {
   const status = frontierStatus();
   if (!status.available || !status.provider) {
     return localReflexFallback(signals, status.reason);
@@ -357,4 +358,24 @@ export function decideTier(signals: RoutingSignals): TierDecision {
     entropyScore: effectiveEntropy,
     astBlastRadius: signals.astBlastRadius,
   };
+}
+
+export function decideTier(signals: RoutingSignals): TierDecision {
+  const decision = computeTierDecision(signals);
+  try {
+    if (isLayaShadowEnabled(process.env)) {
+      const text = Array.from(new Set([signals.title, signals.description, signals.text].filter(Boolean))).join(' ').trim();
+      scheduleLayaShadow({
+        system: 'cortex_decide_tier',
+        schemaName: 'escalation_requirement',
+        text: text || 'tier decision',
+        production: {
+          value: decision.tier === 'frontier' ? 'escalate to a reasoning model' : 'proceed to policy validation',
+        },
+      });
+    }
+  } catch {
+    // Shadow mode never affects tier routing.
+  }
+  return decision;
 }

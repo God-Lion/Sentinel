@@ -168,8 +168,8 @@ describe('the policy file', () => {
   });
 
   it('is kept for a person: an agent cannot rewrite it', () => {
-    expect(evaluatePath('actuation.yaml').decision).toBe('REQUIRE_ELEVATION');
-    expect(evaluatePath('config/Actuation.yml').decision).toBe('REQUIRE_ELEVATION');
+    expect(evaluatePath('actuation.yaml').decision).toBe('DENY');
+    expect(evaluatePath('config/Actuation.yml').decision).toBe('DENY');
     expect(evaluatePath('src/actuation_notes.md').decision).toBe('ALLOW');
   });
 });

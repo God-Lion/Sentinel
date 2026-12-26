@@ -1,0 +1,26 @@
+[Unit]
+Description=Sentinel local Laya decision service (advisory only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sentinel
+Group=sentinel
+WorkingDirectory=/opt/sentinel/deploy/laya
+EnvironmentFile=/etc/sentinel/laya.env
+ExecStart=/opt/sentinel/deploy/laya/.venv/bin/python /opt/sentinel/deploy/laya/app.py
+# Graceful SIGTERM: server stops accepting requests, drains in-flight work, closes backend.
+KillSignal=SIGTERM
+TimeoutStopSec=20
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+# Bind to loopback by default (LAYA_HOST=127.0.0.1). Do not expose publicly without an explicit
+# egress/auth design: the service has no authentication layer and is loopback-oriented.
+
+[Install]
+WantedBy=multi-user.target

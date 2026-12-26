@@ -102,6 +102,17 @@ export interface BoardTask {
   sourceArtifactIds: string[];
   /** The goal this task works toward, when the goal planner made it or it came from one that did. */
   goalId?: string;
+  /** Master Execution Engine: project and milestone hierarchy. */
+  projectId?: string | null;
+  milestoneId?: string | null;
+  /** Task-level deadline (overrides inherited milestone/project deadlines). */
+  deadlineAt?: string | null;
+  /** Recorded duration estimate in minutes. An estimate, never a measurement. */
+  estimatedMinutes?: number | null;
+  /** How completion is verified beyond runnable verification commands. */
+  acceptanceCriteria?: string | null;
+  /** Recorded risk-reduction value 0-100 used by the 5% priority factor. */
+  riskReduction?: number;
   createdAt: string;
   updatedAt: string;
   /** When the current or last run began. */
@@ -151,6 +162,13 @@ export interface NewBoardTask {
   envProbes?: EnvProbe[];
   /** Optional origin chat/WS binding so background completion reports back to the originating session. */
   jobOrigin?: JobOriginBinding;
+  /** Master Execution Engine: planning hierarchy, deadline and estimate fields. */
+  projectId?: string | null;
+  milestoneId?: string | null;
+  deadlineAt?: string | number | null;
+  estimatedMinutes?: number | null;
+  acceptanceCriteria?: string | null;
+  riskReduction?: number;
 }
 
 /** The fields of a task that is not running that a person may change. */
@@ -173,6 +191,12 @@ export type BoardTaskEdit = Partial<
     | 'readOnly'
     | 'referenceArtifactIds'
     | 'envProbes'
+    | 'projectId'
+    | 'milestoneId'
+    | 'deadlineAt'
+    | 'estimatedMinutes'
+    | 'acceptanceCriteria'
+    | 'riskReduction'
   >
 > & { status?: 'backlog' | 'todo' };
 

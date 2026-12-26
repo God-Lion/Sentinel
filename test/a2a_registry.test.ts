@@ -23,6 +23,7 @@ describe('SERAPH capabilities registry: the shipped file', () => {
       [
         'accounting',
         'architecture',
+        'arelis',
         'corporate-governance',
         'general-it',
         'godlion',

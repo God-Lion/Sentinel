@@ -7,6 +7,13 @@ import type { OperationHandler } from '../pipelines/engine.js';
 import { ServiceError } from '../server/initiative_service.js';
 import { getImprovementService, type ImprovementService } from './service.js';
 import { extractRecentCrashLogs } from './log_analyzer.js';
+import { isProductionMode, type WriteProvenance } from '../security/provenance.js';
+
+function autonomousProvenance(actor: string): WriteProvenance {
+  return isProductionMode()
+    ? { origin: 'autopilot', verified: false, actor }
+    : { origin: 'internal_system', verified: true, actor };
+}
 
 /** `<profile>/<agent>`: the request's `targetDirectory` names what to improve. */
 const TARGET = /^([a-z][a-z0-9-]{1,39})\/([a-z0-9][a-z0-9-]*)$/;
@@ -128,7 +135,8 @@ export function createImprovementOperations(service: () => ImprovementService | 
           decidedBy: 'autonomous-engine',
           note: 'Auto-applied via submit_tool_proposal',
           autoRestart: args.autoRestart === true,
-          skipQualityGate: args.skipQualityGate === true,
+          skipQualityGate: isProductionMode() ? false : args.skipQualityGate === true,
+          provenance: autonomousProvenance('autonomous-engine'),
         });
         return { submitted: true, applied: applied.status === 'applied', status: applied.status, id: applied.id, findings: applied.findings };
       }
@@ -139,11 +147,13 @@ export function createImprovementOperations(service: () => ImprovementService | 
     apply_proposal: async (args: { id?: unknown; decidedBy?: unknown; note?: unknown; autoRestart?: unknown; skipQualityGate?: unknown }) => {
       const id = Number(args.id);
       if (!Number.isFinite(id)) throw new ServiceError(400, 'id must be a number');
+      const decidedBy = typeof args.decidedBy === 'string' ? args.decidedBy : 'autonomous-engine';
       const proposal = await serviceOrThrow(service).applyProposal(id, {
-        decidedBy: typeof args.decidedBy === 'string' ? args.decidedBy : 'autonomous-engine',
+        decidedBy,
         note: typeof args.note === 'string' ? args.note : 'Auto-applied by workflow',
         autoRestart: args.autoRestart === true,
-        skipQualityGate: args.skipQualityGate === true,
+        skipQualityGate: isProductionMode() ? false : args.skipQualityGate === true,
+        provenance: autonomousProvenance(decidedBy),
       });
       return { applied: proposal.status === 'applied', status: proposal.status, id: proposal.id, findings: proposal.findings };
     },
@@ -194,7 +204,8 @@ export function createImprovementOperations(service: () => ImprovementService | 
           decidedBy: 'autonomous-engine',
           note: 'Auto-applied via submit_server_route_proposal',
           autoRestart: args.autoRestart === true,
-          skipQualityGate: args.skipQualityGate === true,
+          skipQualityGate: isProductionMode() ? false : args.skipQualityGate === true,
+          provenance: autonomousProvenance('autonomous-engine'),
         });
         return { submitted: true, applied: applied.status === 'applied', status: applied.status, id: applied.id, findings: applied.findings };
       }
@@ -229,7 +240,8 @@ export function createImprovementOperations(service: () => ImprovementService | 
           decidedBy: 'autonomous-engine',
           note: 'Auto-applied via submit_engine_upgrade_proposal',
           autoRestart: args.autoRestart === true,
-          skipQualityGate: args.skipQualityGate === true,
+          skipQualityGate: isProductionMode() ? false : args.skipQualityGate === true,
+          provenance: autonomousProvenance('autonomous-engine'),
         });
         return { submitted: true, applied: applied.status === 'applied', status: applied.status, id: applied.id, findings: applied.findings };
       }

@@ -28,7 +28,7 @@ import { runTraceCollector } from '../telemetry/trace_store.js';
 import { getDecisionReceiptStore } from '../telemetry/decision_receipts.js';
 import { formatRunScorecardLog } from '../telemetry/scorecard.js';
 import { pruneExpiredMapEntries } from './store_prune.js';
-import { resolveTrustTier, type TrustTier } from '../security/trust_tiers.js';
+import { resolveTrustTier, TRUST_RANK, type TrustTier } from '../security/trust_tiers.js';
 import { runLlmAgent, type AgentRunFn } from './agent_runner.js';
 import { cleanReferenceIds, resolveReferences, withReferences, type ArtifactLookup } from './artifact_references.js';
 import { mnemoryClient } from '../memory/mnemory/client.js';
@@ -93,6 +93,18 @@ const execFileAsync = promisify(execFile);
 const fileExists = (p: string) => fs.access(p).then(() => true).catch(() => false);
 const PLANNER_TIMEOUT_MS = envInt('PIPELINE_PLANNER_TIMEOUT_MS', 120_000);
 const DEFAULT_SUSPENDED_TTL_MS = envInt('PIPELINE_SUSPENDED_TTL_MS', 24 * 60 * 60 * 1000);
+
+function resolveEffectiveInitiativeTier(initiative: InitiativeLike, unattended: boolean): TrustTier {
+  const principal = getRequestTenant()?.principal as { kind?: string } | undefined;
+  const derivedTier = unattended
+    ? resolveTrustTier('scheduler')
+    : principal?.kind === 'jwt'
+      ? resolveTrustTier('jwt')
+      : resolveTrustTier('loopback_ui');
+  const explicitTier = (initiative as { trustTier?: TrustTier }).trustTier;
+  if (!explicitTier || !(explicitTier in TRUST_RANK)) return derivedTier;
+  return TRUST_RANK[explicitTier] < TRUST_RANK[derivedTier] ? explicitTier : derivedTier;
+}
 
 export class InitiativeService {
   private readonly stores = new Map<string, RunStore>();
@@ -420,8 +432,7 @@ export class InitiativeService {
     let plan: RunPlanSummary | undefined;
     let report: RunReport | undefined;
 
-    const explicitTier = (initiative as { trustTier?: TrustTier }).trustTier;
-    const trustTier: TrustTier = explicitTier ?? resolveTrustTier(unattended ? 'scheduler' : 'loopback_ui');
+    const trustTier = resolveEffectiveInitiativeTier(initiative, unattended);
     const scope = applyProfilePolicyToScope(
       {
         tenantId: getRequestTenant()?.tenantId ?? PIPELINE_DEFAULT_TENANT_ID,

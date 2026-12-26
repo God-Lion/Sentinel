@@ -30,6 +30,8 @@ import { canRunConcurrently, normalizeScopePath } from './concurrency.js';
 import { resolveFastPathAssignee } from './fast_path.js';
 import { parseEnvProbes, sweepBlockedTasks, type EnvProbeResult } from './env_probe.js';
 import { buildTaskUpdatePatch, parseApprovalDecision, runPreFlightEnvProbes, validateBoardSettingsPatch } from './service_ops.js';
+import { applyPlanningTaskPatch, planningFieldsForCreate } from './planning_fields.js';
+import { BoardExecutionService } from './planning_service.js';
 
 export { toView, toInitiative, runCostUsd } from './views.js';
 export { STOPPED_NOTE } from './limits.js';
@@ -46,6 +48,7 @@ export class BoardService {
   private readonly artifactDocs: NonNullable<BoardServiceOptions['artifactDocs']>;
   private readonly recallMemory: BoardServiceOptions['recallMemory'];
   private readonly goalDirector: GoalDirector;
+  readonly execution: BoardExecutionService;
   readonly grooming: BacklogGrooming;
   private readonly settledListeners = new Set<(event: SettledEvent) => void>();
   private readonly createdListeners = new Set<(task: BoardTask) => void>();
@@ -79,6 +82,7 @@ export class BoardService {
       (async (taskId) => (await mnemoryClient.listArtifacts()).filter((a) => a.taskId === taskId).map((a) => a.artifactId));
     this.recallMemory = options.recallMemory;
     this.goalDirector = new GoalDirector({ store: this.store, launcher: this.launcher, clock: this.clock, alerts: this.alerts, log: this.log, planningIds: this.planningIds });
+    this.execution = new BoardExecutionService({ store: this.store, clock: this.clock, log: this.log });
     this.grooming = new BacklogGrooming({ store: this.store, clock: this.clock, goals: () => this.goals() });
     this.artifactDocs =
       options.artifactDocs ??
@@ -238,6 +242,7 @@ export class BoardService {
     const status = body.status === undefined ? (assignee ? 'todo' : 'backlog') : openStatusOf(body.status);
     const highImpact = body.highImpact === true;
     const id = newTaskId();
+    const planned = planningFieldsForCreate(this.store, body);
 
     const created = toView(
       this.insert({
@@ -267,6 +272,7 @@ export class BoardService {
         sourceArtifactIds: [],
         fingerprint: null,
         createdByRunId: null,
+        ...planned,
       })
     );
     for (const listener of this.createdListeners) {
@@ -277,6 +283,7 @@ export class BoardService {
       }
     }
     if (created.status === 'todo') this.notifyQueueChanged();
+    else this.execution.recalculateSafely('task_created');
     return created;
   }
 
@@ -289,8 +296,10 @@ export class BoardService {
       throw new ServiceError(409, `A task that is ${task.status === 'running' ? 'running' : 'waiting for a decision'} cannot be changed; stop it first`);
     }
     const patch = buildTaskUpdatePatch(body, task, (app, a) => this.assigneeOf(app, a));
+    applyPlanningTaskPatch(this.store, body, patch, task);
     const updated = toView(this.store.update(id, patch, this.clock())!);
     if (updated.status === 'todo') this.notifyQueueChanged();
+    else this.execution.recalculateSafely('task_updated');
     return updated;
   }
 
@@ -306,6 +315,7 @@ export class BoardService {
       }
     }
     this.store.remove(id);
+    this.execution.recalculateSafely('task_removed');
   }
 
   /**
@@ -313,28 +323,20 @@ export class BoardService {
    * `GET /api/initiatives/:id/events`. Throws 409 when the task cannot run from where it is, or another task is running.
    */
   private claimTaskWithLease(task: TaskRecord, allowedStatuses: readonly TaskStatus[]): void {
-    const maxConcurrent = this.store.settings().maxConcurrentTasks;
-    const now = this.clock();
-    const concurrency = canRunConcurrently(this.store.running(), task, maxConcurrent, getWorkspaceRoot());
-    if (!concurrency.ok) throw new ServiceError(409, concurrency.reason);
-    const leaseResult = this.store.acquirePathLease(
-      task.id,
-      task.workspaceRoot ?? getWorkspaceRoot(),
-      task.targetDirectory,
-      this.owner,
-      now,
-      PATH_LEASE_TTL_MS
-    );
-    if (!leaseResult.ok) {
-      throw new ServiceError(
-        409,
-        `Path lease conflict: scope '${normalizeScopePath(task.targetDirectory)}' overlaps active task '${leaseResult.conflict.taskId}' ('${leaseResult.conflict.scopePath}')`
-      );
-    }
-    if (!this.store.claim(task.id, this.owner, now, allowedStatuses, maxConcurrent)) {
-      this.store.releasePathLease(task.id, this.owner);
-      throw new ServiceError(409, 'Another task is running; the team does one at a time');
-    }
+    this.store.inImmediateTx(() => {
+      const maxConcurrent = this.store.settings().maxConcurrentTasks;
+      const now = this.clock();
+      const concurrency = canRunConcurrently(this.store.running(), task, maxConcurrent, getWorkspaceRoot());
+      if (!concurrency.ok) throw new ServiceError(409, concurrency.reason);
+      const leaseResult = this.store.acquirePathLease(task.id, task.workspaceRoot ?? getWorkspaceRoot(), task.targetDirectory, this.owner, now, PATH_LEASE_TTL_MS);
+      if (!leaseResult.ok) {
+        throw new ServiceError(409, `Path lease conflict: scope '${normalizeScopePath(task.targetDirectory)}' overlaps active task '${leaseResult.conflict.taskId}' ('${leaseResult.conflict.scopePath}')`);
+      }
+      if (!this.store.claim(task.id, this.owner, now, allowedStatuses, maxConcurrent)) {
+        this.store.releasePathLease(task.id, this.owner);
+        throw new ServiceError(409, 'Another task is running; the team does one at a time');
+      }
+    });
   }
 
   run(id: string, trigger: 'human' | 'autopilot' = 'human'): { initiativeId: string } {
@@ -432,27 +434,27 @@ export class BoardService {
 
   /** A person's own goal. Nobody else makes one: not an agent, not the planner. */
   createGoal(app: string, raw: unknown): BoardGoal {
-    return this.goalDirector.createGoal(app, raw);
+    const goal = this.goalDirector.createGoal(app, raw); this.execution.recalculateSafely('goal_added'); return goal;
   }
 
   /** Changes a goal. `status: 'active'` resumes one that is paused, blocked or complete, and gives it a clean start. */
   updateGoal(id: string, raw: unknown): BoardGoal {
-    return this.goalDirector.updateGoal(id, raw);
+    const goal = this.goalDirector.updateGoal(id, raw); this.execution.recalculateSafely('goal_updated'); return goal;
   }
 
   /** Deletes a goal. What was still waiting in To Do for it goes back to the Backlog; a task that is running carries on. */
   removeGoal(id: string): void {
-    this.goalDirector.removeGoal(id);
+    this.goalDirector.removeGoal(id); this.execution.recalculateSafely('goal_removed');
   }
 
   /** The next step for the one active goal that has waited longest and may be planned now: called by Autopilot when nothing is ready to run. */
-  planGoals(): Promise<number> {
-    return this.goalDirector.planGoals();
+  async planGoals(): Promise<number> {
+    const created = await this.goalDirector.planGoals(); if (created > 0) this.execution.recalculateSafely('goal_tasks_added'); return created;
   }
 
   /** A person asks for the goal's next step now, whether or not Autopilot is on. */
-  planGoalNow(id: string): Promise<BoardGoal> {
-    return this.goalDirector.planGoalNow(id);
+  async planGoalNow(id: string): Promise<BoardGoal> {
+    const goal = await this.goalDirector.planGoalNow(id); this.execution.recalculateSafely('goal_tasks_added'); return goal;
   }
 
   // ---- what agents add ----
@@ -642,6 +644,7 @@ export class BoardService {
   }
 
   private notifyQueueChanged(): void {
+    this.execution.recalculateSafely('queue_changed');
     for (const listener of this.queueChangedListeners) {
       try {
         listener();
@@ -652,6 +655,7 @@ export class BoardService {
   }
 
   private notifySettled(event: SettledEvent): void {
+    this.execution.recalculateSafely('task_settled');
     if (this.live.size === 0) setPrimarySlmBusy(false);
     for (const listener of this.settledListeners) {
       try {

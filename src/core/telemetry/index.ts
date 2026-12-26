@@ -13,3 +13,6 @@ export * from './readiness_registry.js';
 export * from './admission_controller.js';
 export * from './bounded_learning.js';
 export * from './workload_estimator.js';
+export * from './audit_store.js';
+export * from './decision_receipts.js';
+export * from './scorecard.js';

@@ -10,6 +10,13 @@ import type {
   PollerStatus,
 } from './types.js';
 
+export interface EventPollerOptions {
+  /** Per-poll timeout in milliseconds (default 30s). */
+  timeoutMs?: number;
+  /** Maximum exponential backoff delay in milliseconds (default 5m). */
+  maxBackoffMs?: number;
+}
+
 export class EventPoller {
   private readonly sources = new Map<string, PollerSource>();
   private readonly timers = new Map<string, NodeJS.Timeout>();
@@ -20,11 +27,16 @@ export class EventPoller {
       lastPollAt?: number;
       lastResult?: PollerResult;
       errorCount: number;
+      nextEligibleAt?: number;
     }
   >();
+  private readonly defaultTimeoutMs: number;
+  private readonly maxBackoffMs: number;
   private running = false;
 
-  constructor(initialSources: PollerSource[] = []) {
+  constructor(initialSources: PollerSource[] = [], options: EventPollerOptions = {}) {
+    this.defaultTimeoutMs = Math.max(50, options.timeoutMs ?? 30_000);
+    this.maxBackoffMs = Math.max(100, options.maxBackoffMs ?? 300_000);
     for (const source of initialSources) {
       this.registerSource(source);
     }
@@ -97,11 +109,11 @@ export class EventPoller {
       if (!source) {
         throw new Error(`Poller source "${sourceId}" not found`);
       }
-      results[sourceId] = await this.executePoll(source);
+      results[sourceId] = await this.executePoll(source, true);
     } else {
       const promises = Array.from(this.sources.values()).map(async (source) => {
         if (source.enabled) {
-          const res = await this.executePoll(source);
+          const res = await this.executePoll(source, true);
           results[source.id] = res;
         }
       });
@@ -159,8 +171,9 @@ export class EventPoller {
     this.timers.set(source.id, timer);
   }
 
-  private async executePoll(source: PollerSource): Promise<PollerResult> {
+  private async executePoll(source: PollerSource, force = false): Promise<PollerResult> {
     const state = this.states.get(source.id) || { isPolling: false, errorCount: 0 };
+    if (!this.states.has(source.id)) this.states.set(source.id, state);
 
     // Prevent concurrent/overlapping runs of the same source
     if (state.isPolling) {
@@ -176,17 +189,38 @@ export class EventPoller {
       );
     }
 
+    const now = Date.now();
+    if (!force && state.nextEligibleAt && now < state.nextEligibleAt) {
+      return {
+        sourceId: source.id,
+        itemsFound: 0,
+        tasksCreated: 0,
+        errors: [`Poll skipped: backing off for ${state.nextEligibleAt - now}ms`],
+        durationMs: 0,
+        timestamp: now,
+      };
+    }
+
     state.isPolling = true;
     const startTime = Date.now();
+    const timeoutMs = Math.max(50, source.timeoutMs ?? this.defaultTimeoutMs);
+    let timer: NodeJS.Timeout | undefined;
 
     try {
-      const result = await source.runPoll();
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Poll timed out after ${timeoutMs}ms`)), timeoutMs);
+        timer.unref?.();
+      });
+      const result = await Promise.race([source.runPoll(), timeoutPromise]);
       state.lastPollAt = Date.now();
       state.lastResult = result;
       state.errorCount = 0;
+      state.nextEligibleAt = undefined;
       return result;
     } catch (err: any) {
       state.errorCount++;
+      const backoffMs = Math.min(this.maxBackoffMs, Math.max(1000, source.intervalMs) * 2 ** Math.min(state.errorCount - 1, 6));
+      state.nextEligibleAt = Date.now() + backoffMs;
       const errorResult: PollerResult = {
         sourceId: source.id,
         itemsFound: 0,
@@ -199,6 +233,7 @@ export class EventPoller {
       state.lastResult = errorResult;
       return errorResult;
     } finally {
+      if (timer) clearTimeout(timer);
       state.isPolling = false;
     }
   }

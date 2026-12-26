@@ -34,7 +34,8 @@ import { screenAll, stringsIn } from './guard.js';
 import type { CapabilityRegistry, RegistryEntry } from './registry.js';
 import { BreakerSet, DEFAULT_RETRY, backoffDelay, isTransientError, type BreakerOptions, type RetryPolicy } from './resilience.js';
 import { calculateEntropyScore } from '../config/bascule.js';
-import { verifySeal, sealContext } from './seal.js';
+import { verifySeal, sealContext, sealTaskEnvelope, verifyTaskEnvelope } from './seal.js';
+import { isProductionMode } from '../security/provenance.js';
 import { getRunScope } from '../runtime/run_scope.js';
 import { getSharedHandoffBus, type AsyncHandoffBus, type ReplyPolicy } from '../chat/handoff_bus.js';
 import { TOON_NOTE, toonIfSmaller, type ToonValue } from '../utils/toon.js';
@@ -270,13 +271,32 @@ export class A2ADispatcher {
     }
   }
 
-  /** Increments `hop_index` on the context and reseals it, binding the new hop count to the HMAC. */
+  /** Increments `hop_index` on the context and reseals it (and the envelope seal if present). */
   private nextHop(task: A2ATaskMessage): A2ATaskMessage {
     if (!this.options.contextSecret) return task;
-    return {
+    const updated: A2ATaskMessage = {
       ...task,
       context: sealContext({ ...task.context, hop_index: task.context.hop_index + 1 }, this.options.contextSecret),
     };
+    return task.envelope_seal !== undefined
+      ? { ...updated, envelope_seal: sealTaskEnvelope(updated, this.options.contextSecret) }
+      : updated;
+  }
+
+  private verifyIncomingSeals(task: A2ATaskMessage, refuse: Refuse): A2AMessage | undefined {
+    const secret = this.options.contextSecret;
+    if (!secret) {
+      return isProductionMode()
+        ? refuse(task, 'denied', 'A2A context secret is required in production mode.', { rule: 'seal' })
+        : undefined;
+    }
+    if (!verifySeal(task.context, secret)) {
+      return refuse(task, 'denied', "The task's identity could not be verified: its Context was not sealed by the assistant, or was changed.", { rule: 'seal' });
+    }
+    if (task.envelope_seal !== undefined && !verifyTaskEnvelope(task, secret)) {
+      return refuse(task, 'denied', "The task's envelope seal could not be verified: sender, recipient, or payload was modified.", { rule: 'seal' });
+    }
+    return undefined;
   }
 
   /** Validates seal, hop budget, registry entry, departmental isolation, input screen, and optional windowing. */
@@ -285,9 +305,8 @@ export class A2ADispatcher {
     note: Note,
     refuse: Refuse
   ): Promise<{ ok: true; currentTask: A2ATaskMessage; screened: A2ATaskMessage; entry: RegistryEntry; clean: boolean } | { ok: false; reply: A2AMessage }> {
-    if (this.options.contextSecret && !verifySeal(task.context, this.options.contextSecret)) {
-      return { ok: false, reply: refuse(task, 'denied', "The task's identity could not be verified: its Context was not sealed by the assistant, or was changed.", { rule: 'seal' }) };
-    }
+    const sealFailure = this.verifyIncomingSeals(task, refuse);
+    if (sealFailure) return { ok: false, reply: sealFailure };
 
     // Hop budget: fail closed once the context has used all its allowed hops.
     if (task.context.hop_index >= maxA2AHops()) {
@@ -310,7 +329,13 @@ export class A2ADispatcher {
       return { ok: false, reply: refuse(currentTask, 'denied', deptDecision.reason, { rule: deptDecision.rule }) };
     }
 
-    const screen = screenAll([currentTask.payload.instruction, currentTask.payload.expected_output ?? '', ...stringsIn(currentTask.payload.input), ...stringsIn(currentTask.context.variables)]);
+    const screen = screenAll([
+      currentTask.payload.instruction,
+      currentTask.payload.expected_output ?? '',
+      ...stringsIn(currentTask.payload.input),
+      ...stringsIn(currentTask.context.variables),
+      ...stringsIn(currentTask.context.history),
+    ]);
     const findings = screen.findings.map((f) => ({ rule: f.rule, excerpt: f.excerpt }));
     if (screen.verdict === 'blocked') {
       return { ok: false, reply: refuse(currentTask, 'denied', 'The task contains text that looks like an attempt to give instructions to the agents, so it was not sent.', { rule: 'input-screen', findings }) };

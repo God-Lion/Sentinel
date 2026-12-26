@@ -15,6 +15,7 @@ import {
 } from '../config/env_defaults.js';
 import { assertWritable, withProtectedTrees } from './protected_paths.js';
 import { assertNotDenied } from './change_policy.js';
+import { checkCapability } from '../security/trust_tiers.js';
 import { assertNoSymlinkEscape, resolveWorkspacePath } from '../tools/pathSecurity.js';
 import { makeCallableTool } from './tool_wrap.js';
 import {
@@ -141,11 +142,27 @@ function spawnClaudeCli(
       }
     );
 
+    const MAX_CLAUDE_OUTPUT_CHARS = 4 * 1024 * 1024;
     let stdout = '';
     let stderr = '';
+    let stdoutTruncated = false;
+    let stderrTruncated = false;
 
-    child.stdout.on('data', (d) => (stdout += d.toString()));
-    child.stderr.on('data', (d) => (stderr += d.toString()));
+    const appendBounded = (current: string, chunk: string, truncated: boolean): [string, boolean] => {
+      if (truncated) return [current, true];
+      const next = current + chunk;
+      if (next.length > MAX_CLAUDE_OUTPUT_CHARS) {
+        return [next.slice(0, MAX_CLAUDE_OUTPUT_CHARS) + '\n[TRUNCATED]', true];
+      }
+      return [next, false];
+    };
+
+    child.stdout.on('data', (d) => {
+      [stdout, stdoutTruncated] = appendBounded(stdout, d.toString(), stdoutTruncated);
+    });
+    child.stderr.on('data', (d) => {
+      [stderr, stderrTruncated] = appendBounded(stderr, d.toString(), stderrTruncated);
+    });
     child.on('error', reject);
 
     child.on('close', (code) => {
@@ -153,10 +170,11 @@ function spawnClaudeCli(
         reject(new Error(`Claude Code failed with code ${code}: ${parseClaudeFailureDetail(stdout, stderr)}`));
         return;
       }
+      const safeStderr = stderr ? String(sanitizeLogValue(stderr)) : null;
       try {
-        resolve({ status: 'COMPLETED', output: JSON.parse(stdout), stderr: stderr || null });
+        resolve({ status: 'COMPLETED', output: sanitizeLogValue(JSON.parse(stdout)), stderr: safeStderr });
       } catch {
-        resolve({ status: 'COMPLETED', output: stdout, stderr: stderr || null });
+        resolve({ status: 'COMPLETED', output: String(sanitizeLogValue(stdout)), stderr: safeStderr });
       }
     });
   });
@@ -166,6 +184,11 @@ export async function executeClaudeCode(
   params: ClaudeCodeExecutionParams,
   resolveDefaultRoot: () => string
 ): Promise<ClaudeCodeExecutionResult> {
+  const scope = getRunScope();
+  const bashCap = checkCapability('canRunBash', scope);
+  if (!bashCap.allowed) throw new Error(bashCap.reason);
+  const writeCap = checkCapability('canWriteRepo', scope);
+  if (!writeCap.allowed) throw new Error(writeCap.reason);
   const {
     prompt,
     workingDir = '.',

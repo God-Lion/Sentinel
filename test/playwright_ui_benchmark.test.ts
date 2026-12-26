@@ -71,11 +71,14 @@ describe('Playwright BentoGlass UI Benchmark Suite', () => {
 
     it('validates reduced motion support (@media prefers-reduced-motion) disabling animations', () => {
       const appPath = join(process.cwd(), 'src', 'ui', 'App.tsx');
-      const content = readFileSync(appPath, 'utf8');
+      const themePath = join(process.cwd(), 'src', 'ui', 'theme', 'sentinelTheme.ts');
+      const appContent = readFileSync(appPath, 'utf8');
+      const themeContent = readFileSync(themePath, 'utf8');
 
-      expect(content).toContain('@media (prefers-reduced-motion: reduce)');
-      expect(content).toMatch(/animation:\s*'none\s*!important'/);
-      expect(content).toMatch(/transition:\s*'none\s*!important'/);
+      expect(appContent).toContain('sentinelTheme');
+      expect(themeContent).toContain('@media (prefers-reduced-motion: reduce)');
+      expect(themeContent).toMatch(/animation:\s*'none\s*!important'/);
+      expect(themeContent).toMatch(/transition:\s*'none\s*!important'/);
     });
 
     it('validates polite live announcer for asynchronous agent telemetry updates', () => {

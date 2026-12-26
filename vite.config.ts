@@ -1,8 +1,11 @@
 import { readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { createLogger, defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { viteAllowedHostsFromEnv } from './src/core/server/local_origin.js';
+
+const PLATFORM_ROOT = resolve(import.meta.dirname, '../SeraFort/serafort-platform-app');
+const PLATFORM_PKGS = resolve(PLATFORM_ROOT, 'packages');
 
 try {
   if (typeof process.loadEnvFile === 'function') process.loadEnvFile('.env');
@@ -75,6 +78,28 @@ logger.error = (message, options) => {
 export default defineConfig({
   customLogger: logger,
   plugins: [react()],
+  resolve: {
+    alias: {
+      '@serafort/ui-tokens/css': resolve(PLATFORM_PKGS, 'theme/dist/tokens.css'),
+      '@serafort/ui-tokens/tokens': resolve(PLATFORM_PKGS, 'theme/dist/tokens.js'),
+      '@serafort/ui-tokens': resolve(PLATFORM_PKGS, 'theme/dist/index.js'),
+      '@serafort/ui-shell': resolve(PLATFORM_PKGS, 'layout/dist/shell.js'),
+      '@serafort/theme': resolve(PLATFORM_PKGS, 'theme/dist/index.js'),
+      '@serafort/platform-store': resolve(PLATFORM_PKGS, 'platform-store/src/index.ts'),
+      '@serafort/shared-types': resolve(PLATFORM_PKGS, 'shared-types/dist/index.js'),
+      immer: resolve(PLATFORM_ROOT, 'node_modules/immer'),
+    },
+    dedupe: [
+      'react',
+      'react-dom',
+      'react-router-dom',
+      '@mui/material',
+      '@mui/icons-material',
+      '@emotion/react',
+      '@emotion/styled',
+      'zustand',
+    ],
+  },
   define: {
     'process.env': {
       NODE_ENV: JSON.stringify(process.env.NODE_ENV || 'development'),
@@ -85,6 +110,9 @@ export default defineConfig({
   server: {
     port: uiPort,
     host: uiHost,
+    fs: {
+      allow: [resolve(import.meta.dirname, '..')],
+    },
     ...(allowedHosts !== undefined && { allowedHosts }),
     watch: {
       // Ephemeral worktrees, sqlite databases, logs, and native binaries aren't source files;

@@ -5,7 +5,11 @@ import { queryA2AEvidence } from '../../telemetry/evidence_query.js';
 import { buildHardwarePerformanceProfile, buildPerformanceBreakdown } from '../../telemetry/performance_model.js';
 import { generateOptimizationRecommendations } from '../../telemetry/optimization_advisor.js';
 import { chooseExecutionRoute, type TaskComplexity } from '../../telemetry/adaptive_orchestrator.js';
-import { buildImprovementDrafts } from '../../telemetry/controlled_improvement.js';
+import {
+  buildImprovementDrafts,
+  DEFAULT_OPTIMIZATION_TARGET_HINTS,
+  persistImprovementDraftsToStore,
+} from '../../telemetry/controlled_improvement.js';
 import type { AuditEventKind } from '../../a2a/audit.js';
 import { refreshVramSample } from '../../models/vram_policy.js';
 import { getSlmScheduler } from '../../models/slm_lanes.js';
@@ -143,6 +147,33 @@ async function handleEstimateRoute(
   return sendJsonUnredacted(res, 200, estimate);
 }
 
+async function handleImprovementDraftsRoute(
+  req: Parameters<ApiHandler>[0]['req'],
+  res: Parameters<ApiHandler>[0]['res'],
+  url: URL,
+  sendJson: Parameters<ApiHandler>[0]['sendJson'],
+  sendJsonUnredacted: Parameters<ApiHandler>[0]['sendJsonUnredacted']
+) {
+  if (req.method !== 'GET' && req.method !== 'POST') return sendJson(res, 405, { error: 'Use GET or POST' });
+  const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 50, 100));
+  const traces = runTraceCollector.listTraces(limit);
+  const vram = await refreshVramSample();
+  const profile = buildHardwarePerformanceProfile(traces, { vram });
+  const advice = generateOptimizationRecommendations(profile);
+  const drafts = buildImprovementDrafts({
+    traces,
+    recommendations: advice.recommendations,
+    profile,
+    targetHints: DEFAULT_OPTIMIZATION_TARGET_HINTS,
+  });
+  if (req.method === 'POST') {
+    const targetProfile = url.searchParams.get('profile')?.trim() || 'assistant';
+    const persisted = persistImprovementDraftsToStore(drafts.drafts, getImprovementStore(), targetProfile);
+    return sendJsonUnredacted(res, 200, { timestamp: Date.now(), ...drafts, persisted });
+  }
+  return sendJsonUnredacted(res, 200, { timestamp: Date.now(), ...drafts });
+}
+
 export const observabilityRoutes: ApiHandler = async (rq, deps) => {
   const { req, res, url, sendJson, sendJsonUnredacted, readJson } = rq;
 
@@ -192,14 +223,7 @@ export const observabilityRoutes: ApiHandler = async (rq, deps) => {
   }
 
   if (url.pathname === '/api/observability/improvement-drafts') {
-    if (req.method !== 'GET') return sendJson(res, 405, { error: 'Use GET' });
-    const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 50, 100));
-    const traces = runTraceCollector.listTraces(limit);
-    const vram = await refreshVramSample();
-    const profile = buildHardwarePerformanceProfile(traces, { vram });
-    const advice = generateOptimizationRecommendations(profile);
-    const drafts = buildImprovementDrafts({ traces, recommendations: advice.recommendations, profile });
-    return sendJsonUnredacted(res, 200, { timestamp: Date.now(), ...drafts });
+    return handleImprovementDraftsRoute(req, res, url, sendJson, sendJsonUnredacted);
   }
 
   if (url.pathname === '/api/observability/routing') {

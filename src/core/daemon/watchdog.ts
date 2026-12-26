@@ -50,6 +50,8 @@ export class ProcessWatchdog {
       onCrash: options.onCrash ?? (() => {}),
       onRecover: options.onRecover ?? (() => {}),
       onDrain: options.onDrain ?? (() => {}),
+      exitOnUncaught: options.exitOnUncaught ?? (!process.env.VITEST && process.env.NODE_ENV !== 'test'),
+      onFatalExit: options.onFatalExit ?? ((code) => process.exit(code)),
     };
   }
 
@@ -250,7 +252,17 @@ export class ProcessWatchdog {
 
     this.boundUncaughtHandler = (err: Error) => {
       console.error('[ProcessWatchdog] Uncaught exception intercepted:', err?.message || err);
-      void this.handleFailure(err);
+      const run = this.handleFailure(err);
+      if (this.options.exitOnUncaught) {
+        const timer = setTimeout(() => this.options.onFatalExit(1), 250);
+        timer.unref?.();
+        void run.finally(() => {
+          clearTimeout(timer);
+          this.options.onFatalExit(1);
+        });
+      } else {
+        void run;
+      }
     };
 
     this.boundRejectionHandler = (reason: unknown) => {

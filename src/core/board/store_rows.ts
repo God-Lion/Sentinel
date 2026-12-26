@@ -30,6 +30,12 @@ export interface TaskRow {
   fingerprint: string | null;
   created_by_run_id: number | null;
   goal_id: string | null;
+  project_id: string | null;
+  milestone_id: string | null;
+  deadline_at: number | null;
+  estimated_minutes: number | null;
+  acceptance_criteria: string | null;
+  risk_reduction: number;
   note: string | null;
   result: string | null;
   artifact_ids: string;
@@ -135,6 +141,12 @@ export const toTask = (r: TaskRow): TaskRecord => ({
   fingerprint: r.fingerprint,
   createdByRunId: r.created_by_run_id,
   goalId: r.goal_id,
+  projectId: r.project_id ?? null,
+  milestoneId: r.milestone_id ?? null,
+  deadlineAt: r.deadline_at ?? null,
+  estimatedMinutes: r.estimated_minutes ?? null,
+  acceptanceCriteria: r.acceptance_criteria ?? null,
+  riskReduction: r.risk_reduction ?? 0,
   note: r.note,
   result: json<TaskResult>(r.result),
   artifactIds: JSON.parse(r.artifact_ids) as string[],
@@ -178,6 +190,12 @@ const PATCH_COLUMNS: ReadonlyArray<[keyof TaskPatch, string, (v: unknown) => unk
   ['readOnly', 'read_only', (v) => (v ? 1 : 0)],
   ['referenceArtifactIds', 'reference_artifact_ids', (v) => (v ? JSON.stringify(v) : null)],
   ['envProbes', 'env_probes', (v) => (v ? JSON.stringify(v) : null)],
+  ['projectId', 'project_id', (v) => (v ?? null)],
+  ['milestoneId', 'milestone_id', (v) => (v ?? null)],
+  ['deadlineAt', 'deadline_at', (v) => (v ?? null)],
+  ['estimatedMinutes', 'estimated_minutes', (v) => (v ?? null)],
+  ['acceptanceCriteria', 'acceptance_criteria', (v) => (v ?? null)],
+  ['riskReduction', 'risk_reduction', (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(100, Math.max(0, v)) : 0)],
   ['note', 'note', (v) => v],
   ['result', 'result', (v) => (v ? JSON.stringify(v) : null)],
   ['artifactIds', 'artifact_ids', (v) => JSON.stringify(v)],

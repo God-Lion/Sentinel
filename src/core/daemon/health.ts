@@ -16,6 +16,7 @@ import type { ChannelGateway } from '../channels/gateway.js';
 import type { GitHubAuthMonitor } from './github_auth_guard.js';
 import { readServerLease } from '../server/lease.js';
 import { probeSerafort, type SerafortProbeOptions, type SerafortProbeResult } from './serafort_probe.js';
+import { probeArelis, type ArelisProbeOptions, type ArelisProbeResult } from './arelis_probe.js';
 
 export interface HealthMonitorOptions {
   server?: http.Server;
@@ -24,6 +25,7 @@ export interface HealthMonitorOptions {
   watchdog?: ProcessWatchdog;
   githubAuth?: GitHubAuthMonitor;
   serafort?: SerafortProbeOptions;
+  arelis?: ArelisProbeOptions;
 }
 
 export class HealthMonitor {
@@ -35,6 +37,8 @@ export class HealthMonitor {
   private githubAuth?: GitHubAuthMonitor;
   private serafortConfig?: SerafortProbeOptions;
   private lastSerafortResult?: SerafortProbeResult;
+  private arelisConfig?: ArelisProbeOptions;
+  private lastArelisResult?: ArelisProbeResult;
 
   constructor(options: HealthMonitorOptions = {}) {
     this.server = options.server;
@@ -43,6 +47,7 @@ export class HealthMonitor {
     this.watchdog = options.watchdog;
     this.githubAuth = options.githubAuth;
     this.serafortConfig = options.serafort;
+    this.arelisConfig = options.arelis;
   }
 
   attachSubsystems(options: HealthMonitorOptions): void {
@@ -52,6 +57,7 @@ export class HealthMonitor {
     if (options.watchdog) this.watchdog = options.watchdog;
     if (options.githubAuth) this.githubAuth = options.githubAuth;
     if (options.serafort) this.serafortConfig = options.serafort;
+    if (options.arelis) this.arelisConfig = options.arelis;
   }
 
   /**
@@ -61,6 +67,15 @@ export class HealthMonitor {
     if (!this.serafortConfig?.baseUrl) return undefined;
     this.lastSerafortResult = await probeSerafort(this.serafortConfig);
     return this.lastSerafortResult;
+  }
+
+  /**
+   * Refreshes the cached remote Arelis health & metrics probe snapshot (separate server over HTTPS).
+   */
+  async refreshArelis(): Promise<ArelisProbeResult | undefined> {
+    if (!this.arelisConfig?.baseUrl) return undefined;
+    this.lastArelisResult = await probeArelis(this.arelisConfig);
+    return this.lastArelisResult;
   }
 
   /**
@@ -117,71 +132,11 @@ export class HealthMonitor {
 
     // 4. Watchdog
     if (this.watchdog) {
-      const wd = this.watchdog.getStatus();
-      const renewal = this.watchdog.canRenewLease(now);
-      subsystems.watchdog = {
-        status: wd.status,
-        processAlive: wd.processAlive,
-        restarts: wd.restarts,
-        consecutiveErrors: wd.consecutiveErrors,
-        lastHeartbeat: wd.lastHeartbeat,
-        lastProgressAt: wd.lastProgressAt,
-        progressSeq: wd.progressSeq,
-        progressStalled: wd.progressStalled,
-        loopDetected: wd.loopDetected,
-        lastProgressKind: wd.lastProgressKind,
-        activeToolSpan: wd.activeToolSpan,
-        draining: wd.draining,
-        drainReason: wd.drainReason,
-        drainingSince: wd.drainingSince,
-        canRenewLease: renewal.renewable,
-        leaseDenyReason: renewal.reason,
-      };
-      if (wd.status === 'recovering') {
-        warnings.push('Watchdog is currently executing recovery');
-      } else if (wd.draining) {
-        warnings.push(`Watchdog is draining${wd.drainReason ? ` (${wd.drainReason})` : ''}`);
-      } else if (wd.loopDetected) {
-        warnings.push('Watchdog detected repeated progress fingerprint (possible tool loop)');
-      } else if (wd.progressStalled) {
-        warnings.push('Watchdog progress plane is stalled');
-      }
+      subsystems.watchdog = this.inspectWatchdog(now, warnings);
     }
 
     // 4b. Server lease (server.lease.json)
-    try {
-      const leaseInfo = readServerLease();
-      if (leaseInfo.lease) {
-        subsystems.serverLease = {
-          held: true,
-          alive: leaseInfo.alive,
-          stale: leaseInfo.stale,
-          state: leaseInfo.lease.state ?? 'active',
-          pid: leaseInfo.lease.pid,
-          port: leaseInfo.lease.port,
-          instanceId: leaseInfo.lease.instanceId,
-          startedAt: leaseInfo.lease.startedAt,
-          drainingSince: leaseInfo.lease.drainingSince,
-          drainReason: leaseInfo.lease.drainReason,
-          handoffToPid: leaseInfo.lease.handoffToPid,
-          ttlMs: leaseInfo.lease.ttlMs,
-          expiresAtMs: leaseInfo.lease.expiresAtMs,
-        };
-        if (leaseInfo.lease.state === 'draining') {
-          warnings.push(`Server lease is draining${leaseInfo.lease.drainReason ? ` (${leaseInfo.lease.drainReason})` : ''}`);
-        } else if (leaseInfo.stale) {
-          warnings.push('Server lease file is stale');
-        }
-      } else {
-        subsystems.serverLease = {
-          held: false,
-          alive: false,
-          stale: leaseInfo.stale,
-        };
-      }
-    } catch {
-      // Best-effort lease inspection
-    }
+    subsystems.serverLease = this.inspectServerLease(warnings);
 
     // 5. GitHub CLI Auth
     if (this.githubAuth) {
@@ -194,24 +149,8 @@ export class HealthMonitor {
       }
     }
 
-    // 6. Remote SeraFort Control Plane (cached snapshot from refreshSerafort())
-    if (this.lastSerafortResult) {
-      const sf = this.lastSerafortResult;
-      subsystems.serafort = {
-        reachable: sf.reachable,
-        status: sf.status,
-        httpStatus: sf.httpStatus,
-        url: sf.url,
-        checkedAt: sf.checkedAt,
-        latencyMs: sf.latencyMs,
-        security: sf.security,
-        redis: sf.redis,
-        error: sf.error,
-      };
-      for (const w of sf.warnings) {
-        warnings.push(w);
-      }
-    }
+    // 6-7. Remote SeraFort & Arelis cached snapshots
+    this.inspectRemoteSnapshots(subsystems, warnings);
 
     // Evaluate health state
     let status: HealthStatus = 'HEALTHY';
@@ -235,5 +174,119 @@ export class HealthMonitor {
       subsystems,
       warnings: warnings.length > 0 ? warnings : undefined,
     };
+  }
+
+  private inspectWatchdog(now: number, warnings: string[]): SubsystemHealth['watchdog'] {
+    const wd = this.watchdog!.getStatus();
+    const renewal = this.watchdog!.canRenewLease(now);
+    const snapshot: SubsystemHealth['watchdog'] = {
+      status: wd.status,
+      processAlive: wd.processAlive,
+      restarts: wd.restarts,
+      consecutiveErrors: wd.consecutiveErrors,
+      lastHeartbeat: wd.lastHeartbeat,
+      lastProgressAt: wd.lastProgressAt,
+      progressSeq: wd.progressSeq,
+      progressStalled: wd.progressStalled,
+      loopDetected: wd.loopDetected,
+      lastProgressKind: wd.lastProgressKind,
+      activeToolSpan: wd.activeToolSpan,
+      draining: wd.draining,
+      drainReason: wd.drainReason,
+      drainingSince: wd.drainingSince,
+      canRenewLease: renewal.renewable,
+      leaseDenyReason: renewal.reason,
+    };
+    if (wd.status === 'recovering') {
+      warnings.push('Watchdog is currently executing recovery');
+    } else if (wd.draining) {
+      warnings.push(`Watchdog is draining${wd.drainReason ? ` (${wd.drainReason})` : ''}`);
+    } else if (wd.loopDetected) {
+      warnings.push('Watchdog detected repeated progress fingerprint (possible tool loop)');
+    } else if (wd.progressStalled) {
+      warnings.push('Watchdog progress plane is stalled');
+    }
+    return snapshot;
+  }
+
+  private inspectServerLease(warnings: string[]): SubsystemHealth['serverLease'] {
+    try {
+      const leaseInfo = readServerLease();
+      if (leaseInfo.lease) {
+        const snapshot: SubsystemHealth['serverLease'] = {
+          held: true,
+          alive: leaseInfo.alive,
+          stale: leaseInfo.stale,
+          state: leaseInfo.lease.state ?? 'active',
+          pid: leaseInfo.lease.pid,
+          port: leaseInfo.lease.port,
+          instanceId: leaseInfo.lease.instanceId,
+          startedAt: leaseInfo.lease.startedAt,
+          drainingSince: leaseInfo.lease.drainingSince,
+          drainReason: leaseInfo.lease.drainReason,
+          handoffToPid: leaseInfo.lease.handoffToPid,
+          ttlMs: leaseInfo.lease.ttlMs,
+          expiresAtMs: leaseInfo.lease.expiresAtMs,
+        };
+        if (leaseInfo.lease.state === 'draining') {
+          warnings.push(`Server lease is draining${leaseInfo.lease.drainReason ? ` (${leaseInfo.lease.drainReason})` : ''}`);
+        } else if (leaseInfo.stale) {
+          warnings.push('Server lease file is stale');
+        }
+        return snapshot;
+      }
+      return {
+        held: false,
+        alive: false,
+        stale: leaseInfo.stale,
+      };
+    } catch {
+      // Best-effort lease inspection
+      return undefined;
+    }
+  }
+
+  private inspectRemoteSnapshots(subsystems: SubsystemHealth, warnings: string[]): void {
+    // 6. Remote SeraFort Control Plane (cached snapshot from refreshSerafort())
+    if (this.lastSerafortResult) {
+      const sf = this.lastSerafortResult;
+      subsystems.serafort = {
+        reachable: sf.reachable,
+        status: sf.status,
+        httpStatus: sf.httpStatus,
+        url: sf.url,
+        checkedAt: sf.checkedAt,
+        latencyMs: sf.latencyMs,
+        security: sf.security,
+        redis: sf.redis,
+        error: sf.error,
+      };
+      for (const w of sf.warnings) {
+        warnings.push(w);
+      }
+    }
+
+    // 7. Remote Arelis Dogfooding Tenant (cached snapshot from refreshArelis())
+    if (this.lastArelisResult) {
+      const ar = this.lastArelisResult;
+      subsystems.arelis = {
+        reachable: ar.reachable,
+        status: ar.status,
+        httpStatus: ar.httpStatus,
+        url: ar.url,
+        checkedAt: ar.checkedAt,
+        latencyMs: ar.latencyMs,
+        database: ar.database,
+        redis: ar.redis,
+        serafortJwks: ar.serafortJwks,
+        killSwitchActive: ar.killSwitchActive,
+        workerQueueCounts: ar.workerQueueCounts,
+        metrics: ar.metrics,
+        error: ar.error,
+      };
+      for (const w of ar.warnings) {
+        warnings.push(w);
+      }
+    }
   }
 }

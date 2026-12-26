@@ -31,6 +31,17 @@ export interface TaskRecord {
   createdByRunId: number | null;
   /** The goal the task works toward. */
   goalId: string | null;
+  /** Master Execution Engine: project and milestone hierarchy. */
+  projectId: string | null;
+  milestoneId: string | null;
+  /** Deadline as epoch ms; the effective deadline may inherit from milestone/project when this is null. */
+  deadlineAt: number | null;
+  /** Recorded estimate in minutes. An estimate, never a measurement. */
+  estimatedMinutes: number | null;
+  /** How completion is verified beyond runnable verification commands. */
+  acceptanceCriteria: string | null;
+  /** Recorded risk-reduction value (0-100) for the priority engine's 5% factor. */
+  riskReduction: number;
   note: string | null;
   result: TaskResult | null;
   artifactIds: string[];
@@ -44,8 +55,26 @@ export interface TaskRecord {
   revision: number;
 }
 
-export type NewTaskRecord = Omit<TaskRecord, 'note' | 'result' | 'claimedBy' | 'startedAt' | 'finishedAt' | 'createdAt' | 'updatedAt' | 'revision' | 'tokensSpent' | 'costUsd' | 'artifactIds' | 'goalId'> &
-  Partial<Pick<TaskRecord, 'note' | 'result' | 'startedAt' | 'finishedAt' | 'artifactIds' | 'tokensSpent' | 'costUsd' | 'goalId'>>;
+export type NewTaskRecord = Omit<TaskRecord, 'note' | 'result' | 'claimedBy' | 'startedAt' | 'finishedAt' | 'createdAt' | 'updatedAt' | 'revision' | 'tokensSpent' | 'costUsd' | 'artifactIds' | 'goalId' | 'projectId' | 'milestoneId' | 'deadlineAt' | 'estimatedMinutes' | 'acceptanceCriteria' | 'riskReduction'> &
+  Partial<
+    Pick<
+      TaskRecord,
+      | 'note'
+      | 'result'
+      | 'startedAt'
+      | 'finishedAt'
+      | 'artifactIds'
+      | 'tokensSpent'
+      | 'costUsd'
+      | 'goalId'
+      | 'projectId'
+      | 'milestoneId'
+      | 'deadlineAt'
+      | 'estimatedMinutes'
+      | 'acceptanceCriteria'
+      | 'riskReduction'
+    >
+  >;
 
 /** A goal as stored: times are epoch milliseconds. The API turns it into `BoardGoal`. */
 export interface GoalRecord {
@@ -103,6 +132,12 @@ export type TaskPatch = Partial<
     | 'readOnly'
     | 'referenceArtifactIds'
     | 'envProbes'
+    | 'projectId'
+    | 'milestoneId'
+    | 'deadlineAt'
+    | 'estimatedMinutes'
+    | 'acceptanceCriteria'
+    | 'riskReduction'
     | 'note'
     | 'result'
     | 'artifactIds'

@@ -1,0 +1,15 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+version: 1
+id: arelis
+name: Arelis Job Search & Worker Ops
+description: Monitors Arelis scraper health, Redis kill-switch state, and governs Tier 3 live job-application submissions with mandatory human approval.
+workflow: arelis-ops
+humanApproval: required
+approverRole: arelis-operator
+approvalLabel: Arelis Operator Sign-Off
+schema:
+  designSystemPreset: OpsCenterBentoGlass
+  auditFields: [operatorSignOff, correlationId, auditHash]
+presets: presets.json

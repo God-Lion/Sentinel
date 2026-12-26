@@ -44,10 +44,21 @@ export function createBoardSchema(conn: Database.Database): void {
       finished_at INTEGER,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL,
-      revision INTEGER NOT NULL
+      revision INTEGER NOT NULL,
+      project_id TEXT,
+      milestone_id TEXT,
+      deadline_at INTEGER,
+      estimated_minutes REAL,
+      acceptance_criteria TEXT,
+      risk_reduction REAL NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS board_tasks_by_status ON board_tasks (status, priority DESC, created_at);
+    CREATE INDEX IF NOT EXISTS board_tasks_by_app_created ON board_tasks (app, created_at DESC);
+    CREATE INDEX IF NOT EXISTS board_tasks_by_app_status ON board_tasks (app, status);
     CREATE INDEX IF NOT EXISTS board_tasks_by_fingerprint ON board_tasks (app, fingerprint);
+    CREATE INDEX IF NOT EXISTS board_tasks_by_fp_only ON board_tasks (fingerprint);
+    CREATE INDEX IF NOT EXISTS board_tasks_by_finished ON board_tasks (finished_at DESC);
+    CREATE INDEX IF NOT EXISTS board_tasks_by_created_run ON board_tasks (created_by_run_id);
     CREATE INDEX IF NOT EXISTS board_tasks_by_root ON board_tasks (root_task_id);
     CREATE TABLE IF NOT EXISTS board_runs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -138,12 +149,80 @@ export function createBoardSchema(conn: Database.Database): void {
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
     );
+    -- Master Execution Engine (P1): projects and milestones under the existing goals.
+    CREATE TABLE IF NOT EXISTS board_projects (
+      id TEXT PRIMARY KEY,
+      app TEXT NOT NULL,
+      goal_id TEXT,
+      title TEXT NOT NULL,
+      objective TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'active',
+      priority INTEGER NOT NULL DEFAULT 1,
+      due_at INTEGER,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS board_projects_by_app_status ON board_projects (app, status);
+    CREATE TABLE IF NOT EXISTS board_milestones (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending',
+      due_at INTEGER,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS board_milestones_by_project_due ON board_milestones (project_id, due_at);
+    -- Master Execution Engine (P2): task dependency DAG edges (task_id depends on depends_on_task_id).
+    CREATE TABLE IF NOT EXISTS board_task_dependencies (
+      task_id TEXT NOT NULL,
+      depends_on_task_id TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'finish_to_start',
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (task_id, depends_on_task_id)
+    );
+    CREATE INDEX IF NOT EXISTS board_task_dependencies_by_prereq ON board_task_dependencies (depends_on_task_id);
+    -- Master Execution Engine (P3/P4): explainable scheduling decisions and saved plan state.
+    CREATE TABLE IF NOT EXISTS board_scheduling_decisions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      at INTEGER NOT NULL,
+      task_id TEXT,
+      kind TEXT NOT NULL,
+      queue TEXT,
+      score REAL,
+      reason TEXT NOT NULL,
+      detail TEXT
+    );
+    CREATE INDEX IF NOT EXISTS board_scheduling_decisions_by_at ON board_scheduling_decisions (at DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS board_scheduling_decisions_by_task ON board_scheduling_decisions (task_id, at DESC);
+    CREATE TABLE IF NOT EXISTS board_schedule_state (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
   `);
   // A board made before goals existed has no goal column: add it, then index it (the index needs the column)
   const columns = conn.prepare('PRAGMA table_info(board_tasks)').all() as Array<{ name: string }>;
   if (!columns.some((c) => c.name === 'goal_id')) conn.exec('ALTER TABLE board_tasks ADD COLUMN goal_id TEXT');
   if (!columns.some((c) => c.name === 'env_probes')) conn.exec('ALTER TABLE board_tasks ADD COLUMN env_probes TEXT');
   if (!columns.some((c) => c.name === 'read_only')) conn.exec('ALTER TABLE board_tasks ADD COLUMN read_only INTEGER NOT NULL DEFAULT 0');
+  // Master Execution Engine task columns (P1/P2/P3/P8): additive migrations for older board files.
+  const taskMigrations: ReadonlyArray<[string, string]> = [
+    ['project_id', 'TEXT'],
+    ['milestone_id', 'TEXT'],
+    ['deadline_at', 'INTEGER'],
+    ['estimated_minutes', 'REAL'],
+    ['acceptance_criteria', 'TEXT'],
+    ['risk_reduction', 'REAL NOT NULL DEFAULT 0'],
+  ];
+  for (const [name, definition] of taskMigrations) {
+    if (!columns.some((c) => c.name === name)) conn.exec(`ALTER TABLE board_tasks ADD COLUMN ${name} ${definition}`);
+  }
   conn.exec('CREATE INDEX IF NOT EXISTS board_tasks_by_goal ON board_tasks (goal_id)');
+  conn.exec('CREATE INDEX IF NOT EXISTS board_tasks_by_project ON board_tasks (project_id)');
+  conn.exec('CREATE INDEX IF NOT EXISTS board_tasks_by_milestone ON board_tasks (milestone_id)');
+  conn.exec('CREATE INDEX IF NOT EXISTS board_tasks_by_deadline ON board_tasks (deadline_at)');
+  conn.exec('CREATE INDEX IF NOT EXISTS board_goals_by_app_status ON board_goals (app, status)');
 }
 

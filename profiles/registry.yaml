@@ -180,3 +180,16 @@ entries:
       - { name: dev-ops, capabilities: [devops] }
     sla: { typical_seconds: 900, max_seconds: 7200 }
     access: { required_roles: [owner], classification: internal, sensitive: true, allow_ungated_roles: [owner], max_tier: tier-2 }
+
+  - id: arelis
+    department: operations
+    summary: "Arelis dogfooding tenant operations: scraper health monitoring, dependency triage, and Tier 3 gated live-submission oversight."
+    capabilities: [job-scraping-monitoring, scraper-triage, worker-submission-oversight, arelis-ops]
+    examples:
+      - Check Arelis scraper health, Redis kill-switch, and worker queue status
+      - Audit a staged Arelis job-application submission before approving live execution
+    agents:
+      - { name: job-scraper-monitor, capabilities: [job-scraping-monitoring, scraper-triage] }
+      - { name: submission-auditor, capabilities: [worker-submission-oversight] }
+    sla: { typical_seconds: 180, max_seconds: 1800 }
+    access: { required_roles: [owner], classification: internal, sensitive: true, max_tier: tier-3 }

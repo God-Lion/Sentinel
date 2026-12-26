@@ -27,7 +27,7 @@ import { hostname } from 'node:os';
 import { leaseFromEnv, type LeaseBackend } from '../utils/lease.js';
 import { getWorkspaceRoot } from '../runtime/tools.js';
 import { ServiceError } from '../server/initiative_service.js';
-import { canRunConcurrently, clampMaxConcurrent } from './concurrency.js';
+import { canRunConcurrently, clampMaxConcurrent, isGitRepoDir } from './concurrency.js';
 import { shouldDeferBackgroundWork } from '../models/vram_policy.js';
 import { backoffMs } from './failures.js';
 import type { Alerts } from './alerts.js';
@@ -122,6 +122,8 @@ export class Autopilot {
   /** Tasks it said it would not start, so the log says it once. */
   private readonly skippedAlready = new Set<string>();
   private readonly lease: LeaseBackend;
+  private leaseEpoch = 0;
+  private readonly partitionEpochs = new Map<string, number>();
   private readonly partitionKeyOf: (task: TaskRecord) => string;
   private readonly configuredPartitions: readonly string[] | null;
   private readonly heldPartitions = new Set<string>();
@@ -254,6 +256,10 @@ export class Autopilot {
   private ensurePartitionMetrics(partitionKey: string): { completedCount: number; totalWaitIoMs: number } {
     let m = this.partitionMetrics.get(partitionKey);
     if (!m) {
+      if (this.partitionMetrics.size >= 500) {
+        const oldest = this.partitionMetrics.keys().next().value;
+        if (oldest !== undefined) this.partitionMetrics.delete(oldest);
+      }
       m = { completedCount: 0, totalWaitIoMs: 0 };
       this.partitionMetrics.set(partitionKey, m);
     }
@@ -354,6 +360,11 @@ export class Autopilot {
     this.listen();
     try {
       const now = this.clock();
+      const vramDefer = shouldDeferBackgroundWork();
+      this.board.execution.recalculateSafely('autopilot_tick', {
+        ...(vramDefer.defer && /VRAM/i.test(vramDefer.reason ?? '') ? { vramPressure: 'high' as const } : {}),
+        externalDeferReason: vramDefer.defer && !/VRAM/i.test(vramDefer.reason ?? '') ? vramDefer.reason ?? 'background work deferred' : null,
+      });
       const led = this.lead(now);
       if (!(typeof led === 'boolean' ? led : await led)) return;
       // A run parked at the gate whose run is gone (it waited too long) can never be decided
@@ -519,27 +530,48 @@ export class Autopilot {
   private nextTask(settings: ReturnType<BoardStore['settings']>, skipIds?: Set<string>): TaskRecord | undefined {
     const running = this.relevantRunning(this.store.running());
     const maxConcurrent = clampMaxConcurrent(settings.maxConcurrentTasks);
+    const treeSpendCache = new Map<string, number>();
+    const goalCache = new Map<string, ReturnType<BoardStore['getGoal']>>();
+    const goalSpendCache = new Map<string, number>();
+    const gitCache = new Map<string, boolean>();
+    const cachedIsGit = (dir: string): boolean => {
+      if (!gitCache.has(dir)) gitCache.set(dir, isGitRepoDir(dir));
+      return gitCache.get(dir)!;
+    };
     for (const task of this.store.nextTodo()) {
       if (skipIds?.has(task.id)) continue;
+      const unmet = this.store.planning().unmetDependencies(task.id);
+      if (unmet.length > 0) {
+        this.saySkipped(task, `waiting on prerequisite(s): ${unmet.map((d) => `${d.dependsOnTaskId} (${d.status ?? 'missing'})`).join(', ')}`);
+        continue;
+      }
       if (this.configuredPartitions && !this.heldPartitions.has(this.partitionKeyOf(task))) continue;
       if (task.highImpact && !this.launcher.hasGate(task.app)) {
         this.saySkipped(task, 'it is high-impact and this profile has no human gate, so a person has to run it');
         continue;
       }
-      if (this.store.spentByTree(task.rootTaskId) >= settings.treeBudgetUsd) {
+      if (!treeSpendCache.has(task.rootTaskId)) treeSpendCache.set(task.rootTaskId, this.store.spentByTree(task.rootTaskId));
+      if (treeSpendCache.get(task.rootTaskId)! >= settings.treeBudgetUsd) {
         this.saySkipped(task, `its line of work has used its $${settings.treeBudgetUsd} budget`);
         continue;
       }
-      const goal = task.goalId ? this.store.getGoal(task.goalId) : undefined;
+      let goal: ReturnType<BoardStore['getGoal']>;
+      if (task.goalId) {
+        if (!goalCache.has(task.goalId)) goalCache.set(task.goalId, this.store.getGoal(task.goalId));
+        goal = goalCache.get(task.goalId);
+      }
       if (goal?.status === 'paused') {
         this.saySkipped(task, `its goal '${goal.title}' is paused`);
         continue;
       }
-      if (goal && this.store.goalSpentUsd(goal.id) >= goal.budgetUsd) {
-        this.saySkipped(task, `its goal '${goal.title}' has used its $${goal.budgetUsd} budget`);
-        continue;
+      if (goal) {
+        if (!goalSpendCache.has(goal.id)) goalSpendCache.set(goal.id, this.store.goalSpentUsd(goal.id));
+        if (goalSpendCache.get(goal.id)! >= goal.budgetUsd) {
+          this.saySkipped(task, `its goal '${goal.title}' has used its $${goal.budgetUsd} budget`);
+          continue;
+        }
       }
-      const concurrency = canRunConcurrently(running, task, maxConcurrent, getWorkspaceRoot());
+      const concurrency = canRunConcurrently(running, task, maxConcurrent, getWorkspaceRoot(), cachedIsGit);
       if (!concurrency.ok) {
         this.saySkipped(task, concurrency.reason);
         continue;
@@ -551,6 +583,10 @@ export class Autopilot {
 
   private saySkipped(task: TaskRecord, why: string): void {
     if (this.skippedAlready.has(task.id)) return;
+    if (this.skippedAlready.size >= 2000) {
+      const oldest = this.skippedAlready.values().next().value;
+      if (oldest !== undefined) this.skippedAlready.delete(oldest);
+    }
     this.skippedAlready.add(task.id);
     this.log('info', `will not start '${task.title}' (${task.id}): ${why}`);
   }
@@ -653,6 +689,11 @@ export class Autopilot {
     return total;
   }
 
+  /** Current monotonic fencing epoch held for Autopilot (or a specific partition). */
+  currentLeaseEpoch(partition?: string): number {
+    return partition ? (this.partitionEpochs.get(partition) ?? 0) : this.leaseEpoch;
+  }
+
   /** Acquires independent leases for each configured partition (`autopilot:partition:<p>`). */
   private async leadPartitions(now: number): Promise<boolean> {
     const wasLeading = this.leading;
@@ -660,9 +701,18 @@ export class Autopilot {
     for (const partition of this.configuredPartitions ?? []) {
       const name = partitionLeaseName(partition);
       try {
-        const res = this.lease.acquire(name, this.owner, this.leaseMs, now);
-        const held = typeof res === 'boolean' ? res : await res;
-        if (held) nextHeld.add(partition);
+        if (this.lease.acquireFenced) {
+          const res = await this.lease.acquireFenced(name, this.owner, this.leaseMs, now);
+          if (res.acquired) {
+            nextHeld.add(partition);
+            this.partitionEpochs.set(partition, res.epoch);
+          } else {
+            this.partitionEpochs.delete(partition);
+          }
+        } else {
+          const held = await this.lease.acquire(name, this.owner, this.leaseMs, now);
+          if (held) nextHeld.add(partition);
+        }
       } catch (err) {
         this.log('warn', `could not take partition lease '${name}': ${messageOf(err)}`);
       }
@@ -683,21 +733,37 @@ export class Autopilot {
   /** Takes or renews the lease. A server that has just taken over closes what its predecessor left running. */
   private lead(now: number): boolean | Promise<boolean> {
     if (this.configuredPartitions) return this.leadPartitions(now);
-    let outcome: boolean | Promise<boolean>;
+    const apply = (held: boolean, epoch?: number) => {
+      if (held && epoch !== undefined) this.leaseEpoch = epoch;
+      return this.led(held, now);
+    };
     try {
-      outcome = this.lease.acquire('autopilot', this.owner, this.leaseMs, now);
+      if (this.lease.acquireFenced) {
+        const res = this.lease.acquireFenced('autopilot', this.owner, this.leaseMs, now);
+        if (res instanceof Promise) {
+          return res.then(
+            (r) => apply(r.acquired, r.epoch),
+            (err) => {
+              this.log('warn', `could not take the Autopilot lease: ${messageOf(err)}`);
+              return apply(false);
+            }
+          );
+        }
+        return apply(res.acquired, res.epoch);
+      }
+      const outcome = this.lease.acquire('autopilot', this.owner, this.leaseMs, now);
+      if (typeof outcome === 'boolean') return apply(outcome);
+      return outcome.then(
+        (held) => apply(held),
+        (err) => {
+          this.log('warn', `could not take the Autopilot lease: ${messageOf(err)}`);
+          return apply(false);
+        }
+      );
     } catch (err) {
       this.log('warn', `could not take the Autopilot lease: ${messageOf(err)}`);
-      outcome = false;
+      return apply(false);
     }
-    if (typeof outcome === 'boolean') return this.led(outcome, now);
-    return outcome.then(
-      (held) => this.led(held, now),
-      (err) => {
-        this.log('warn', `could not take the Autopilot lease: ${messageOf(err)}`);
-        return this.led(false, now);
-      }
-    );
   }
 
   /** What follows from holding the lease, or not: a server that has just taken over closes what its predecessor left running. */

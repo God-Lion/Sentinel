@@ -10,7 +10,7 @@ import { parseVerificationCommand, runVerificationCommand } from './verification
 import { encode, TOON_NOTE, toonIfSmaller, type ToonValue } from '../utils/toon.js';
 import { WORKSPACE_PATH, envInt } from '../config/env_defaults.js';
 import { assertWritable } from './protected_paths.js';
-import { assertNotDenied, PolicyViolation } from './change_policy.js';
+import { assertNotDenied, assertReadAllowed, PolicyViolation } from './change_policy.js';
 import { EditScopeViolation, evaluateEditScope } from './edit_scope.js';
 import {
   captureFileSnapshot,
@@ -175,6 +175,7 @@ export async function readWorkspaceFile(filePath: string, rootDir?: string): Pro
   const root = rootDir || getWorkspaceRoot();
   const target = resolveWorkspacePath(root, filePath);
   await assertNoSymlinkEscape(root, target);
+  assertReadAllowed(path.relative(root, target));
 
   const stats = await fs.stat(target);
   if (stats.isDirectory()) {

@@ -32,21 +32,32 @@ function applyPragma(db: Database.Database, pragma: string): void {
   }
 }
 
+export const DEFAULT_PER_DB_CACHE_KB = 16_384;
+export const DEFAULT_PER_DB_MMAP_BYTES = 33_554_432;
+
+function positiveIntEnv(raw: string | undefined): number | undefined {
+  if (!raw?.trim()) return undefined;
+  const n = Number(raw.trim());
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
+}
+
 /**
- * Tunes SQLite for abundant system RAM (64 MB page cache + in-RAM temp B-trees) and fast NVMe storage
- * (WAL concurrency + 256 MB memory-mapped file window + bounded 64 MB WAL journal).
+ * Tunes SQLite per connection while bounding total memory across 15–20 open DB handles.
+ * Explicit `PIPELINE_SQLITE_CACHE_KB` / `PIPELINE_SQLITE_MMAP_BYTES` env overrides win.
  */
 function tuneDatabase(db: Database.Database, file: string): void {
   const hw = getHardwareProfile();
   const isMemory = file === ':memory:' || file.startsWith('file::memory:');
+  const cacheKb = positiveIntEnv(process.env.PIPELINE_SQLITE_CACHE_KB) ?? Math.min(hw.sqliteCacheKb, DEFAULT_PER_DB_CACHE_KB);
+  const mmapBytes = positiveIntEnv(process.env.PIPELINE_SQLITE_MMAP_BYTES) ?? Math.min(hw.sqliteMmapBytes, DEFAULT_PER_DB_MMAP_BYTES);
 
   applyPragma(db, 'temp_store = MEMORY');
-  applyPragma(db, `cache_size = -${hw.sqliteCacheKb}`);
+  applyPragma(db, `cache_size = -${cacheKb}`);
 
   if (!isMemory) {
     applyPragma(db, 'journal_mode = WAL');
     applyPragma(db, 'synchronous = NORMAL');
-    applyPragma(db, `mmap_size = ${hw.sqliteMmapBytes}`);
+    applyPragma(db, `mmap_size = ${mmapBytes}`);
     applyPragma(db, 'journal_size_limit = 67108864');
     applyPragma(db, 'busy_timeout = 5000');
   }

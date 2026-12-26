@@ -13,6 +13,8 @@ import { lessonStoreFromEnv, useLessonStore } from '../core/memory/lessons.js';
 import { apiAuthFromEnv } from '../core/server/api_auth.js';
 import { assertProductionSecurityBoundaries } from '../core/security/provenance.js';
 import { auditStoreFromEnv } from '../core/telemetry/audit_store.js';
+import { alertsFromEnv } from '../core/board/alerts.js';
+import { bootstrapConnectorsFromEnv } from './connectors_bootstrap.js';
 import { mnemoryClient } from '../core/memory/mnemory/client.js';
 import { mnemoryStoreFromEnv } from '../core/memory/mnemory/store.js';
 import { telemetryPipeline } from '../core/telemetry/event_stream.js';
@@ -52,7 +54,19 @@ export async function main(names: readonly string[] = process.argv.length > 2 ? 
   useChatStore(chatStoreFromEnv());
   const prefStore = preferenceStoreFromEnv();
   usePreferenceStore(prefStore);
-  telemetryPipeline.auditQueue.attach(auditStoreFromEnv());
+  const auditStore = auditStoreFromEnv();
+  telemetryPipeline.auditQueue.attach(auditStore);
+  const alerts = alertsFromEnv();
+  try {
+    const marketplace = await bootstrapConnectorsFromEnv({ alerts, auditStore });
+    const unmount = () => {
+      void marketplace.unmountAll().catch(() => undefined);
+    };
+    process.once('SIGINT', unmount);
+    process.once('SIGTERM', unmount);
+  } catch (err) {
+    console.warn(`[ConnectorsBootstrap] skipped: ${(err as Error)?.message ?? String(err)}`);
+  }
   mnemoryClient.usePersistence(mnemoryStoreFromEnv());
   // One-time (and idempotent) copy of the stored memories into the in-process vector engine
   mnemoryClient

@@ -341,20 +341,22 @@ describe('WCAG 2.1 AA Color Contrast Benchmark Suite', () => {
 
     it('validates ARIA live status announcer and semantic annotations in App.tsx', () => {
       const appContent = readFileNormalized(join(process.cwd(), 'src', 'ui', 'App.tsx'));
+      const themeContent = readFileNormalized(join(process.cwd(), 'src', 'ui', 'theme', 'sentinelTheme.ts'));
 
       // WCAG 2.1 AA live status announcer for asynchronous execution updates
       expect(appContent).toContain("role='status'");
       expect(appContent).toContain("aria-live='polite'");
+      expect(appContent).toContain('sentinelTheme');
 
-      // Focus-visible non-text boundary configuration
-      expect(appContent).toContain(':focus-visible');
-      expect(appContent).toContain('#a5b4fc');
-      expect(appContent).toContain('outlineOffset: 2');
+      // Focus-visible non-text boundary configuration (defined in extracted theme module)
+      expect(themeContent).toContain(':focus-visible');
+      expect(themeContent).toContain('#a5b4fc');
+      expect(themeContent).toContain('outlineOffset: 2');
 
-      // Prefers-reduced-motion standard reset
-      expect(appContent).toContain('@media (prefers-reduced-motion: reduce)');
-      expect(appContent).toMatch(/animation:\s*'none\s*!important'/);
-      expect(appContent).toMatch(/transition:\s*'none\s*!important'/);
+      // Prefers-reduced-motion standard reset (defined in extracted theme module)
+      expect(themeContent).toContain('@media (prefers-reduced-motion: reduce)');
+      expect(themeContent).toMatch(/animation:\s*'none\s*!important'/);
+      expect(themeContent).toMatch(/transition:\s*'none\s*!important'/);
     });
 
     it('validates minimum interactive touch target sizes (>= 44x44px or proper hit padding) across interactive screens', () => {
@@ -369,8 +371,10 @@ describe('WCAG 2.1 AA Color Contrast Benchmark Suite', () => {
 
     it('validates high-contrast opaque fallback (#111827) for degraded glassmorphism environments', () => {
       const appContent = readFileNormalized(join(process.cwd(), 'src', 'ui', 'App.tsx'));
-      expect(appContent).toContain('backdropFilter');
-      expect(appContent).toContain('blur(12px)');
+      const themeContent = readFileNormalized(join(process.cwd(), 'src', 'ui', 'theme', 'sentinelTheme.ts'));
+      expect(appContent).toContain('sentinelTheme');
+      expect(themeContent).toContain('backdropFilter');
+      expect(themeContent).toContain('blur(12px)');
 
       // Card substrates and paper fallbacks match tokens
       expect(DESIGN_TOKENS.backgroundPaperOpaque).toBe('#111827');

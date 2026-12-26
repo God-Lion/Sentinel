@@ -54,16 +54,17 @@ export function deserializeRunStore(payload: string): RunStore {
   if (!Array.isArray(raw.state) || !Array.isArray(raw.memo) || typeof raw.createdAt !== 'number') {
     throw new Error('Corrupt suspended run payload: missing required fields');
   }
-  if (typeof raw.checksum === 'string') {
-    const expected = payloadDigest({
-      initiative: raw.initiative,
-      state: raw.state,
-      memo: raw.memo,
-      createdAt: raw.createdAt,
-    });
-    if (raw.checksum !== expected) {
-      throw new Error('Corrupt suspended run payload: checksum mismatch');
-    }
+  if (typeof raw.checksum !== 'string' || raw.checksum.length === 0) {
+    throw new Error('Corrupt suspended run payload: missing checksum');
+  }
+  const expected = payloadDigest({
+    initiative: raw.initiative,
+    state: raw.state,
+    memo: raw.memo,
+    createdAt: raw.createdAt,
+  });
+  if (raw.checksum !== expected) {
+    throw new Error('Corrupt suspended run payload: checksum mismatch');
   }
   return { initiative: raw.initiative, state: new Map(raw.state), memo: new Map(raw.memo), createdAt: raw.createdAt };
 }
@@ -84,6 +85,7 @@ export class SuspendedRunDB {
           payload TEXT NOT NULL,
           PRIMARY KEY (namespace, initiative_id)
         );
+        CREATE INDEX IF NOT EXISTS suspended_runs_by_initiative ON suspended_runs (initiative_id);
       `);
     }
     return this.conn;

@@ -11,6 +11,7 @@
 export * from './types.js';
 export * from './pre_bus_filter.js';
 export * from './system1_adapters.js';
+export type { LayaSemanticFilterDecision, LayaSemanticFilterDetail } from './system1_adapters.js';
 export * from './event_store.js';
 export * from './event_bus_bridge.js';
 export * from './projection_engine.js';

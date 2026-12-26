@@ -14,6 +14,7 @@ import { DEFAULT_BOARD_SETTINGS, type BoardSettings, type TaskStatus } from './t
 import type { BoardRunRecord, GoalCounts, GoalPatch, GoalRecord, NewGoalRecord, NewTaskRecord, TaskPatch, TaskRecord } from './store_types.js';
 import { buildTaskPatchSql, cleanDetail, toGoal, toRun, toTask, type GoalRow, type RunRow, type TaskRow } from './store_rows.js';
 import { createBoardSchema } from './store_schema.js';
+import { BoardPlanningStore } from './planning_store.js';
 import { sweepOrphanedBoardRuns, updateTaskIfRevision, type OrphanSweepResult } from './recovery.js';
 import { PartitionStore } from './partition_store.js';
 
@@ -198,6 +199,8 @@ export class BoardStore {
     return new PartitionStore({ db: () => this.db, getTask: (id) => this.get(id), bump: () => this.bump(), releasePathLease: (id) => this.releasePathLease(id) });
   }
 
+  planning(): BoardPlanningStore { return new BoardPlanningStore(this.db, () => this.bump()); }
+
   private get db(): Database.Database {
     if (!this.conn) {
       this.conn = openDatabase(this.dbPath);
@@ -232,23 +235,29 @@ export class BoardStore {
     return this.revision;
   }
 
+  /** Executes `fn` inside a `BEGIN IMMEDIATE` transaction for atomic cross-statement mutations. */
+  inImmediateTx<T>(fn: () => T): T {
+    return this.db.transaction(fn).immediate();
+  }
+
   // ---- tasks ----
 
   /** `createdAt` keeps the original time of a task that is being imported. */
   insert(task: NewTaskRecord, now: number, createdAt: number = now): TaskRecord {
     if (task.status === 'todo' && !task.assignee) throw new Error('A task in To Do needs an assignee');
+    return this.inImmediateTx(() => {
     const revision = this.bump();
     this.db
       .prepare(
         `INSERT INTO board_tasks (
            id, app, title, description, status, assignee, priority, high_impact, autonomous, target_directory, workspace_root,
            budget_usd, verification_commands, require_changes, read_only, reference_artifact_ids, env_probes, origin, created_by, parent_task_id,
-           root_task_id, depth, source_artifact_ids, fingerprint, created_by_run_id, goal_id, note, result, artifact_ids, tokens_spent,
+           root_task_id, depth, source_artifact_ids, fingerprint, created_by_run_id, goal_id, project_id, milestone_id, deadline_at, estimated_minutes, acceptance_criteria, risk_reduction, note, result, artifact_ids, tokens_spent,
            cost_usd, started_at, finished_at, created_at, updated_at, revision
          ) VALUES (
            @id, @app, @title, @description, @status, @assignee, @priority, @highImpact, @autonomous, @targetDirectory, @workspaceRoot,
            @budgetUsd, @verificationCommands, @requireChanges, @readOnly, @referenceArtifactIds, @envProbes, @origin, @createdBy, @parentTaskId,
-           @rootTaskId, @depth, @sourceArtifactIds, @fingerprint, @createdByRunId, @goalId, @note, @result, @artifactIds, @tokensSpent,
+           @rootTaskId, @depth, @sourceArtifactIds, @fingerprint, @createdByRunId, @goalId, @projectId, @milestoneId, @deadlineAt, @estimatedMinutes, @acceptanceCriteria, @riskReduction, @note, @result, @artifactIds, @tokensSpent,
            @costUsd, @startedAt, @finishedAt, @createdAt, @now, @revision
          )`
       )
@@ -276,21 +285,15 @@ export class BoardStore {
         rootTaskId: task.rootTaskId,
         depth: task.depth,
         sourceArtifactIds: JSON.stringify(task.sourceArtifactIds),
-        fingerprint: task.fingerprint,
-        createdByRunId: task.createdByRunId,
-        goalId: task.goalId ?? null,
-        note: task.note ?? null,
-        result: task.result ? JSON.stringify(task.result) : null,
-        artifactIds: JSON.stringify(task.artifactIds ?? []),
-        tokensSpent: task.tokensSpent ?? 0,
-        costUsd: task.costUsd ?? 0,
-        startedAt: task.startedAt ?? null,
-        finishedAt: task.finishedAt ?? null,
-        createdAt,
-        now,
-        revision,
+        fingerprint: task.fingerprint, createdByRunId: task.createdByRunId, goalId: task.goalId ?? null,
+        projectId: task.projectId ?? null, milestoneId: task.milestoneId ?? null, deadlineAt: task.deadlineAt ?? null, estimatedMinutes: task.estimatedMinutes ?? null, acceptanceCriteria: task.acceptanceCriteria ?? null, riskReduction: task.riskReduction ?? 0,
+        note: task.note ?? null, result: task.result ? JSON.stringify(task.result) : null,
+        artifactIds: JSON.stringify(task.artifactIds ?? []), tokensSpent: task.tokensSpent ?? 0,
+        costUsd: task.costUsd ?? 0, startedAt: task.startedAt ?? null, finishedAt: task.finishedAt ?? null,
+        createdAt, now, revision,
       });
     return this.get(task.id)!;
+    });
   }
 
   get(id: string): TaskRecord | undefined {
@@ -336,15 +339,16 @@ export class BoardStore {
 
   /** Changes a task. Returns it, or undefined when it does not exist. */
   update(id: string, patch: TaskPatch, now: number): TaskRecord | undefined {
-    const current = this.get(id);
-    if (!current) return undefined;
-    const status = patch.status ?? current.status;
-    const assignee = patch.assignee !== undefined ? patch.assignee : current.assignee;
-    if (status === 'todo' && !assignee) throw new Error('A task in To Do needs an assignee');
-
-    const { sets, values } = buildTaskPatchSql(patch, now, this.bump());
-    this.db.prepare(`UPDATE board_tasks SET ${sets.join(', ')} WHERE id = @id`).run({ ...values, id });
-    return this.get(id);
+    return this.inImmediateTx(() => {
+      const current = this.get(id);
+      if (!current) return undefined;
+      const status = patch.status ?? current.status;
+      const assignee = patch.assignee !== undefined ? patch.assignee : current.assignee;
+      if (status === 'todo' && !assignee) throw new Error('A task in To Do needs an assignee');
+      const { sets, values } = buildTaskPatchSql(patch, now, this.bump());
+      this.db.prepare(`UPDATE board_tasks SET ${sets.join(', ')} WHERE id = @id`).run({ ...values, id });
+      return this.get(id);
+    });
   }
 
   /** Optimistic CAS mutation (see `board/recovery.ts`). */
@@ -396,6 +400,7 @@ export class BoardStore {
     const removed = this.db.prepare('DELETE FROM board_tasks WHERE id = ?').run(id).changes > 0;
     if (removed) {
       this.db.prepare('DELETE FROM board_runs WHERE task_id = ?').run(id);
+      this.db.prepare('DELETE FROM board_task_dependencies WHERE task_id = ? OR depends_on_task_id = ?').run(id, id);
       this.bump();
     }
     return removed;

@@ -84,6 +84,15 @@ const DENY_PATHS: Array<{ test: RegExp; reason: string; readAllowed?: boolean }>
   { test: /(^|\/)src\/core\/models\/(types|index)\.ts$/, reason: 'core model type and barrel definitions are protected from agent shadowing — place new feature types in a feature-scoped file (e.g. src/core/<feature>/types.ts) instead and do not retry via bash or run_claude_code', readAllowed: true },
   { test: /(^|\/)src\/core\/config\/env\.ts$/, reason: 'core environment exports are protected from agent modification', readAllowed: true },
   { test: /(^|\/)src\/core\/server\/index\.ts$/, reason: 'the core API server entrypoint is protected from agent modification', readAllowed: true },
+  { test: /(^|\/)src\/core\/security(\/|$)/, reason: 'security primitives and provenance guards are protected from agent modification', readAllowed: true },
+  { test: /(^|\/)src\/core\/trust(\/|$)/, reason: 'trust and standing permission engine files are protected from agent modification', readAllowed: true },
+  { test: /(^|\/)src\/core\/runtime\/(change_policy|bash|protected_paths|pregate_guard)\.ts$/, reason: 'runtime safety policies and execution guards are protected from agent modification', readAllowed: true },
+  { test: /(^|\/)src\/core\/server\/api_auth\.ts$/, reason: 'API authentication logic is protected from agent modification', readAllowed: true },
+  { test: /(^|\/)src\/core\/a2a\/(authz|guard|seal|dispatcher)\.ts$/, reason: 'A2A security and isolation boundaries are protected from agent modification', readAllowed: true },
+  { test: /(^|\/)src\/core\/home\/policy\.ts$/, reason: 'home actuation policy logic is protected from agent modification', readAllowed: true },
+  { test: /(^|\/)src\/core\/telemetry\/controlled_improvement\.ts$/, reason: 'controlled self-improvement guardrails are protected from agent modification', readAllowed: true },
+  { test: /(^|\/)profiles\/registry\.yaml$/, reason: 'the agent profile registry is protected from agent modification', readAllowed: true },
+  { test: /(^|\/)actuation\.ya?ml$/, reason: 'the policy for what Seraph may do to the house is the owner\'s to change', readAllowed: true },
 ];
 
 /** `.env` and `.env.<anything>` except the committed examples; `*.env` too. */
@@ -92,9 +101,26 @@ const ENV_FILE = /(^|\/)\.env(\.(?!example$|sample$|template$|defaults$)[^/]*)?$
 const ELEVATE_PATHS: Array<{ test: RegExp; reason: string }> = [
   { test: ENV_FILE, reason: 'environment files hold credentials and need a human to change them' },
   { test: /credentials|secret/, reason: 'files named for credentials or secrets need a human to change them' },
-  { test: /(^|\/)actuation\.ya?ml$/, reason: 'the policy for what Seraph may do to the house is the owner\'s to change' },
   { test: /(^|\/)tsconfig\.json$/, reason: 'TypeScript compiler configuration changes require human elevation' },
 ];
+
+const READ_DENY_PATHS: Array<{ test: RegExp; reason: string }> = [
+  { test: ENV_FILE, reason: 'environment files may contain secrets and cannot be read by agent workspace tools' },
+  { test: /(^|\/)db\/api-token$/, reason: 'API authentication token files cannot be read by agent workspace tools' },
+  { test: /(^|\/)\.ssh(\/|$)/, reason: 'SSH keys and config cannot be read by agent workspace tools' },
+  { test: /(^|\/)(id_rsa|id_dsa|id_ecdsa|id_ed25519)$|\.(pem|key|p12|pfx|jks|keystore)$/, reason: 'private keys and keystores cannot be read by agent workspace tools' },
+  { test: /(^|\/)credentials\.json$/, reason: 'credential files cannot be read by agent workspace tools' },
+];
+
+/** Throws `PolicyViolation` if a workspace read tool attempts to read a secret/credential file. */
+export function assertReadAllowed(relativePath: string): void {
+  const target = normalize(relativePath);
+  for (const rule of READ_DENY_PATHS) {
+    if (rule.test.test(target)) {
+      throw new PolicyViolation(relativePath, rule.reason);
+    }
+  }
+}
 
 export interface PathVerdict {
   decision: PolicyDecision;
@@ -171,14 +197,25 @@ export interface ChangeSetVerdict {
   removedLines: number;
 }
 
-/** Lines the change added: those of the new text that the old text did not have. */
+/** Lines the change added, respecting multiplicity so duplicate added secret lines are not missed. */
 function addedLines(change: FileChange): Array<{ line: string; number: number }> {
   if (change.binary || change.after === undefined) return [];
-  const had = new Set((change.before ?? '').split('\n'));
-  return change.after
-    .split('\n')
-    .map((line, i) => ({ line, number: i + 1 }))
-    .filter(({ line }) => !had.has(line));
+  const counts = new Map<string, number>();
+  for (const line of (change.before ?? '').split('\n')) {
+    counts.set(line, (counts.get(line) ?? 0) + 1);
+  }
+  const added: Array<{ line: string; number: number }> = [];
+  const afterLines = change.after.split('\n');
+  for (let i = 0; i < afterLines.length; i++) {
+    const line = afterLines[i];
+    const remaining = counts.get(line) ?? 0;
+    if (remaining > 0) {
+      counts.set(line, remaining - 1);
+    } else {
+      added.push({ line, number: i + 1 });
+    }
+  }
+  return added;
 }
 
 /** How many added credentials one file's verdict names (`PIPELINE_SECRETS_PER_FILE`); the rest are only counted. */

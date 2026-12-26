@@ -75,9 +75,11 @@ export interface IExecutiveStateEngine {
 
 export type IHumanApprovalGate = IExecutiveStateEngine;
 
+let cachedDevApprovalSecret: string | undefined;
+
 /**
- * Secret used to sign and verify approval decisions. Random per process in development; in production a
- * missing secret is a hard failure, because another worker could never verify what this one signed.
+ * Secret used to sign and verify approval decisions. Random per process in development (cached once per process);
+ * in production a missing secret is a hard failure, because another worker could never verify what this one signed.
  */
 export function approvalSigningSecretFromEnv(env: NodeJS.ProcessEnv = process.env): string {
   const configured = env.PIPELINE_APPROVAL_SIGNING_SECRET?.trim();
@@ -92,7 +94,13 @@ export function approvalSigningSecretFromEnv(env: NodeJS.ProcessEnv = process.en
       'PIPELINE_APPROVAL_SIGNING_SECRET is required in production: a per-process secret cannot verify approval decisions across workers or restarts.'
     );
   }
-  return crypto.randomBytes(32).toString('hex');
+  return (cachedDevApprovalSecret ??= crypto.randomBytes(32).toString('hex'));
+}
+
+export interface DecisionSignatureBinding {
+  nonce?: string;
+  timestampMs?: number;
+  payloadHash?: string;
 }
 
 /** What a caller signs to authorize an approval or review decision. Callers (UI, CLI, tests) use this to produce a valid signature. */
@@ -102,21 +110,29 @@ export function computeDecisionSignature(
   approved: boolean,
   reviewer: string,
   secret: string,
-  approverRole?: string
+  approverRole?: string,
+  binding?: DecisionSignatureBinding
 ): string {
   const payload: Record<string, unknown> = { id: initiativeId, type: actionType, approved, reviewer };
   if (approverRole !== undefined) payload.approverRole = approverRole;
+  if (binding?.nonce !== undefined) payload.nonce = binding.nonce;
+  if (binding?.timestampMs !== undefined) payload.timestampMs = binding.timestampMs;
+  if (binding?.payloadHash !== undefined) payload.payloadHash = binding.payloadHash;
   return crypto.createHmac('sha256', secret).update(JSON.stringify(payload)).digest('hex');
 }
 
 /** Constant-time verification of a decision signature. */
 export function verifyDecisionSignature(
   ctx: InitiativeContext,
-  action: Extract<StateAction, { type: 'APPROVAL_DECISION' | 'REVIEW_DECISION' }>,
+  action: Extract<StateAction, { type: 'APPROVAL_DECISION' | 'REVIEW_DECISION' }> & DecisionSignatureBinding,
   secret: string
 ): boolean {
   if (typeof action.signature !== 'string' || action.signature.length === 0) return false;
-  const expected = computeDecisionSignature(ctx.id, action.type, action.approved ?? false, action.reviewer, secret, action.approverRole);
+  const binding: DecisionSignatureBinding | undefined =
+    action.nonce !== undefined || action.timestampMs !== undefined || action.payloadHash !== undefined
+      ? { nonce: action.nonce, timestampMs: action.timestampMs, payloadHash: action.payloadHash }
+      : undefined;
+  const expected = computeDecisionSignature(ctx.id, action.type, action.approved ?? false, action.reviewer, secret, action.approverRole, binding);
   const given = Buffer.from(action.signature, 'hex');
   const expectedBuf = Buffer.from(expected, 'hex');
   return given.length === expectedBuf.length && crypto.timingSafeEqual(given, expectedBuf);

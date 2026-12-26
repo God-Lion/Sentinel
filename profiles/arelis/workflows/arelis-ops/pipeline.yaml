@@ -1,0 +1,147 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+version: 1
+description: Arelis scraper telemetry monitoring and Tier 3 gated live-submission oversight pipeline.
+
+request:
+  id: initiativeId
+
+audit:
+  tenant: arelis
+  workflow: ArelisOpsWorkflow
+  actor: "system:arelis_operator"
+  run_id: "initiative-{{ run.id }}"
+
+state:
+  initiative_state: "user:initiative_state:{{ run.id }}"
+  initiative_id: "temp:initiative_id"
+  brief: "user:co_ceo_brief:{{ run.id }}"
+  decision: "user:co_ceo_approval:{{ run.id }}"
+  status: "user:co_ceo_status:{{ run.id }}"
+  rejection_reason: "user:co_ceo_rejection_reason:{{ run.id }}"
+
+routing:
+  features:
+    isHighImpact: "!!request.isHighImpact"
+  default:
+    archetype: ARELIS_OPS_REVIEW
+    reason: "Arelis scraper health triage and gated live-submission oversight."
+  archetypes:
+    ARELIS_OPS_REVIEW:
+      approval: "isHighImpact"
+      stages:
+        monitor_health: true
+        audit_submission: true
+
+stages:
+  monitor_health:
+    agent: job-scraper-monitor
+    label: "Scraper & Dependency Health Check"
+    vars:
+      title: "{{ request.title }}"
+      details: "{{ request.description }}"
+    prompt: monitor_health
+    output: "{{ reply | text }}"
+
+  audit_submission:
+    agent: submission-auditor
+    label: "Worker Submission & Receipt Audit"
+    vars:
+      title: "{{ request.title }}"
+      healthReport: "{{ stages.monitor_health }}"
+    prompt: audit_submission
+    output: "{{ reply | text }}"
+
+flow:
+  - set:
+      initiative_state: DRAFT
+      initiative_id: "{{ run.id }}"
+  - stage: monitor_health
+  - stage: audit_submission
+  - let:
+      gateRequired: "{{ !!request.isHighImpact }}"
+      approvalBrief:
+        initiativeId: "{{ request.initiativeId }}"
+        title: "{{ request.title }}"
+        summary: "Arelis health and submission audit brief prepared for '{{ request.title }}'. Awaiting operator authorization."
+        impact: "{{ request.isHighImpact ? 'high' : 'low' }}"
+        requestedBy: "{{ request.requestedBy }}"
+        approverRole: "arelis-operator"
+        approvalLabel: "Arelis Operator Sign-Off"
+        proposedActions:
+          - "Authorize gated live job-application submission via SeraFort control plane"
+        risks:
+          - "Unauthorized external submission or bypassed C1/C2 attestation"
+        rollbackPlan: "Activate Redis kill-switch for tenant/actor and deny pending approval"
+  - set:
+      brief: "{{ approvalBrief }}"
+  - if: "gateRequired"
+    then:
+      - approval:
+          node: arelisOperatorApprovalGate
+          name: arelisOperatorApprovalGate
+          label: "arelis operator authorization brief"
+          require_brief: true
+          state:
+            decision: decision
+            brief: brief
+            status: status
+            id: initiative_id
+          approve:
+            - APPROVED
+          reject:
+            - REJECTED
+          unknown: fail
+          statuses:
+            suspended: SUSPENDED_AWAITING_APPROVAL
+            approved: APPROVED
+            rejected: REJECTED
+          on_suspended:
+            - set:
+                initiative_state: SUSPENDED_AWAITING_APPROVAL
+            - finish: suspended
+          on_rejected:
+            - set:
+                initiative_state: REJECTED
+            - finish: rejected
+  - set:
+      initiative_state: COMPLETED
+  - finish: success
+
+results:
+  suspended:
+    value:
+      initiativeId: "{{ request.initiativeId }}"
+      status: SUSPENDED_AWAITING_APPROVAL
+      state: SUSPENDED_AWAITING_APPROVAL
+      summary: "Arelis operator approval required for '{{ request.title }}'."
+      brief: "{{ approvalBrief }}"
+      artifacts:
+        health: "{{ stages.monitor_health }}"
+        submissionAudit: "{{ stages.audit_submission }}"
+      auditRecord:
+        operatorSignOff: "PENDING_REVIEW"
+        executedAt: "{{ run.timestamp }}"
+  rejected:
+    value:
+      initiativeId: "{{ request.initiativeId }}"
+      status: REJECTED_BY_REVIEWER
+      state: REJECTED
+      summary: "Arelis request '{{ request.title }}' was rejected by operator."
+      auditRecord:
+        operatorSignOff: "REJECTED"
+        executedAt: "{{ run.timestamp }}"
+  success:
+    audit: true
+    value:
+      initiativeId: "{{ request.initiativeId }}"
+      status: EXECUTED_SUCCESSFULLY
+      state: COMPLETED
+      summary: "Arelis health review and submission audit completed for '{{ request.title }}'."
+      artifacts:
+        health: "{{ stages.monitor_health }}"
+        submissionAudit: "{{ stages.audit_submission }}"
+      auditRecord:
+        operatorSignOff: "APPROVED"
+        executedAt: "{{ run.timestamp }}"

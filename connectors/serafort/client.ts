@@ -301,8 +301,8 @@ export class SerafortConnectorClient implements ISerafortConnector {
     toolName: string,
     args: Record<string, unknown> = {}
   ): Promise<ConnectorActionResult<T>> {
-    const body = JSON.stringify({ tool: toolName, args });
-    const res = await this.signedFetch('observer', 'POST', '/api/v1/mcp/tools/call', body);
+    const body = JSON.stringify({ tool: toolName, intent: toolName, params: args });
+    const res = await this.signedFetch('observer', 'POST', '/api/v1/mcp/execute', body);
     const tier: CapabilityTier = toolName.includes('simulate') ? 'tier-1' : 'tier-0';
 
     if (!res.ok) {
@@ -435,8 +435,16 @@ export class SerafortConnectorClient implements ISerafortConnector {
       };
     }
 
-    const body = JSON.stringify({ tool: toolName, args });
-    const res = await this.signedFetch('gated', 'POST', '/api/v1/mcp/tools/call', body);
+    const { _approvalId, _reason, ...restParams } = args;
+    const payload: Record<string, unknown> = {
+      tool: toolName,
+      intent: toolName,
+      params: restParams,
+      ...(typeof _approvalId === 'string' && _approvalId ? { approvalId: _approvalId } : {}),
+      ...(typeof _reason === 'string' && _reason ? { reason: _reason } : {}),
+    };
+    const body = JSON.stringify(payload);
+    const res = await this.signedFetch('gated', 'POST', '/api/v1/mcp/execute', body);
 
     if (res.status === 429) {
       this.recordRateLimit();

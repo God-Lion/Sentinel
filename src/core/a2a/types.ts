@@ -151,6 +151,8 @@ const messageBase = {
   /** The task this one was split from, when the assistant breaks a request into sub-tasks. */
   parent_task_id: z.string().min(1).optional(),
   context: A2AContextSchema,
+  /** Optional HMAC binding sender, recipient, payload, and context.seal (see `seal.ts`). */
+  envelope_seal: z.string().optional(),
   status: A2AStatusSchema,
   created_at: z.number().int().nonnegative(),
 };

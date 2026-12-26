@@ -1,0 +1,9 @@
+# Pinned runtime dependencies for the REAL backend (LAYA_BACKEND=laya, Python 3.10+).
+# The service itself, including LAYA_BACKEND=unavailable, uses only the Python standard library.
+# The Laya package itself is installed separately by setup_laya.sh as
+#   <LAYA_PACKAGE_NAME>==<LAYA_PACKAGE_VERSION>
+# so its version is controlled by environment pin, not this file.
+torch==2.5.1
+transformers==4.46.3
+huggingface-hub==0.26.2
+safetensors==0.4.5

@@ -10,9 +10,88 @@
  *   - Every draft has literal `autoApply: false` and `requiresApproval: true`.
  *   - Baseline comparison rejects regressions automatically instead of recommending promotion.
  */
+import { createHash } from 'node:crypto';
 import type { OptimizationRecommendation } from './optimization_advisor.js';
 import type { HardwarePerformanceProfile } from './performance_model.js';
 import type { RunTrace } from './trace_store.js';
+
+export const DEFAULT_OPTIMIZATION_TARGET_HINTS: Record<string, string> = {
+  vram_headroom_offload: 'src/core/models/vram_policy.ts',
+  scheduler_lane_contention: 'src/core/models/slm_lanes.ts',
+  voice_llm_overlap_serialization: 'src/core/channels/slm_dispatcher.ts',
+  prefix_cache_stabilization: 'src/core/channels/chat_prompt.ts',
+};
+
+export interface DraftPersistenceStore {
+  listProposals(query?: { profile?: string; status?: 'pending'; limit?: number }): Array<{ rationale: string }>;
+  addProposal(input: {
+    level: 1 | 2 | 3 | 4;
+    profile: string;
+    target: string;
+    baseHash: string;
+    baseOwn: boolean;
+    newContent: string;
+    rationale: string;
+    evidence?: unknown;
+    status: 'pending';
+    large: boolean;
+    changedLines: number;
+    findings: string[];
+  }): { id: number };
+}
+
+/**
+ * Persists eligible (non-protected, non-duplicate) M5 drafts into `ImprovementStore` as
+ * `pending` proposals with `autoApply: false` and `requiresApproval: true`.
+ */
+export function persistImprovementDraftsToStore(
+  drafts: readonly ImprovementProposalDraft[],
+  store: DraftPersistenceStore,
+  profile = 'assistant'
+): { created: number; skippedProtected: number; skippedDuplicate: number; proposalIds: number[] } {
+  const existing = store.listProposals({ profile, status: 'pending', limit: 200 });
+  const existingTags = new Set<string>();
+  for (const p of existing) {
+    const m = /^\[draft:([^\]]+)\]/.exec(p.rationale);
+    if (m) existingTags.add(m[1]);
+  }
+  let created = 0;
+  let skippedProtected = 0;
+  let skippedDuplicate = 0;
+  const proposalIds: number[] = [];
+
+  for (const draft of drafts) {
+    if (draft.protectedBlocked) {
+      skippedProtected += 1;
+      continue;
+    }
+    if (existingTags.has(draft.id)) {
+      skippedDuplicate += 1;
+      continue;
+    }
+    const target = draft.targetHint ?? `advisory/${draft.id}`;
+    const newContent = `${draft.proposedAction}\n\nVerification plan:\n${draft.verificationPlan}`;
+    const row = store.addProposal({
+      level: 1,
+      profile,
+      target,
+      baseHash: createHash('sha256').update(target).digest('hex'),
+      baseOwn: false,
+      newContent,
+      rationale: `[draft:${draft.id}] ${draft.title} — ${draft.evidence}`,
+      evidence: { draft, autoApply: false, requiresApproval: true },
+      status: 'pending',
+      large: false,
+      changedLines: newContent.split('\n').length,
+      findings: draft.baselineAvailable ? [] : ['baseline_unavailable'],
+    });
+    existingTags.add(draft.id);
+    proposalIds.push(row.id);
+    created += 1;
+  }
+
+  return { created, skippedProtected, skippedDuplicate, proposalIds };
+}
 
 export const PROTECTED_IMPROVEMENT_PATTERNS: readonly RegExp[] = [
   /(?:^|\/)(?:governance|security|trust|authz|guard|seal)(?:\/|$|\.)/i,

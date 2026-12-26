@@ -8,7 +8,9 @@ import '../config/bootstrap_hardware.js';
 import '../config/env.js';
 import { main, channelsFromEnv } from '../server.js';
 import { cleanupLms } from '../config/lms.js';
-import { DaemonManager } from './daemon.js';
+import { alertsFromEnv } from '../board/alerts.js';
+import { auditStoreFromEnv } from '../telemetry/audit_store.js';
+import { DaemonManager, remotePollersFromEnv } from './daemon.js';
 
 export async function runDaemon() {
   console.log('----------------------------------------------------');
@@ -17,9 +19,14 @@ export async function runDaemon() {
 
   const server = await main();
   const gateway = channelsFromEnv();
+  const remotePollers = remotePollersFromEnv();
+  const alerts = alertsFromEnv();
+  const auditStore = auditStoreFromEnv();
 
   const daemon = new DaemonManager(
     {
+      alerts,
+      auditStore,
       pollers: {
         github: {
           repo: process.env.GITHUB_REPOSITORY,
@@ -37,6 +44,8 @@ export async function runDaemon() {
             ? process.env.EMAIL_FILTER_KEYWORDS.split(',').map((k) => k.trim())
             : undefined,
         },
+        serafort: remotePollers.serafort,
+        arelis: remotePollers.arelis,
       },
     },
     server,

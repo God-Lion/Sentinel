@@ -18,7 +18,7 @@
  * The secret is per process unless `PIPELINE_A2A_CONTEXT_SECRET` fixes it (several processes, or tasks that outlive a restart).
  */
 import { createHmac, createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import type { A2AContext } from './types.js';
+import type { A2AContext, A2ATaskMessage } from './types.js';
 import { isProductionMode } from '../security/provenance.js';
 
 export const SEAL_VERSION = 2;
@@ -64,6 +64,37 @@ export function verifySeal(context: A2AContext, secret: string): boolean {
   if (!context.seal) return false;
   const given = Buffer.from(context.seal, 'hex');
   const expected = Buffer.from(mac(context, secret), 'hex');
+  return given.length === expected.length && timingSafeEqual(given, expected);
+}
+
+/** Canonical HMAC-SHA256 binding `sender`, `recipient`, `payload`, and `context.seal` together. */
+function canonicalEnvelope(
+  task: Pick<A2ATaskMessage, 'sender' | 'recipient' | 'payload' | 'context'>
+): string {
+  const payloadHash = createHash('sha256').update(JSON.stringify(task.payload)).digest('hex');
+  return JSON.stringify({
+    v: SEAL_VERSION,
+    contextSeal: task.context.seal ?? '',
+    sender: task.sender,
+    recipient: task.recipient,
+    payloadHash,
+  });
+}
+
+export function sealTaskEnvelope(
+  task: Pick<A2ATaskMessage, 'sender' | 'recipient' | 'payload' | 'context'>,
+  secret: string
+): string {
+  return createHmac('sha256', secret).update(canonicalEnvelope(task)).digest('hex');
+}
+
+export function verifyTaskEnvelope(
+  task: Pick<A2ATaskMessage, 'sender' | 'recipient' | 'payload' | 'context'> & { envelope_seal?: string },
+  secret: string
+): boolean {
+  if (!task.envelope_seal) return false;
+  const given = Buffer.from(task.envelope_seal, 'hex');
+  const expected = Buffer.from(sealTaskEnvelope(task, secret), 'hex');
   return given.length === expected.length && timingSafeEqual(given, expected);
 }
 

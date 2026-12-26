@@ -6,6 +6,7 @@
 
 export const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 export const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
+import { isProductionMode } from '../security/provenance.js';
 
 /** Default private & loopback CIDR blocks considered trusted when trustProxy is enabled */
 const DEFAULT_TRUSTED_CIDRS = ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'];
@@ -53,7 +54,7 @@ export function getTrustedProxyCidrs(env: NodeJS.ProcessEnv = process.env): stri
 
 /** Whether the given remote IP belongs to a trusted proxy or loopback */
 export function isTrustedRemoteAddress(remoteIp: string | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
-  if (!remoteIp) return true; // When remote address is unknown (e.g. simulated internal calls), fail-permissive only for headers check
+  if (!remoteIp) return !isProductionMode(env); // Fail closed in production when remote IP is unknown
   let normalized = remoteIp;
   if (normalized.startsWith('::ffff:')) normalized = normalized.slice(7);
   if (isLoopbackIp(normalized)) return true;

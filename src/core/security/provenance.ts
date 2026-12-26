@@ -247,8 +247,8 @@ export function checkImprovementApplyAllowed(options: { decidedBy?: string; prov
     const res = admitStateWrite('self_improvement', options.provenance);
     return res.admitted ? null : (res.reason ?? 'Protected self-improvement mutation refused.');
   }
-  if (options.decidedBy === 'autonomous-auto-apply' && isProductionMode()) {
-    return 'Autonomous self-improvement auto-apply is refused in production mode.';
+  if (isProductionMode()) {
+    return 'Self-improvement apply requires verified provenance in production mode.';
   }
   return null;
 }

@@ -17,7 +17,7 @@ interface BoardRequest {
 }
 
 /** Each part below answers the board requests it knows and `NEXT` for the rest. They cover different paths, so their order does not matter. */
-const BOARD_PARTS: ReadonlyArray<(b: BoardRequest) => unknown> = [taskListRoutes, settingsRoutes, goalRoutes, reportRoutes, taskRoutes];
+const BOARD_PARTS: ReadonlyArray<(b: BoardRequest) => unknown> = [taskListRoutes, settingsRoutes, goalRoutes, reportRoutes, projectRoutes, milestoneRoutes, dependencyRoutes, scheduleRoutes, taskRoutes];
 
 export const boardRoutes: ApiHandler = async (rq, deps) => {
   const { req, url } = rq;
@@ -207,6 +207,100 @@ async function goalRoutes({ rq, tasks, appName }: BoardRequest) {
     }
     return sendJson(res, 405, { error: 'Method not allowed here' });
   }
+  return NEXT;
+}
+
+/** Master Execution Engine (P1): projects and milestones. */
+async function projectRoutes({ rq, tasks, appName }: BoardRequest) {
+  const { req, res, url, route, sendJson, readJson } = rq;
+  const execution = tasks.execution;
+  if (route === 'GET /api/board/projects') {
+    const app = url.searchParams.get('app') || (appName === routerProfile() ? undefined : appName);
+    return sendJson(res, 200, { projects: execution.projects(app) });
+  }
+  if (route === 'POST /api/board/projects') {
+    const body = await readJson(req);
+    const app = body && typeof body.app === 'string' && body.app.trim() ? body.app.trim() : appName;
+    return sendJson(res, 201, { project: execution.createProject(app, body) });
+  }
+  const match = url.pathname.match(/^\/api\/board\/projects\/([^/]+)$/);
+  if (!match) return NEXT;
+  const id = decodeURIComponent(match[1]);
+  if (req.method === 'GET') return sendJson(res, 200, { project: execution.getProject(id), milestones: execution.milestones(id) });
+  if (req.method === 'PATCH') return sendJson(res, 200, { project: execution.updateProject(id, await readJson(req)) });
+  if (req.method === 'DELETE') {
+    execution.removeProject(id);
+    return sendJson(res, 200, { deleted: id });
+  }
+  return sendJson(res, 405, { error: 'Method not allowed here' });
+}
+
+/** Master Execution Engine (P1): milestones. */
+async function milestoneRoutes({ rq, tasks }: BoardRequest) {
+  const { req, res, url, route, sendJson, readJson } = rq;
+  const execution = tasks.execution;
+  if (route === 'GET /api/board/milestones') return sendJson(res, 200, { milestones: execution.milestones(url.searchParams.get('projectId') || undefined) });
+  if (route === 'POST /api/board/milestones') return sendJson(res, 201, { milestone: execution.createMilestone(await readJson(req)) });
+  const match = url.pathname.match(/^\/api\/board\/milestones\/([^/]+)$/);
+  if (!match) return NEXT;
+  const id = decodeURIComponent(match[1]);
+  if (req.method === 'GET') return sendJson(res, 200, { milestone: execution.getMilestone(id) });
+  if (req.method === 'PATCH') return sendJson(res, 200, { milestone: execution.updateMilestone(id, await readJson(req)) });
+  if (req.method === 'DELETE') {
+    execution.removeMilestone(id);
+    return sendJson(res, 200, { deleted: id });
+  }
+  return sendJson(res, 405, { error: 'Method not allowed here' });
+}
+
+/** Master Execution Engine (P2): dependency DAG edges. */
+async function dependencyRoutes({ rq, tasks }: BoardRequest) {
+  const { req, res, url, route, sendJson, readJson } = rq;
+  const execution = tasks.execution;
+  if (route === 'GET /api/board/dependencies') return sendJson(res, 200, { dependencies: execution.dependencies(), topologicalOrder: execution.topologicalOrder() });
+  if (route === 'POST /api/board/dependencies') {
+    const body = await readJson(req);
+    if (!body || typeof body !== 'object' || typeof body.taskId !== 'string' || !body.taskId.trim()) return sendJson(res, 400, { error: 'taskId is required' });
+    const result = execution.addDependency(body.taskId.trim(), body);
+    return sendJson(res, result.created ? 201 : 200, result);
+  }
+  const match = url.pathname.match(/^\/api\/board\/dependencies\/([^/]+)\/([^/]+)$/);
+  if (!match || req.method !== 'DELETE') return NEXT;
+  const taskId = decodeURIComponent(match[1]);
+  const dependsOnTaskId = decodeURIComponent(match[2]);
+  execution.removeDependency(taskId, dependsOnTaskId);
+  return sendJson(res, 200, { deleted: { taskId, dependsOnTaskId } });
+}
+
+/** Master Execution Engine (P3-P8): queue views, plans, decisions, progress and duration calibration. */
+async function scheduleRoutes({ rq, tasks }: BoardRequest) {
+  const { req, res, url, route, sendJson, readJson } = rq;
+  const execution = tasks.execution;
+  if (route === 'GET /api/board/schedule') {
+    const hints: Record<string, unknown> = {};
+    for (const key of ['vramPressure', 'externalDeferReason'] as const) {
+      const value = url.searchParams.get(key);
+      if (value !== null) hints[key] = value;
+    }
+    const emergency = url.searchParams.get('emergency');
+    if (emergency === '1' || emergency === 'true') hints.emergency = true;
+    const capacity = url.searchParams.get('dailyCapacityMinutes');
+    if (capacity !== null) hints.dailyCapacityMinutes = Number(capacity);
+    return sendJson(res, 200, { schedule: execution.viewSchedule(hints) });
+  }
+  if (route === 'POST /api/board/schedule') return sendJson(res, 200, { schedule: execution.schedule(await readJson(req)) });
+  if (route === 'POST /api/board/schedule/emergency') {
+    const body = await readJson(req);
+    const reason = body && typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim() : 'emergency declared';
+    return sendJson(res, 200, { schedule: execution.recordEmergency(reason) });
+  }
+  if (route === 'GET /api/board/schedule/decisions') {
+    const limit = Number(url.searchParams.get('limit'));
+    const taskId = url.searchParams.get('taskId') || undefined;
+    return sendJson(res, 200, { decisions: execution.recentDecisions(Number.isFinite(limit) && limit > 0 ? limit : 100, taskId) });
+  }
+  if (route === 'GET /api/board/progress') return sendJson(res, 200, { progress: execution.progress() });
+  if (route === 'GET /api/board/calibration') return sendJson(res, 200, { calibration: execution.durationCalibration() });
   return NEXT;
 }
 

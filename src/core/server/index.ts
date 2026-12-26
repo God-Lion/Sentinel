@@ -124,7 +124,8 @@ import { getPresenceBus } from '../presence/bus.js';
 import { startChatPrimer } from '../channels/chat_primer.js';
 import { isPrimarySlmBusy } from '../channels/slm_dispatcher.js';
 import { getSlmScheduler } from '../models/slm_lanes.js';
-import { getSharedDaemon } from '../daemon/index.js';
+import { getSharedDaemon, remotePollersFromEnv } from '../daemon/index.js';
+import { auditStoreFromEnv } from '../telemetry/audit_store.js';
 import type { ApiAuthenticator } from './api_auth.js';
 import { getEntity, metaRoutineStore, translateEventToThought } from '../entity/index.js';
 import { getDbDir } from '../utils/sqlite_file.js';
@@ -385,6 +386,71 @@ function createRecordedRunner(
   };
 }
 
+function attachBackgroundDaemon(opts: {
+  server: http.Server;
+  subsystems: ReturnType<typeof ensureServerSubsystemRegistry>;
+  board?: BoardService;
+  directory: AppDirectory;
+  entity: ReturnType<typeof createBoardSubsystem>['entity'];
+  logWriter?: ServerServices['logWriter'];
+}): void {
+  const { server, subsystems, board, directory, entity, logWriter } = opts;
+  const remotePollers = remotePollersFromEnv();
+  const daemonAlerts = alertsFromEnv();
+  const daemonAuditStore = auditStoreFromEnv();
+  const daemon = getSharedDaemon({
+    alerts: daemonAlerts,
+    auditStore: daemonAuditStore,
+    pollers: {
+      github: {
+        repo: process.env.GITHUB_REPOSITORY,
+        token: process.env.GITHUB_TOKEN,
+        webhookSecret: process.env.GITHUB_WEBHOOK_SECRET,
+        pollIntervalMs: Number(process.env.GITHUB_POLL_INTERVAL_MS || 60000),
+      },
+      email: {
+        host: process.env.EMAIL_HOST,
+        port: Number(process.env.EMAIL_PORT || 993),
+        user: process.env.EMAIL_USER,
+        password: process.env.EMAIL_PASSWORD,
+        pollIntervalMs: Number(process.env.EMAIL_POLL_INTERVAL_MS || 60000),
+      },
+      serafort: remotePollers.serafort,
+      arelis: remotePollers.arelis,
+    },
+    taskDispatcher: async (task) => {
+      entity.perceive('daemon', `Dispatched event task "${task.title}"`, { source: task.source, metadata: task.metadata });
+      if (board) {
+        const created = board.create(directory.defaultName(), {
+          title: task.title,
+          description: task.description,
+          origin: 'agent',
+          requestedBy: task.source,
+        });
+        return created.id;
+      }
+      return undefined;
+    },
+  });
+  daemon.attachServer(server);
+  if (
+    process.env.PIPELINE_DAEMON === '1' ||
+    process.env.GITHUB_REPOSITORY ||
+    process.env.EMAIL_HOST ||
+    process.env.SERAFORT_URL ||
+    process.env.ARELIS_URL
+  ) {
+    subsystems.registerLifecycle(
+      'daemon',
+      {
+        start: () => void daemon.start().catch((err) => logWriter?.write({ level: 'warn', component: 'Daemon', message: `failed to start background daemon: ${err}` })),
+        dispose: () => void daemon.stop().catch(() => undefined),
+      },
+      'feature'
+    );
+  }
+}
+
 export function createServer(target: InitiativeService | HostedApps | AppDirectory, services: ServerServices = {}): http.Server {
   registerDynamicSecretsFromEnv();
   const knowledge = services.knowledge ?? new KnowledgeService();
@@ -631,47 +697,7 @@ export function createServer(target: InitiativeService | HostedApps | AppDirecto
     );
   }
 
-  const daemon = getSharedDaemon({
-    pollers: {
-      github: {
-        repo: process.env.GITHUB_REPOSITORY,
-        token: process.env.GITHUB_TOKEN,
-        webhookSecret: process.env.GITHUB_WEBHOOK_SECRET,
-        pollIntervalMs: Number(process.env.GITHUB_POLL_INTERVAL_MS || 60000),
-      },
-      email: {
-        host: process.env.EMAIL_HOST,
-        port: Number(process.env.EMAIL_PORT || 993),
-        user: process.env.EMAIL_USER,
-        password: process.env.EMAIL_PASSWORD,
-        pollIntervalMs: Number(process.env.EMAIL_POLL_INTERVAL_MS || 60000),
-      },
-    },
-    taskDispatcher: async (task) => {
-      entity.perceive('daemon', `Dispatched event task "${task.title}"`, { source: task.source, metadata: task.metadata });
-      if (board) {
-        const created = board.create(directory.defaultName(), {
-          title: task.title,
-          description: task.description,
-          origin: 'agent',
-          requestedBy: task.source,
-        });
-        return created.id;
-      }
-      return undefined;
-    },
-  });
-  daemon.attachServer(server);
-  if (process.env.PIPELINE_DAEMON === '1' || process.env.GITHUB_REPOSITORY || process.env.EMAIL_HOST) {
-    subsystems.registerLifecycle(
-      'daemon',
-      {
-        start: () => void daemon.start().catch((err) => logWriter?.write({ level: 'warn', component: 'Daemon', message: `failed to start background daemon: ${err}` })),
-        dispose: () => void daemon.stop().catch(() => undefined),
-      },
-      'feature'
-    );
-  }
+  attachBackgroundDaemon({ server, subsystems, board, directory, entity, logWriter });
 
   const customRoutesPath = fileURLToPath(new URL('./routes', import.meta.url));
   subsystems.registerLifecycle('custom-routes', { start: () => void loadCustomRoutes(customRoutesPath).catch(() => undefined) }, 'server');

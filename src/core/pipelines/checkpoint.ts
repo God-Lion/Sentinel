@@ -46,10 +46,11 @@ export function readCheckpoint(ctx: NodeContext, runId: string, workflowId: stri
   if (!raw || raw.workflowId !== workflowId || typeof raw.completedStages !== 'object' || raw.completedStages === null) {
     return undefined;
   }
-  if (typeof raw.checksum === 'string') {
-    const expected = computeCheckpointChecksum(raw.workflowId, raw.completedStages);
-    if (raw.checksum !== expected) return undefined;
+  if (typeof raw.checksum !== 'string' || raw.checksum.length === 0) {
+    return undefined;
   }
+  const expected = computeCheckpointChecksum(raw.workflowId, raw.completedStages);
+  if (raw.checksum !== expected) return undefined;
   return raw;
 }
 

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { POLICY_RECEIPT_JSON_SCHEMA } from '../sdk/policy_receipt.js';
 
 export const ARELIS_CONNECTOR_VERSION = '1.0.0' as const;
 export const ARELIS_SIGNATURE_VERSION = 'arelis-connector-v1' as const;
@@ -94,4 +95,5 @@ export const ARELIS_JSON_SCHEMAS = {
   config: z.toJSONSchema(ArelisConnectorConfigSchema),
   submitLiveInput: z.toJSONSchema(ArelisSubmitLiveInputSchema),
   approvalAccepted: z.toJSONSchema(ArelisApprovalAccepted202Schema),
+  policyAndReceipt: POLICY_RECEIPT_JSON_SCHEMA,
 } as const;

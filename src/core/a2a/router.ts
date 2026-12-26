@@ -18,6 +18,7 @@
 import type { AuditSink } from './audit.js';
 import type { CapabilityRegistry, RegistryEntry } from './registry.js';
 import type { RouteScorer } from './scorer.js';
+import { isLayaShadowEnabled, scheduleLayaShadow } from '../laya/shadow.js';
 
 export interface RouteCandidate {
   profile: string;
@@ -101,6 +102,22 @@ export class SemanticRouter {
   /** `traceId` ties the decision to the owner request in the audit log. */
   async route(request: string, traceId?: string): Promise<RoutingDecision> {
     const decision = await this.decide(request.trim());
+    try {
+      if (isLayaShadowEnabled(process.env)) {
+        scheduleLayaShadow({
+          system: 'semantic_router',
+          schemaName: 'routing_recommendation',
+          text: request.trim(),
+          production: {
+            value: decision.chosen?.profile ?? decision.outcome,
+            confidence: decision.confidence,
+          },
+          ...(traceId ? { traceId } : {}),
+        });
+      }
+    } catch {
+      // Shadow mode never affects routing.
+    }
     if (traceId) {
       this.options.audit?.record({
         trace_id: traceId,

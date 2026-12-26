@@ -383,21 +383,25 @@ describe('Serafort External Connector Contract & Schemas (Ed25519 did:key)', () 
         },
       };
 
-      const fakeFetch: typeof fetch = async (_url, init) => {
+      const fakeFetch: typeof fetch = async (url, init) => {
+        expect(String(url)).toMatch(/\/api\/v1\/mcp\/execute$/);
         const parsed = JSON.parse(String(init?.body ?? '{}'));
-        if (!parsed.args?._approvalId) {
+        expect(parsed.intent).toBe(parsed.tool);
+        expect(parsed.params).toBeDefined();
+        expect(parsed.args).toBeUndefined();
+        if (!parsed.approvalId) {
           return jsonResponse(
             {
               approvalId: 'apr_durable_01',
               changesetId: 'chg_durable_01',
-              callFingerprint: computeCallFingerprint('policy.apply_prod', parsed.args),
+              callFingerprint: computeCallFingerprint('policy.apply_prod', parsed.params),
               expiresAt: '2026-12-22T21:15:00Z',
               streamUrl: '/api/v1/mcp/approvals/apr_durable_01/events',
             },
             202
           );
         }
-        return jsonResponse({ applied: true, approvalId: parsed.args._approvalId }, 200);
+        return jsonResponse({ applied: true, approvalId: parsed.approvalId }, 200);
       };
 
       const client1 = new SerafortConnectorClient({
@@ -489,6 +493,46 @@ describe('Serafort External Connector Contract & Schemas (Ed25519 did:key)', () 
     const containment = emitted.find((e) => e.topic === 'connector.containment');
     expect(containment?.payload.event).toBe('AGENT_TOKEN_CONTAINED');
     expect(containment?.payload.reason).toBe('DENIAL_THRESHOLD_EXCEEDED');
+  });
+
+  it('sends observer and gated MCP tool calls to POST /api/v1/mcp/execute with top-level approvalId/reason', async () => {
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const client = new SerafortConnectorClient({
+      config: BASE_CONFIG,
+      fetch: async (url, init) => {
+        calls.push({
+          url: String(url),
+          body: JSON.parse(String(init?.body ?? '{}')),
+        });
+        return jsonResponse({ ok: true });
+      },
+    });
+
+    const obs = await client.invokeObserverTool('tenant.inspect_status', { includeMetrics: true });
+    expect(obs.status).toBe('ok');
+
+    const gated = await client.invokeGatedTool(
+      'changeset.apply',
+      { changesetId: 'chg_01', _approvalId: 'apr_01', _reason: 'Approved rollout' },
+      { tier: 'tier-2', reversible: true }
+    );
+    expect(gated.status).toBe('ok');
+
+    expect(calls).toHaveLength(2);
+    expect(calls[0].url).toMatch(/\/api\/v1\/mcp\/execute$/);
+    expect(calls[0].body).toEqual({
+      tool: 'tenant.inspect_status',
+      intent: 'tenant.inspect_status',
+      params: { includeMetrics: true },
+    });
+    expect(calls[1].url).toMatch(/\/api\/v1\/mcp\/execute$/);
+    expect(calls[1].body).toEqual({
+      tool: 'changeset.apply',
+      intent: 'changeset.apply',
+      params: { changesetId: 'chg_01' },
+      approvalId: 'apr_01',
+      reason: 'Approved rollout',
+    });
   });
 
   it('mounts and unmounts cleanly as a Lego connector in the Marketplace', async () => {

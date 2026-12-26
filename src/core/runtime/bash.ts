@@ -28,7 +28,7 @@ import { FunctionTool } from '@google/adk';
 import { z } from 'zod';
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { spawn, execFile, execSync, type ChildProcess } from 'child_process';
+import { spawn, execFile, type ChildProcess } from 'child_process';
 import { telemetryPipeline } from '../telemetry/event_stream.js';
 import { sanitizeLogValue } from '../telemetry/log_sanitizer.js';
 import { envInt } from '../config/env_defaults.js';
@@ -217,7 +217,14 @@ function killTree(child: ChildProcess): void {
   if (!child.pid) return;
   if (process.platform === 'win32') {
     try {
-      execSync(`taskkill /PID ${child.pid} /T /F`, { stdio: 'ignore' });
+      const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      killer.on('error', () => {
+        try { child.kill('SIGKILL'); } catch {}
+      });
+      killer.unref();
     } catch {
       try { child.kill('SIGKILL'); } catch {}
     }

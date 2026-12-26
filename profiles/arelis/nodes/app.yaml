@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=none
+%YAML 1.2
+---
+version: 1
+name: app
+description: Arelis job-scraping observability and gated live-submission oversight workflow nodes.
+host: app
+
+workflows:
+  arelis-ops: arelis-ops
+
+nodes:
+  - name: ArelisOpsOrchestrator
+    type: orchestrator
+    workflow: arelis-ops
+  - name: ArelisOpsWorkflow
+    type: workflow
+    orchestrator: ArelisOpsOrchestrator
+  - name: arelisOperatorApprovalGate
+    type: approval
+    workflow: arelis-ops

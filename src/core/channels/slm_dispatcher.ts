@@ -26,6 +26,11 @@ import { currentLane, getSlmScheduler, resetSlmScheduler, sharesLocalSlmOrigin, 
 import { currentTraceId, runTraceCollector } from '../telemetry/trace_store.js';
 import { chooseExecutionRoute, recordAdaptiveRouteDecision } from '../telemetry/adaptive_orchestrator.js';
 import { promptFingerprint } from './chat_prompt.js';
+import {
+  buildShadowAdaptiveContext,
+  evaluateShadowAdmission,
+  recordSlmSpanAndTelemetry,
+} from './slm_telemetry_hooks.js';
 import { getActivitySource, getVramSnapshot, isChannelIdle, pinnedVoiceEngine } from '../models/vram_policy.js';
 import {
   DEFAULT_BUSY_TTL_MS,
@@ -85,6 +90,8 @@ export interface DispatchOptions {
    * has not started by then is loading or reading a long prompt and will not start soon, and someone is listening to the silence.
    */
   firstTokenTimeoutMs?: number;
+  /** Optional slot queue wait time captured by the dispatcher for span attribution. */
+  queueWaitMs?: number;
   /** Reasoning effort for reasoning-capable local models (e.g. Gemma 4, Qwen 3). */
   reasoningEffort?: 'none' | 'low' | 'medium';
 }
@@ -277,6 +284,8 @@ export async function callOllama(
   };
 
   let actualModel = secondaryCandidates()[0] ?? (process.env.SECONDARY_SLM_MODEL || SECONDARY_SLM_MODEL);
+  let succeeded = false;
+  let callError: unknown;
   try {
     // One budget for all candidate names: a name that is merely missing fails fast, but a slow server must not be
     // given the full timeout again for every alias (that turned a 25 s fallback into minutes).
@@ -289,6 +298,7 @@ export async function callOllama(
         const answer = await askSecondary(baseUrl, model, messages, call, remaining);
         if (answer) {
           actualModel = model;
+          succeeded = true;
           return answer;
         }
       } catch (err) {
@@ -298,37 +308,14 @@ export async function callOllama(
       }
     }
 
-    throw lastError || new Error(`Failed to get response from Secondary SLM (Ollama) at ${baseUrl}`);
+    callError = lastError || new Error(`Failed to get response from Secondary SLM (Ollama) at ${baseUrl}`);
+    throw callError;
   } finally {
-    const finishedAt = Date.now();
-    if (activeTrace) {
-      const totalMs = Math.max(0, finishedAt - startedAt);
-      const computeMs = ttftMs ?? totalMs;
-      const generationMs = ttftMs !== undefined ? Math.max(0, totalMs - ttftMs) : undefined;
-      const fingerprint = promptFingerprint(messages);
-      const vram = getVramSnapshot();
-      runTraceCollector.recordSpan(activeTrace, {
-        name: 'slm:secondary:ttft',
-        kind: 'agent',
-        startMs: startedAt,
-        endMs: startedAt + totalMs,
-        durationMs: totalMs,
-        queueWaitMs: Math.max(0, lease.waitedMs),
-        computeMs,
-        status: 'completed',
-        attributes: {
-          engine: 'secondary',
-          model: actualModel,
-          lane,
-          queueWaitMs: Math.max(0, lease.waitedMs),
-          promptFingerprint: fingerprint,
-          totalMs,
-          ...(ttftMs !== undefined ? { ttftMs } : {}),
-          ...(generationMs !== undefined ? { generationMs } : {}),
-          ...(vram.sampledAt > 0 ? { vramMb: Math.round(vram.totalVramMb), vramPressure: vram.pressure } : {}),
-        },
-      });
-    }
+    recordSlmSpanAndTelemetry({
+      traceId: activeTrace, engine: 'secondary', model: actualModel, lane, voice: options.voice,
+      startedAt, finishedAt: Date.now(), ttftMs, queueWaitMs: lease.waitedMs,
+      fingerprint: promptFingerprint(messages), ok: succeeded, error: callError,
+    });
     noteColdStart(lease, 'secondary', startedAt);
     lease.release();
   }
@@ -536,6 +523,7 @@ export async function callLmStudio(
 
   const guard = guardedRequest(wrappedOptions, timeoutMs);
   let spanStatus: 'completed' | 'failed' = 'failed';
+  let callError: unknown;
   try {
     const res = await fetch(`${baseUrl}/chat/completions`, {
       method: 'POST',
@@ -566,34 +554,15 @@ export async function callLmStudio(
     }
     spanStatus = 'completed';
     return extractLmStudioContent(choice);
+  } catch (err) {
+    callError = err;
+    throw err;
   } finally {
-    const finishedAt = Date.now();
-    if (activeTrace) {
-      const totalMs = Math.max(0, finishedAt - startedAt);
-      const computeMs = ttftMs ?? totalMs;
-      const generationMs = ttftMs !== undefined ? Math.max(0, totalMs - ttftMs) : undefined;
-      const fingerprint = promptFingerprint(messages);
-      const vram = getVramSnapshot();
-      runTraceCollector.recordSpan(activeTrace, {
-        name: 'slm:primary:ttft',
-        kind: 'agent',
-        startMs: startedAt,
-        endMs: startedAt + totalMs,
-        durationMs: totalMs,
-        computeMs,
-        status: spanStatus,
-        attributes: {
-          engine: 'primary',
-          model,
-          lane: currentLane() ?? 'agent',
-          promptFingerprint: fingerprint,
-          totalMs,
-          ...(ttftMs !== undefined ? { ttftMs } : {}),
-          ...(generationMs !== undefined ? { generationMs } : {}),
-          ...(vram.sampledAt > 0 ? { vramMb: Math.round(vram.totalVramMb), vramPressure: vram.pressure } : {}),
-        },
-      });
-    }
+    recordSlmSpanAndTelemetry({
+      traceId: activeTrace, engine: 'primary', model, lane: laneOf(options), voice: options.voice,
+      startedAt, finishedAt: Date.now(), ttftMs, queueWaitMs: options.queueWaitMs,
+      fingerprint: promptFingerprint(messages), ok: spanStatus === 'completed', error: callError,
+    });
     guard.done();
   }
 }
@@ -731,6 +700,7 @@ function primaryCallOptions(options: DispatchOptions, lease: SlmLease, secondary
       : options.firstTokenTimeoutMs;
   return {
     ...options,
+    queueWaitMs: Math.max(0, lease.waitedMs),
     ...(primaryFirstTokenMs !== undefined && { firstTokenTimeoutMs: primaryFirstTokenMs }),
     signal: options.signal ? AbortSignal.any([options.signal, lease.signal]) : lease.signal,
   };
@@ -748,11 +718,21 @@ export async function dispatchPrompt(prompt: Prompt, options: DispatchOptions = 
   let shadowRoute: ReturnType<typeof chooseExecutionRoute> | undefined;
   if (activeTrace) {
     try {
+      const vram = getVramSnapshot();
+      const { profile, frontierAvailable } = buildShadowAdaptiveContext(vram);
       shadowRoute = chooseExecutionRoute({
         taskComplexity,
         requiresVoice,
-        vram: getVramSnapshot(),
+        frontierAvailable,
+        vram,
+        profile,
         slmLanes: Object.values(getSlmScheduler().modelTelemetry().models),
+      });
+      evaluateShadowAdmission({
+        traceId: activeTrace,
+        lane,
+        voice: requiresVoice,
+        targetBackendId: options.requiresTools ? 'slm:secondary' : 'slm:primary',
       });
     } catch {
       // Shadow telemetry must never affect dispatch

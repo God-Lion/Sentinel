@@ -19,6 +19,8 @@ export interface PollerSource {
   name: string;
   intervalMs: number;
   enabled: boolean;
+  /** Optional per-source poll timeout in milliseconds (overrides coordinator default). */
+  timeoutMs?: number;
   runPoll(): Promise<PollerResult>;
 }
 
@@ -204,6 +206,26 @@ export interface SubsystemHealth {
     redis?: string;
     error?: string;
   };
+  arelis?: {
+    reachable: boolean;
+    status: HealthStatus;
+    httpStatus: number;
+    url: string;
+    checkedAt: number;
+    latencyMs: number;
+    database?: string;
+    redis?: string;
+    serafortJwks?: string;
+    killSwitchActive?: boolean;
+    workerQueueCounts?: Record<string, number>;
+    metrics?: {
+      workerKillSwitchBlocksTotal?: number;
+      workerAuthDecisionsTotal?: number;
+      scrapingErrorsTotal?: number;
+      httpRequestsTotal?: number;
+    };
+    error?: string;
+  };
 }
 
 export interface DaemonHealth {
@@ -233,6 +255,20 @@ export interface WatchdogOptions {
   onRecover?: () => Promise<void> | void;
   /** Called synchronously during `enterDrain()` so lease files persist `draining` before SIGTERM/exit. */
   onDrain?: (reason?: string) => Promise<void> | void;
+  /** Exit the process after an uncaughtException so corrupted state cannot continue (defaults to true outside tests). */
+  exitOnUncaught?: boolean;
+  /** Hook invoked with exit code on fatal uncaughtException (defaults to `process.exit`). */
+  onFatalExit?: (code: number) => void;
+}
+
+export interface DaemonRemotePollerConfig {
+  baseUrl?: string;
+  tenantId?: string;
+  monitorToken?: string;
+  pollIntervalMs?: number;
+  scrapeMetrics?: boolean;
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
 }
 
 export interface DaemonOptions {
@@ -241,9 +277,34 @@ export interface DaemonOptions {
   pollers?: {
     github?: GitHubListenerConfig;
     email?: EmailPollerConfig;
+    serafort?: DaemonRemotePollerConfig;
+    arelis?: DaemonRemotePollerConfig;
     custom?: PollerSource[];
   };
   watchdog?: WatchdogOptions;
+  alerts?: {
+    raise(input: {
+      key: string;
+      kind: 'serafort_posture_degraded' | 'arelis_health_degraded';
+      severity: 'info' | 'warning' | 'critical';
+      title: string;
+      detail?: string;
+      repeatAfterMs?: number;
+    }): boolean;
+    resolve(key: string): void;
+  };
+  auditStore?: {
+    append(job: {
+      runId: string;
+      tenantId: string;
+      workflowName: string;
+      taskTree: Record<string, unknown>;
+      tokenCount: number;
+      durationMs: number;
+      actorId: string;
+      timestamp: string;
+    }): unknown;
+  };
   taskDispatcher?: (task: {
     title: string;
     description: string;

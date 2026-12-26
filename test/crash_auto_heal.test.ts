@@ -266,10 +266,45 @@ describe('Autonomous Auto-Healing Subsystem', () => {
     expect(mockImproverService.submit).toHaveBeenCalled();
     expect(submittedPayload).toBeDefined();
     expect(submittedPayload.targetDirectory).toBe('assistant/coder');
-    expect(submittedPayload.autoApply).toBe(true);
+    expect(submittedPayload.autoApply).toBe(false);
     expect(submittedPayload.description).toContain('Cannot read properties of undefined');
     expect(result.status).toBe('EXECUTED_SUCCESSFULLY');
     expect(result.summary).toContain('Proposal 42');
+  });
+
+  it('opts in to autoApply when PIPELINE_AUTO_APPLY_CRASH_FIX=1 is explicitly set', async () => {
+    const prev = process.env.PIPELINE_AUTO_APPLY_CRASH_FIX;
+    process.env.PIPELINE_AUTO_APPLY_CRASH_FIX = '1';
+    try {
+      let submittedPayload: any = null;
+      const mockApp: HostedApp = {
+        service: {
+          submit: vi.fn().mockImplementation(async (payload: any) => {
+            submittedPayload = payload;
+            return { status: 'EXECUTED_SUCCESSFULLY', summary: 'Applied.' };
+          }),
+        } as any,
+      };
+      const mockDirectory: AppDirectory = {
+        names: () => ['improver', 'assistant'],
+        defaultName: () => 'assistant',
+        get: (name: string) => {
+          if (name === 'improver') return mockApp;
+          throw new Error(`Unknown app ${name}`);
+        },
+        holding: () => undefined,
+        runningCount: () => 0,
+      };
+      await triggerAutoHealAfterCrash(mockDirectory, {
+        initiativeId: 'task-crash-opt-in',
+        profile: 'assistant',
+        error: new Error('TypeError: boom'),
+      });
+      expect(submittedPayload.autoApply).toBe(true);
+    } finally {
+      if (prev === undefined) delete process.env.PIPELINE_AUTO_APPLY_CRASH_FIX;
+      else process.env.PIPELINE_AUTO_APPLY_CRASH_FIX = prev;
+    }
   });
 
   it('triggers auto-heal targeting src/core/server/index.ts upon recovering from process crash', async () => {
@@ -309,7 +344,8 @@ describe('Autonomous Auto-Healing Subsystem', () => {
     expect(mockImproverService.submit).toHaveBeenCalled();
     expect(submittedPayload).toBeDefined();
     expect(submittedPayload.targetDirectory).toBe('src/core/server/index.ts');
-    expect(submittedPayload.autoRestart).toBe(true);
+    expect(submittedPayload.autoApply).toBe(false);
+    expect(submittedPayload.autoRestart).toBe(false);
     expect(result.status).toBe('EXECUTED_SUCCESSFULLY');
   });
 

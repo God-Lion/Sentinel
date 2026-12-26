@@ -14,9 +14,13 @@ function admitImprovementMutation(
   }
   const tenantCtx = getRequestTenant();
   const verified = Boolean(tenantCtx?.principal) || !isProductionMode();
+  const requestedOrigin =
+    typeof body.origin === 'string' && body.origin !== 'internal_system'
+      ? (body.origin as any)
+      : 'external_user';
   const provenance = normalizeProvenance(
     {
-      origin: typeof body.origin === 'string' ? (body.origin as any) : 'external_user',
+      origin: requestedOrigin,
       verified,
       actor: tenantCtx?.userId ?? decidedBy ?? 'operator',
       principalSubject: tenantCtx?.userId,

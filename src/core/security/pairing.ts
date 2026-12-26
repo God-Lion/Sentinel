@@ -103,6 +103,14 @@ export class DevicePairingService {
   }
 
   createChallenge(options: { ttlSec?: number; scopes?: string[] } = {}): PairingChallenge {
+    const now = this.now();
+    for (const [key, entry] of this.challenges) {
+      if (now > entry.expiresAt) this.challenges.delete(key);
+    }
+    if (this.challenges.size >= 1000) {
+      const oldest = this.challenges.keys().next().value;
+      if (oldest !== undefined) this.challenges.delete(oldest);
+    }
     const ttlSec = Math.min(Math.max(60, options.ttlSec ?? 90), 120);
     const challengeId = `pair_${randomBytes(8).toString('hex')}`;
     const nonce = randomBytes(32).toString('hex');

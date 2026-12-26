@@ -152,12 +152,25 @@ export class RunRecord {
 
     this.listeners.add(res);
     // Comment frames keep idle proxies from closing the connection during a long model call.
-    const heartbeat = setInterval(() => res.write(': ping\n\n'), HEARTBEAT_MS);
-    heartbeat.unref();
-    res.on('close', () => {
+    const cleanup = () => {
       clearInterval(heartbeat);
       this.listeners.delete(res);
-    });
+    };
+    const heartbeat = setInterval(() => {
+      if (res.writableEnded || res.destroyed) {
+        cleanup();
+        return;
+      }
+      try {
+        res.write(': ping\n\n');
+      } catch {
+        cleanup();
+      }
+    }, HEARTBEAT_MS);
+    heartbeat.unref();
+    res.once('close', cleanup);
+    res.once('finish', cleanup);
+    res.once('error', cleanup);
   }
 
   /** Snapshot of retained entries (for inspection/tests). */
@@ -305,6 +318,13 @@ export class RunJournal {
     for (const [id, run] of this.runs) {
       if (this.runs.size <= this.maxRuns) break;
       if (run.status !== 'running') this.runs.delete(id);
+    }
+    const maxEpochs = Math.max(this.maxRuns * 4, 200);
+    if (this.latestEpochs.size > maxEpochs) {
+      for (const id of this.latestEpochs.keys()) {
+        if (this.latestEpochs.size <= maxEpochs) break;
+        if (!this.runs.has(id)) this.latestEpochs.delete(id);
+      }
     }
   }
 }

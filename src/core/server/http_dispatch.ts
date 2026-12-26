@@ -342,11 +342,43 @@ type AuthSessionRoute = {
   url: URL;
   services: HttpDispatchOptions['services'];
   sendJson: ApiContext['sendJson'];
+  readJson: ApiContext['readJson'];
 };
 
-/** Handles `/auth/logout` and the one-time bootstrap redirect; returns true when it answered the request. */
-async function handleAuthSessionRoutes({ req, res, url, services, sendJson }: AuthSessionRoute): Promise<boolean> {
-  if (req.method === 'POST' && url.pathname === '/auth/logout') {
+async function readBootstrapToken(
+  req: http.IncomingMessage,
+  url: URL,
+  readJson: ApiContext['readJson']
+): Promise<string | undefined> {
+  if (req.method === 'POST') {
+    const headerTok = (req.headers[API_TOKEN_HEADER] as string | undefined)?.trim();
+    if (headerTok) return headerTok;
+    const auth = String(req.headers.authorization ?? '');
+    if (auth.toLowerCase().startsWith('bearer ')) return auth.slice(7).trim() || undefined;
+    try {
+      const body = (await readJson(req)) as { token?: unknown } | undefined;
+      return typeof body?.token === 'string' && body.token.trim() ? body.token.trim() : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return url.searchParams.get('token')?.trim() || undefined;
+}
+
+/** Handles `/auth/logout` and the bootstrap cookie exchange; returns true when it answered the request. */
+async function handleAuthSessionRoutes({ req, res, url, services, sendJson, readJson }: AuthSessionRoute): Promise<boolean> {
+  const isLogoutRoute = req.method === 'POST' && url.pathname === '/auth/logout';
+  const isBootstrapRoute =
+    ((req.method === 'GET' || req.method === 'POST') && url.pathname === '/auth/bootstrap') ||
+    (req.method === 'GET' && url.pathname === '/' && url.searchParams.has('token'));
+  if (!isLogoutRoute && !isBootstrapRoute) return false;
+
+  if (!isLocalRequest(req.headers, req.socket?.remoteAddress)) {
+    sendJson(res, 403, { error: 'Forbidden: untrusted host or origin' });
+    return true;
+  }
+
+  if (isLogoutRoute) {
     res.writeHead(200, {
       'set-cookie': buildClearSessionCookieHeader(req),
       'content-type': 'application/json',
@@ -356,12 +388,16 @@ async function handleAuthSessionRoutes({ req, res, url, services, sendJson }: Au
     return true;
   }
 
-  const isBootstrapRoute =
-    (req.method === 'GET' && url.pathname === '/auth/bootstrap') ||
-    (req.method === 'GET' && url.pathname === '/' && url.searchParams.has('token'));
-  if (!isBootstrapRoute || !services.apiAuth) return false;
+  if (!services.apiAuth) return false;
 
-  const bootstrapToken = url.searchParams.get('token')?.trim();
+  const rl = await defaultRateLimiter.check('auth-session', req.socket?.remoteAddress || 'anonymous');
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', rl.resetSeconds);
+    sendJson(res, 429, { error: 'Too Many Requests: Rate limit exceeded', retryAfterSeconds: rl.resetSeconds });
+    return true;
+  }
+
+  const bootstrapToken = await readBootstrapToken(req, url, readJson);
   if (!bootstrapToken) {
     sendJson(res, 401, { error: 'Missing bootstrap token' });
     return true;
@@ -371,13 +407,13 @@ async function handleAuthSessionRoutes({ req, res, url, services, sendJson }: Au
     sendJson(res, 401, { error: 'Invalid bootstrap token' });
     return true;
   }
-  res.writeHead(302, {
+  res.writeHead(req.method === 'POST' ? 200 : 302, {
     'set-cookie': buildSessionCookieHeader(bootstrapToken, req),
-    location: '/',
+    ...(req.method === 'POST' ? { 'content-type': 'application/json' } : { location: '/' }),
     'cache-control': 'no-store',
     'referrer-policy': 'no-referrer',
   });
-  res.end();
+  res.end(req.method === 'POST' ? JSON.stringify({ ok: true }) : undefined);
   return true;
 }
 
@@ -476,7 +512,7 @@ export function createHttpRequestHandler(opts: HttpDispatchOptions): http.Reques
 
     try {
       const isApiRoute = url.pathname === '/api' || url.pathname.startsWith('/api/');
-      if (await handleAuthSessionRoutes({ req, res, url, services, sendJson })) return;
+      if (await handleAuthSessionRoutes({ req, res, url, services, sendJson, readJson })) return;
 
       const isHealthCheck = req.method === 'GET' && url.pathname === '/api/health';
       const isGithubAuthFrame = req.method === 'GET' && url.pathname === '/api/auth/github/frame';

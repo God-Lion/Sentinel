@@ -3,6 +3,8 @@
  */
 import { normalize } from 'node:path';
 import { checkProposalSafety } from './static_checks.js';
+import { isProtectedTarget } from '../telemetry/controlled_improvement.js';
+import { evaluatePath } from '../runtime/change_policy.js';
 
 export interface EngineUpgradeValidationInput {
   targetPath: string;
@@ -33,6 +35,13 @@ export function validateEngineUpgradeProposal(input: EngineUpgradeValidationInpu
   // Prevent improver profile from rewriting its own identity/governance directly
   if (normTarget.startsWith('src/core/improvement/profiles/improver/')) {
     errors.push('The improver profile cannot directly modify its own profile definition');
+  }
+
+  const pathVerdict = evaluatePath(normTarget);
+  if (isProtectedTarget(normTarget) || pathVerdict.decision === 'DENY') {
+    errors.push(
+      `Target "${input.targetPath}" is a protected governance/security path and cannot be modified by an engine upgrade${pathVerdict.reason ? ` (${pathVerdict.reason})` : ''}`
+    );
   }
 
   if (!input.source || input.source.trim().length === 0) {

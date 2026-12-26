@@ -75,6 +75,12 @@ export interface DrainOutboxResult {
   deadLettered: number;
 }
 
+export interface ReevaluateDeferredResult {
+  evaluated: number;
+  promoted: number;
+  stillDeferred: number;
+}
+
 function toEnvelope(record: SentinelEventRecord): PublishedEventEnvelope {
   return {
     seq: record.seq,
@@ -215,6 +221,7 @@ export class EventBusBridge {
 
   /**
    * Attempts to re-filter and promote a deferred backlog item into `event_log` + `event_outbox`.
+   * Evaluates directly via `this.filter.evaluate` so still-deferred items are never duplicated.
    */
   async replayDeferred(
     deferredId: number,
@@ -224,7 +231,7 @@ export class EventBusBridge {
     if (!deferred) return { status: 'not_found', deferredId };
     if (deferred.status !== 'deferred') return { status: 'not_deferred', deferredId };
 
-    const reconstructed = {
+    const reconstructed: EventAppendInput = {
       idempotencyKey: deferred.idempotencyKey,
       aggregateType: deferred.aggregateType as SentinelAggregateType,
       aggregateId: deferred.aggregateId,
@@ -235,11 +242,33 @@ export class EventBusBridge {
       payload: JSON.parse(deferred.payloadJson) as Record<string, unknown>,
     };
 
-    const outcome = await this.publish(reconstructed, options);
-    if (outcome.status === 'committed') {
-      this.store.markDeferredStatus(deferredId, 'requeued');
+    const verdict = await this.filter.evaluate(reconstructed);
+    if (verdict.status === 'defer') {
+      return { status: 'deferred', deferred, code: verdict.code, reason: verdict.reason };
     }
-    return outcome;
+    const { record, deduplicated } = this.store.append(verdict.scrubbedInput, {
+      enqueueOutbox: true,
+      channel: options.channel ?? this.defaultChannel,
+    });
+    this.store.markDeferredStatus(deferredId, 'requeued');
+    return { status: 'committed', record, deduplicated, intent: verdict.intent, entities: verdict.entities };
+  }
+
+  /**
+   * Re-evaluates pending deferred backlog items against the current closed-loop state.
+   * Items that pass are promoted to `event_log` + `event_outbox` and marked `requeued`;
+   * items that still defer remain in place without duplicating backlog rows.
+   */
+  async reevaluateDeferred(options: { limit?: number; channel?: string } = {}): Promise<ReevaluateDeferredResult> {
+    const items = this.store.listDeferred('deferred', options.limit ?? 100);
+    const result: ReevaluateDeferredResult = { evaluated: 0, promoted: 0, stillDeferred: 0 };
+    for (const item of items) {
+      result.evaluated += 1;
+      const outcome = await this.replayDeferred(item.id, { channel: options.channel });
+      if (outcome.status === 'committed') result.promoted += 1;
+      else result.stillDeferred += 1;
+    }
+    return result;
   }
 
   /** Starts periodic background outbox draining (unref'd so it never blocks process exit). */

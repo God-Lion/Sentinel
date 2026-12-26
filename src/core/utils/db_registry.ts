@@ -23,6 +23,7 @@ export const PIPELINE_DB_REGISTRY: readonly PipelineDbSpec[] = [
   { envVar: 'PIPELINE_RUN_DB', defaultFile: 'db/run_state.db', domain: 'session_core', includeInSessionBundle: true, description: 'Suspended approval-gated initiative runs' },
   { envVar: 'PIPELINE_PREFS_DB', defaultFile: 'db/preferences.db', domain: 'session_core', includeInSessionBundle: true, description: 'UI & operator preferences' },
   { envVar: 'PIPELINE_BOARD_DB', defaultFile: 'db/board.db', domain: 'board', includeInSessionBundle: true, description: 'Task board, runs, goals, and path leases' },
+  { envVar: 'PIPELINE_ALERTS_DB', defaultFile: 'db/alerts.db', domain: 'board', includeInSessionBundle: false, description: 'Autopilot and daemon alert history and deduplication state' },
   { envVar: 'PIPELINE_SCHEDULE_DB', defaultFile: 'db/schedules.db', domain: 'board', includeInSessionBundle: true, description: 'Recurring and scheduled tasks' },
   { envVar: 'PIPELINE_IDLE_DB', defaultFile: 'db/idle.db', domain: 'board', includeInSessionBundle: false, description: 'Quiet-hours job cooldowns and briefs' },
   { envVar: 'PIPELINE_IMPROVEMENT_DB', defaultFile: 'db/improvement.db', domain: 'ops', includeInSessionBundle: true, description: 'Self-improvement proposals and history' },

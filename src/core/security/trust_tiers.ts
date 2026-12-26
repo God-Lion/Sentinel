@@ -6,6 +6,7 @@
  * deterministic capability ceiling enforced before tool or host actuation.
  */
 import type { RunScope } from '../runtime/run_scope.js';
+import { isProductionMode } from './provenance.js';
 
 export type TrustTier =
   | 'T3_LOCAL_OPERATOR'
@@ -95,9 +96,11 @@ export function resolveTrustTier(source: IngressSource, options: { tainted?: boo
 }
 
 export function effectiveTrustTier(scope: RunScope | undefined): TrustTier | undefined {
-  if (!scope?.trustTier) return undefined;
-  if (scope.untrusted && scope.trustTier !== 'T3_LOCAL_OPERATOR') {
+  if (scope?.untrusted) {
     return 'T0_UNTRUSTED_CONTENT';
+  }
+  if (!scope?.trustTier) {
+    return scope && isProductionMode() ? 'T0_UNTRUSTED_CONTENT' : undefined;
   }
   return scope.trustTier;
 }

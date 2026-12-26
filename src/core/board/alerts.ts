@@ -34,7 +34,9 @@ export type AlertKind =
   | 'goal_complete'
   | 'delegation_done'
   | 'delegation_needs_input'
-  | 'delegation_failed';
+  | 'delegation_failed'
+  | 'serafort_posture_degraded'
+  | 'arelis_health_degraded';
 
 export interface AlertInput {
   /** What it is about: an alert with the same key is not sent again before `repeatAfterMs`. */
@@ -372,7 +374,8 @@ export function alertsFromEnv(env: NodeJS.ProcessEnv = process.env, log?: Alerts
   const setting = env.PIPELINE_ALERT_WEBHOOK;
   const webhookUrl = webhookFrom(setting);
   if (setting?.trim() && !webhookUrl) (log ?? ((_l, m) => console.warn(`[Alerts] ${m}`)))('warn', 'PIPELINE_ALERT_WEBHOOK is not an http(s) URL, so alerts go to the log only');
-  const useDisk = !env.VITEST && !/^(off|0|false|no)$/i.test(env.PIPELINE_MEMORY_DB?.trim() ?? '');
-  const dbPath = useDisk ? `${getDbDir(env)}/alerts.db` : undefined;
+  const explicitDb = env.PIPELINE_ALERTS_DB?.trim();
+  const useDisk = !env.VITEST && !/^(off|0|false|no)$/i.test(explicitDb ?? env.PIPELINE_MEMORY_DB?.trim() ?? '');
+  const dbPath = explicitDb && !/^(off|0|false|no)$/i.test(explicitDb) ? explicitDb : useDisk ? `${getDbDir(env)}/alerts.db` : undefined;
   return new Alerts({ webhookUrl, log, dbPath });
 }

@@ -30,6 +30,23 @@ import { classifyReflex } from './reflex.js';
 import { calculateEntropyScore } from '../config/bascule.js';
 import { IDENTITY_QUERY_REGEX, WAKE_WORD_REGEX } from './identity.js';
 import { classifySlmErrorCode, voiceUsesPrimary } from './slm_dispatcher.js';
+import { isLayaShadowEnabled, scheduleLayaShadow } from '../laya/shadow.js';
+
+/** Shadow-only observation of the intent decision; a no-op unless `PIPELINE_LAYA_SHADOW=1`. */
+function noteIntentShadow(input: string, result: IntentClassification | undefined): void {
+  if (!result) return;
+  try {
+    if (!isLayaShadowEnabled(process.env)) return;
+    scheduleLayaShadow({
+      system: 'intent_classifier',
+      schemaName: 'task_classification',
+      text: input,
+      production: { value: result.intent },
+    });
+  } catch {
+    // Shadow mode never affects classification.
+  }
+}
 
 export { PLEASANTRY_REGEX, WAKE_WORD_REGEX };
 
@@ -381,6 +398,7 @@ export class LocalSlmClassifier implements IntentClassifier {
     const byRules = classifyByRules(input) ?? classifyReflex(input);
     if (byRules) {
       recordChatStage('classify:rules', performance.now() - started);
+      noteIntentShadow(input, byRules);
       return byRules;
     }
 
@@ -402,6 +420,7 @@ export class LocalSlmClassifier implements IntentClassifier {
     const modelResult = await timeChatStage('classify:model', () => this.classifyWithModel(input, options?.signal, options?.voice));
     const res = guardConvertToTask(input, guardInitiative(input, modelResult, { voice: options?.voice }));
     if (options?.signal?.aborted) return undefined;
+    noteIntentShadow(input, res);
 
     if (res !== undefined) {
       if (this.lruCache.size >= this.maxCacheSize) {

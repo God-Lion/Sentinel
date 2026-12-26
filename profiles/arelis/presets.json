@@ -1,0 +1,12 @@
+[
+  {
+    "title": "Monitor Arelis Scraper & Dependency Health",
+    "description": "Probe Arelis /api/health/detailed and /metrics, check DB/Redis/JWKS posture and kill-switch status, and summarize anomalies.",
+    "isHighImpact": false
+  },
+  {
+    "title": "Audit Queued Worker Application Submission",
+    "description": "Inspect staged worker submission approval metadata, C1/C2 attestations, and PolicyAndReceipt lineage before operator sign-off.",
+    "isHighImpact": true
+  }
+]

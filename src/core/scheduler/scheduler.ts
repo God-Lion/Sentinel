@@ -305,23 +305,46 @@ export class Scheduler {
     }
   }
 
+  private leaseEpoch = 0;
+
+  /** Current monotonic fencing epoch held for the scheduler leader lease. */
+  currentLeaseEpoch(): number {
+    return this.leaseEpoch;
+  }
+
   /** Takes or renews the lease. A server that has just taken over closes the firings its predecessor left running. */
   private lead(now: number): boolean | Promise<boolean> {
-    let outcome: boolean | Promise<boolean>;
+    const apply = (held: boolean, epoch?: number) => {
+      if (held && epoch !== undefined) this.leaseEpoch = epoch;
+      return this.led(held, now);
+    };
     try {
-      outcome = this.lease.acquire('scheduler', this.owner, this.leaseMs, now);
+      if (this.lease.acquireFenced) {
+        const res = this.lease.acquireFenced('scheduler', this.owner, this.leaseMs, now);
+        if (res instanceof Promise) {
+          return res.then(
+            (r) => apply(r.acquired, r.epoch),
+            (err) => {
+              this.log('warn', `could not take the scheduler lease: ${messageOf(err)}`);
+              return apply(false);
+            }
+          );
+        }
+        return apply(res.acquired, res.epoch);
+      }
+      const outcome = this.lease.acquire('scheduler', this.owner, this.leaseMs, now);
+      if (typeof outcome === 'boolean') return apply(outcome);
+      return outcome.then(
+        (held) => apply(held),
+        (err) => {
+          this.log('warn', `could not take the scheduler lease: ${messageOf(err)}`);
+          return apply(false);
+        }
+      );
     } catch (err) {
       this.log('warn', `could not take the scheduler lease: ${messageOf(err)}`);
-      outcome = false;
+      return apply(false);
     }
-    if (typeof outcome === 'boolean') return this.led(outcome, now);
-    return outcome.then(
-      (held) => this.led(held, now),
-      (err) => {
-        this.log('warn', `could not take the scheduler lease: ${messageOf(err)}`);
-        return this.led(false, now);
-      }
-    );
   }
 
   /** What follows from holding the lease, or not: a server that has just taken over closes what its predecessor left running. */

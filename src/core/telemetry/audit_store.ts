@@ -55,7 +55,7 @@ export interface AuditStoreOptions {
   now?: () => number;
 }
 
-const hashOf = (prev: string, job: AuditLogArchivalJob): string =>
+const hashOf = (prev: string, job: AuditLogArchivalJob, taskTreeJson?: string): string =>
   createHash('sha256')
     .update(
       JSON.stringify([
@@ -63,7 +63,7 @@ const hashOf = (prev: string, job: AuditLogArchivalJob): string =>
         job.runId,
         job.tenantId,
         job.workflowName,
-        JSON.stringify(job.taskTree ?? {}),
+        taskTreeJson ?? JSON.stringify(job.taskTree ?? {}),
         job.tokenCount,
         job.durationMs,
         job.actorId,
@@ -136,6 +136,7 @@ export class AuditStore {
         CREATE INDEX IF NOT EXISTS audit_by_run ON audit_log (run_id);
         CREATE INDEX IF NOT EXISTS audit_by_workflow ON audit_log (workflow_name, id);
         CREATE INDEX IF NOT EXISTS audit_by_idempotency ON audit_log (idempotency_key);
+        CREATE INDEX IF NOT EXISTS audit_by_timestamp ON audit_log (timestamp);
         CREATE TABLE IF NOT EXISTS audit_chain_anchor (
           id INTEGER PRIMARY KEY CHECK (id = 1),
           pruned_through_id INTEGER NOT NULL,
@@ -178,7 +179,7 @@ export class AuditStore {
       // After a full prune the kept table is empty: chain from the anchor, not from GENESIS, or verify() sees a break.
       const prevHash = last?.hash ?? this.chainAnchor()?.hash ?? GENESIS;
       const taskTree = JSON.stringify(sanitizedJob.taskTree ?? {});
-      const hash = hashOf(prevHash, sanitizedJob);
+      const hash = hashOf(prevHash, sanitizedJob, taskTree);
       const info = this.db
         .prepare(
           `INSERT INTO audit_log (run_id, tenant_id, workflow_name, task_tree, token_count, duration_ms, actor_id, timestamp, hop_index, attenuation_hash, payload_digest, idempotency_key, prev_hash, hash)
@@ -204,7 +205,7 @@ export class AuditStore {
     });
     let row: AuditRow;
     try {
-      row = tx();
+      row = tx.immediate();
     } catch (err) {
       // Cache-invalidation-on-rollback: never let a rolled-back transaction poison subsequent inserts or counts.
       this.invalidateCaches();

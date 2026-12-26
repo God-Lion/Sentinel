@@ -191,3 +191,4 @@ export function validateConnectorManifest(raw: unknown): {
 }
 
 export * from './durability.js';
+export * from './policy_receipt.js';

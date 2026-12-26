@@ -14,6 +14,7 @@ import { contentHash, validatePromptProposal, PROMPT_TARGET } from './validate.j
 import { buildToolPatch, isToolPatch, registerInHost, toolPaths, validateToolProposal } from './tools.js';
 import { serverRoutePaths, validateRouteProposal, registerInRouteIndex } from './routes.js';
 import { validateEngineUpgradeProposal } from './engine_upgrades.js';
+import { applyInWorktreeIfGitRepo, rollbackLevel4Proposal, scheduleAutoRestartIfAllowed } from './apply_helpers.js';
 import { getRegisteredRoutes } from '../server/routes/index.js';
 import { WORKFLOW_TARGET, RoutingError, comparePlans, corpusFor, spliceRouting, splitRouting, validateRoutingProposal } from './routing.js';
 import { renderEvidence, renderRoutingEvidence, recentRunsForProfile, PRIOR_SHOWN } from './evidence_render.js';
@@ -585,25 +586,7 @@ export class ImprovementService {
       appliedHash: applied.appliedHash,
     })!;
     if (options.autoRestart) {
-      const autoRestartDisabled = /^(0|false|off|no)$/i.test(process.env.PIPELINE_AUTO_RESTART?.trim() ?? '');
-      const activeRuns = this.activeRunsProvider?.() ?? 0;
-      if (autoRestartDisabled) {
-        console.warn(`[ImprovementService] ${applied.restartLabel} ${proposal.id} applied, but auto-restart is disabled via PIPELINE_AUTO_RESTART.`);
-      } else if (activeRuns > 0) {
-        console.warn(
-          `[ImprovementService] ${applied.restartLabel} ${proposal.id} applied. Deferring server reload because ${activeRuns} active run(s) are still in flight.`
-        );
-      } else {
-        console.log(`[ImprovementService] ${applied.restartLabel} ${proposal.id} applied. Reloading server process...`);
-        setTimeout(() => {
-          const remaining = this.activeRunsProvider?.() ?? 0;
-          if (remaining > 0) {
-            console.warn(`[ImprovementService] Aborting scheduled reload for ${proposal.id}: ${remaining} active run(s) started before exit.`);
-            return;
-          }
-          process.exit(0);
-        }, 500);
-      }
+      scheduleAutoRestartIfAllowed(proposal.id, applied.restartLabel, this.activeRunsProvider);
     }
     return result;
   }
@@ -618,6 +601,7 @@ export class ImprovementService {
     const testPath = join(tools.repoRoot, paths.test);
     const registryPath = join(tools.repoRoot, paths.registry);
     this.assertWritable(paths.source);
+    this.assertWritable(paths.registry);
 
     let source = evidence.route?.source;
     let test = evidence.route?.test;
@@ -629,6 +613,12 @@ export class ImprovementService {
 
     const registryBase = existsSync(registryPath) ? await fsPromises.readFile(registryPath, 'utf8') : '';
     const patchedRegistry = registerInRouteIndex(routeName, registryBase);
+
+    const wtWrites = [{ path: paths.source, content: source }, { path: paths.test, content: test }];
+    if (registryBase && patchedRegistry !== registryBase) wtWrites.push({ path: paths.registry, content: patchedRegistry });
+    if (await applyInWorktreeIfGitRepo({ repoRoot: tools.repoRoot, proposalId: proposal.id, store: this.store(), decidedBy: options.decidedBy, commitMessage: `chore(improve): apply route proposal ${proposal.id} (${routeName})`, writes: wtWrites, testFiles: [paths.test], skipQualityGate: options.skipQualityGate })) {
+      return this.finishApply(proposal, options, { path: paths.source, content: source, appliedHash: contentHash(proposal.newContent), note: 'Server route applied and verified in isolated worktree.', restartLabel: 'Route proposal' });
+    }
 
     await fsPromises.mkdir(dirname(sourcePath), { recursive: true });
     await fsPromises.mkdir(dirname(testPath), { recursive: true });
@@ -665,7 +655,13 @@ export class ImprovementService {
     const originalContent = existsSync(fullTarget) ? await fsPromises.readFile(fullTarget, 'utf8') : null;
     const upgradeSource = evidence.engineUpgrade?.source ?? proposal.newContent;
     const upgradeTest = evidence.engineUpgrade?.test;
-    const testPath = upgradeTest ? join(tools.repoRoot, `test/engine_${contentHash(targetPath).slice(0, 8)}.test.ts`) : undefined;
+    const relTestPath = upgradeTest ? `test/engine_${contentHash(targetPath).slice(0, 8)}.test.ts` : undefined;
+    const testPath = relTestPath ? join(tools.repoRoot, relTestPath) : undefined;
+    this.store().addVersion({ profile: proposal.profile, path: targetPath, sha256: contentHash(originalContent ?? ''), content: originalContent ?? '', own: originalContent !== null, source: 'baseline' });
+    const wtWrites = [{ path: targetPath, content: upgradeSource }, ...(upgradeTest && relTestPath ? [{ path: relTestPath, content: upgradeTest }] : [])];
+    if (await applyInWorktreeIfGitRepo({ repoRoot: tools.repoRoot, proposalId: proposal.id, store: this.store(), decidedBy: options.decidedBy, commitMessage: `chore(improve): apply engine upgrade ${proposal.id}`, writes: wtWrites, testFiles: relTestPath ? [relTestPath] : undefined, skipQualityGate: options.skipQualityGate })) {
+      return this.finishApply(proposal, options, { path: targetPath, content: upgradeSource, appliedHash: contentHash(upgradeSource), note: 'Engine upgrade applied and verified in isolated worktree.', restartLabel: 'Engine upgrade' });
+    }
 
     await fsPromises.mkdir(dirname(fullTarget), { recursive: true });
     await fsPromises.writeFile(fullTarget, upgradeSource, 'utf8');
@@ -753,6 +749,7 @@ export class ImprovementService {
     const proposal = this.get(id);
     this.assertStatus(proposal, 'applied', 'rolled back');
     if (proposal.level === 3) throw new ServiceError(409, 'An engine tool patch was applied by hand, so it is reverted by hand (git revert, or undo the patch).');
+    if (proposal.level === 4) return rollbackLevel4Proposal({ proposal, store: this.store(), repoRoot: this.requireTools().repoRoot, decidedBy, note, contentHash });
 
     const store = this.store();
     const applied = store.versionOfProposal(id);

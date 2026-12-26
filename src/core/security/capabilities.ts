@@ -7,6 +7,7 @@
  * and TTL. High-risk actions require a fresh WebAuthn/passkey step-up assertion.
  */
 import { createHmac, randomBytes, timingSafeEqual, verify as cryptoVerify, type KeyObject } from 'node:crypto';
+import { posix as pathPosix } from 'node:path';
 import { MAX_ALLOWED_JIT_TTL_MS } from './jitCredentials.js';
 
 export const CAPABILITY_VERSION = 2;
@@ -104,10 +105,14 @@ function verifySignature(token: SignedCapabilityToken, secret: string): boolean 
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-/** Matches a normalized POSIX-style path against a simple glob (`*`, `**`, `?`). */
+/** Matches a normalized POSIX-style path against a simple glob (`*`, `**`, `?`). Rejects `..` escapes. */
 export function matchGlob(pattern: string, targetPath: string): boolean {
   const normPat = pattern.replace(/\\/g, '/').replace(/^\.\//, '');
-  const normPath = targetPath.replace(/\\/g, '/').replace(/^\.\//, '');
+  const rawPath = targetPath.replace(/\\/g, '/');
+  const normPath = pathPosix.normalize(rawPath).replace(/^\.\//, '');
+  if (!normPat.startsWith('/') && (normPath === '..' || normPath.startsWith('../') || normPath.startsWith('/'))) {
+    return false;
+  }
   const regexStr = normPat
     .replace(/[.+^${}()|[\]\\]/g, '\\$&')
     .replace(/\*\*/g, '::DOUBLE_STAR::')
@@ -115,6 +120,25 @@ export function matchGlob(pattern: string, targetPath: string): boolean {
     .replace(/\?/g, '[^/]')
     .replace(/::DOUBLE_STAR::/g, '.*');
   return new RegExp(`^${regexStr}$`).test(normPath);
+}
+
+/** Conservative check ensuring `childGlob` cannot widen `parentGlob`. */
+function isGlobSubsetOf(childGlob: string, parentGlob: string): boolean {
+  if (parentGlob === childGlob) return true;
+  const c = childGlob.replace(/\\/g, '/').replace(/^\.\//, '');
+  const p = parentGlob.replace(/\\/g, '/').replace(/^\.\//, '');
+  if (c === p) return true;
+  if (c.split('/').includes('..')) return false;
+  if (c.includes('**') && !p.includes('**')) return false;
+  if ((c.includes('*') || c.includes('?')) && !p.includes('*') && !p.includes('?')) return false;
+  const probes: Array<[string, string, string]> = [
+    ['a/b', 'x', 'x'],
+    ['a/b/c/d', 'foo_bar', 'z'],
+    ['', '0', '9'],
+  ];
+  return probes.every(([ds, st, q]) =>
+    matchGlob(p, c.replace(/\*\*/g, ds).replace(/\*/g, st).replace(/\?/g, q))
+  );
 }
 
 /** Issues a root signed JIT capability token (TTL strictly <= MAX_ALLOWED_JIT_TTL_MS). */
@@ -180,11 +204,10 @@ export function attenuateCapabilityToken(
     }
   }
 
-  // Every child glob must be matched by at least one parent glob
+  // Every child glob must be conservatively proven a subset of at least one parent glob
   const requestedGlobs = child.fsGlobs ?? parent.fsGlobs;
   for (const g of requestedGlobs) {
-    const sample = g.replace(/\*\*/g, 'a/b').replace(/\*/g, 'x').replace(/\?/g, 'x');
-    if (!parent.fsGlobs.some((pg) => pg === g || matchGlob(pg, sample))) {
+    if (!parent.fsGlobs.some((pg) => isGlobSubsetOf(g, pg))) {
       throw new Error(`Capability attenuation violation: glob "${g}" widens parent fsGlobs`);
     }
   }
@@ -238,12 +261,18 @@ export function verifyCapabilityAction(
   if (req.kind === 'fs_write' && token.mode !== 'write') {
     return { ok: false, code: 'MODE_DENIED', error: 'Capability token is read-only' };
   }
-  if ((req.kind === 'fs_read' || req.kind === 'fs_write') && req.path) {
+  if (req.kind === 'fs_read' || req.kind === 'fs_write') {
+    if (!req.path || !req.path.trim()) {
+      return { ok: false, code: 'PATH_DENIED', error: `Capability check for "${req.kind}" requires a non-empty path` };
+    }
     if (!token.fsGlobs.some((g) => matchGlob(g, req.path!))) {
       return { ok: false, code: 'PATH_DENIED', error: `Path "${req.path}" is outside allowed capability globs` };
     }
   }
-  if (req.kind === 'egress' && req.domain) {
+  if (req.kind === 'egress') {
+    if (!req.domain || !req.domain.trim()) {
+      return { ok: false, code: 'DOMAIN_DENIED', error: 'Capability check for "egress" requires a non-empty domain' };
+    }
     const dom = req.domain.toLowerCase();
     if (!token.egressDomains.includes(dom)) {
       return { ok: false, code: 'DOMAIN_DENIED', error: `Egress domain "${dom}" is not allowlisted` };
@@ -271,6 +300,13 @@ export class WebAuthnStepUpGate {
   private readonly challenges = new Map<string, { action: HighRiskAction; expiresAt: number }>();
 
   issueChallenge(action: HighRiskAction, ttlMs = 60_000, nowMs = Date.now()): { challenge: string; expiresAt: number } {
+    for (const [key, entry] of this.challenges) {
+      if (nowMs > entry.expiresAt) this.challenges.delete(key);
+    }
+    if (this.challenges.size >= 1000) {
+      const oldest = this.challenges.keys().next().value;
+      if (oldest !== undefined) this.challenges.delete(oldest);
+    }
     const challenge = randomBytes(32).toString('base64url');
     const expiresAt = nowMs + ttlMs;
     this.challenges.set(challenge, { action, expiresAt });

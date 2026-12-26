@@ -223,16 +223,28 @@ export function resetVramPolicy(): void {
   inflightProbe = undefined;
 }
 
-/** Refreshes the cached Ollama `/api/ps` sample if stale. Non-throwing. */
+/** Refreshes the cached Ollama `/api/ps` sample if stale. Preserves previous sample on probe failure. */
 export async function refreshVramSample(now = Date.now()): Promise<VramSnapshot> {
   if (now - lastSampleAt >= PROBE_TTL_MS && !inflightProbe) {
-    const probe = customProbe ?? (() => probeOllamaPs());
-    inflightProbe = probe()
-      .then((models) => recordVramSample(models, Date.now()))
-      .catch(() => {})
-      .finally(() => {
-        inflightProbe = undefined;
-      });
+    if (customProbe) {
+      inflightProbe = customProbe()
+        .then((models) => recordVramSample(models, Date.now()))
+        .catch(() => {})
+        .finally(() => {
+          inflightProbe = undefined;
+        });
+    } else {
+      inflightProbe = probeOllamaPsWithStatus()
+        .then((res) => {
+          if (res.status === 'ok' || res.status === 'empty') {
+            recordVramSample(res.models, Date.now());
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          inflightProbe = undefined;
+        });
+    }
   }
   await inflightProbe;
   return getVramSnapshot();

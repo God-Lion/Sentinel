@@ -54,14 +54,20 @@ export const LEASE_TABLE_SQL = `
   );
 `;
 
+const EPOCH_CHECKED_DBS = new WeakSet<Database.Database>();
+
 function ensureLeaseEpochColumn(db: Database.Database): void {
+  if (EPOCH_CHECKED_DBS.has(db)) return;
   const cols = db.prepare('PRAGMA table_info(leases)').all() as Array<{ name: string }>;
-  if (cols.length > 0 && !cols.some((c) => c.name === 'epoch')) {
-    db.exec('ALTER TABLE leases ADD COLUMN epoch INTEGER NOT NULL DEFAULT 1');
+  if (cols.length > 0) {
+    if (!cols.some((c) => c.name === 'epoch')) {
+      db.exec('ALTER TABLE leases ADD COLUMN epoch INTEGER NOT NULL DEFAULT 1');
+    }
+    EPOCH_CHECKED_DBS.add(db);
   }
 }
 
-/** One statement does the check and the take, incrementing `epoch` on ownership change so stale workers are fenced out. */
+/** One immediate transaction does the check, take, and epoch read so two servers cannot race. */
 export function acquireSqlLeaseFenced(
   db: Database.Database,
   name: string,
@@ -70,25 +76,28 @@ export function acquireSqlLeaseFenced(
   now: number
 ): FencedLeaseResult {
   ensureLeaseEpochColumn(db);
-  const result = db
-    .prepare(
-      `INSERT INTO leases (name, owner, expires_at, epoch) VALUES (?, ?, ?, 1)
-       ON CONFLICT (name) DO UPDATE SET
-         epoch = CASE WHEN leases.owner = excluded.owner THEN leases.epoch ELSE leases.epoch + 1 END,
-         owner = excluded.owner,
-         expires_at = excluded.expires_at
-       WHERE leases.owner = excluded.owner OR leases.expires_at <= ?`
-    )
-    .run(name, owner, now + ttlMs, now);
-  const row = db.prepare('SELECT owner, epoch FROM leases WHERE name = ?').get(name) as
-    | { owner: string; epoch: number }
-    | undefined;
-  const epoch = row?.epoch ?? 1;
-  return {
-    acquired: result.changes > 0,
-    epoch,
-    leaseId: `${name}:${epoch}:${row?.owner ?? owner}`,
-  };
+  const tx = db.transaction(() => {
+    const result = db
+      .prepare(
+        `INSERT INTO leases (name, owner, expires_at, epoch) VALUES (?, ?, ?, 1)
+         ON CONFLICT (name) DO UPDATE SET
+           epoch = CASE WHEN leases.owner = excluded.owner THEN leases.epoch ELSE leases.epoch + 1 END,
+           owner = excluded.owner,
+           expires_at = excluded.expires_at
+         WHERE leases.owner = excluded.owner OR leases.expires_at <= ?`
+      )
+      .run(name, owner, now + ttlMs, now);
+    const row = db.prepare('SELECT owner, epoch FROM leases WHERE name = ?').get(name) as
+      | { owner: string; epoch: number }
+      | undefined;
+    const epoch = row?.epoch ?? 1;
+    return {
+      acquired: result.changes > 0,
+      epoch,
+      leaseId: `${name}:${epoch}:${row?.owner ?? owner}`,
+    };
+  });
+  return tx.immediate();
 }
 
 /** Asserts that `expectedEpoch` has not been superseded by a newer owner on `name`. Throws `StaleEpochError` when fenced. */
@@ -138,6 +147,22 @@ export interface RedisLike {
 const RELEASE_SCRIPT = `if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end`;
 const RENEW_SCRIPT = `if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('pexpire', KEYS[1], ARGV[2]) else return 0 end`;
 
+const ACQUIRE_FENCED_SCRIPT = `
+local cur = redis.call('get', KEYS[1])
+if not cur then
+  redis.call('set', KEYS[1], ARGV[1], 'PX', ARGV[2])
+  local epoch = redis.call('incr', KEYS[2])
+  return {1, epoch, ARGV[1]}
+elseif cur == ARGV[1] then
+  redis.call('pexpire', KEYS[1], ARGV[2])
+  local epoch = tonumber(redis.call('get', KEYS[2]) or '1')
+  return {1, epoch, ARGV[1]}
+else
+  local epoch = tonumber(redis.call('get', KEYS[2]) or '1')
+  return {0, epoch, cur}
+end
+`;
+
 /** Names this checkout, so leases of two projects on one Redis do not meet. */
 export const instanceId = (cwd: string = process.cwd()): string => createHash('sha1').update(cwd).digest('hex').slice(0, 8);
 
@@ -151,6 +176,15 @@ export function redisLease(connect: () => Promise<RedisLike> | RedisLike, prefix
       if ((await r.set(key, owner, 'PX', ttlMs, 'NX')) === 'OK') return true;
       const renewed = await r.eval(RENEW_SCRIPT, 1, key, owner, String(ttlMs));
       return renewed === 1;
+    },
+    async acquireFenced(name, owner, ttlMs) {
+      const key = `${prefix}:${name}`;
+      const r = await redis();
+      const raw = (await r.eval(ACQUIRE_FENCED_SCRIPT, 2, key, `${key}:epoch`, owner, String(ttlMs))) as [number, number, string];
+      const acquired = Number(raw?.[0]) === 1;
+      const epoch = Number(raw?.[1]) || 1;
+      const holder = String(raw?.[2] ?? owner);
+      return { acquired, epoch, leaseId: `${name}:${epoch}:${holder}` };
     },
     async release(name, owner) {
       await (await redis()).eval(RELEASE_SCRIPT, 1, `${prefix}:${name}`, owner);
@@ -166,13 +200,53 @@ export function redisLease(connect: () => Promise<RedisLike> | RedisLike, prefix
 /**
  * Where a store's lease is kept: its own file unless `PIPELINE_LEASE=redis`. Redis is only loaded when asked for, so a setup without
  * it never opens a connection to a server that is not there.
+ * Fails closed on Redis outage by default; set `PIPELINE_LEASE_FALLBACK=1` to opt in to local SQLite fallback.
  */
 export function leaseFromEnv(local: LeaseBackend, env: NodeJS.ProcessEnv = process.env): LeaseBackend {
   if (env.PIPELINE_LEASE?.trim().toLowerCase() !== 'redis') return local;
-  return redisLease(async () => {
+  const allowFallback = /^(1|true|yes|on)$/i.test(env.PIPELINE_LEASE_FALLBACK?.trim() ?? '');
+  let lastErrorAt = 0;
+  const logRedisErr = (err: unknown) => {
+    const now = Date.now();
+    if (now - lastErrorAt >= 30_000) {
+      lastErrorAt = now;
+      console.warn(`[lease:redis] connection error: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+  const remote = redisLease(async () => {
     const { default: Redis } = await import('ioredis');
     const client = new Redis(env.REDIS_URL || 'redis://localhost:6379');
-    client.on('error', () => {});
+    client.on('error', logRedisErr);
     return client as unknown as RedisLike;
   }, env.PIPELINE_LEASE_PREFIX?.trim() || undefined);
+  if (!allowFallback) return remote;
+  return {
+    async acquire(name, owner, ttlMs, now) {
+      try {
+        return await remote.acquire(name, owner, ttlMs, now);
+      } catch (err) {
+        logRedisErr(err);
+        return local.acquire(name, owner, ttlMs, now);
+      }
+    },
+    async acquireFenced(name, owner, ttlMs, now) {
+      try {
+        return await remote.acquireFenced!(name, owner, ttlMs, now);
+      } catch (err) {
+        logRedisErr(err);
+        return local.acquireFenced
+          ? local.acquireFenced(name, owner, ttlMs, now)
+          : { acquired: await local.acquire(name, owner, ttlMs, now), epoch: 1, leaseId: `${name}:1:${owner}` };
+      }
+    },
+    async release(name, owner) {
+      try {
+        await remote.release(name, owner);
+      } catch (err) {
+        logRedisErr(err);
+        await local.release(name, owner);
+      }
+    },
+    close: () => remote.close(),
+  };
 }

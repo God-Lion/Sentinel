@@ -131,12 +131,14 @@ const hashOf = (prev: string, row: ChainedFields): string =>
 
 export class A2AAuditLog implements AuditSink {
   private conn: Database.Database | null = null;
+  private writesSincePrune = 0;
 
   /** The file is opened on first use, so importing this module creates nothing. */
   constructor(
     private readonly dbPath: string = ':memory:',
     private readonly clock: () => number = Date.now,
-    private readonly onError: (err: unknown) => void = (err) => console.error('[a2a-audit] failed to record an audit event:', err)
+    private readonly onError: (err: unknown) => void = (err) => console.error('[a2a-audit] failed to record an audit event:', err),
+    private readonly maxRows: number = 100_000
   ) {}
 
   private get db(): Database.Database {
@@ -159,6 +161,9 @@ export class A2AAuditLog implements AuditSink {
         );
         CREATE INDEX IF NOT EXISTS a2a_audit_by_trace ON a2a_audit (trace_id, seq);
         CREATE INDEX IF NOT EXISTS a2a_audit_by_time ON a2a_audit (at);
+        CREATE INDEX IF NOT EXISTS a2a_audit_by_kind ON a2a_audit (kind, at DESC);
+        CREATE INDEX IF NOT EXISTS a2a_audit_by_actor ON a2a_audit (actor, at DESC);
+        CREATE INDEX IF NOT EXISTS a2a_audit_by_target ON a2a_audit (target, at DESC);
       `);
       // A log written before the tenant and chain columns existed: add them in place (old rows keep NULL hashes).
       const columns = this.conn.prepare('PRAGMA table_info(a2a_audit)').all() as Array<{ name: string }>;
@@ -210,10 +215,24 @@ export class A2AAuditLog implements AuditSink {
           )
           .run(at, event.trace_id, taskId, event.kind, event.actor, target, reason, detail, tenantId, prevHash, hashOf(prevHash, fields));
       });
-      tx();
+      tx.immediate();
+      if (this.maxRows > 0 && ++this.writesSincePrune >= 500) {
+        this.writesSincePrune = 0;
+        this.prune();
+      }
     } catch (err) {
       this.onError(err);
     }
+  }
+
+  /** Drops oldest rows beyond `maxRows` so `a2a_audit.db` stays bounded during multi-day runs. */
+  prune(keep: number = this.maxRows): number {
+    if (keep <= 0) return 0;
+    const cutoff = this.db
+      .prepare('SELECT seq FROM a2a_audit ORDER BY seq DESC LIMIT 1 OFFSET ?')
+      .get(keep - 1) as { seq: number } | undefined;
+    if (!cutoff) return 0;
+    return this.db.prepare('DELETE FROM a2a_audit WHERE seq < ?').run(cutoff.seq).changes;
   }
 
   /** Everything that happened under one trace, in order. */

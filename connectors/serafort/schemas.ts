@@ -11,6 +11,7 @@
  * Lives strictly outside `src/core/` so Sentinel core remains domain-agnostic.
  */
 import { z } from 'zod';
+import { POLICY_RECEIPT_JSON_SCHEMA } from '../sdk/policy_receipt.js';
 
 // ============================================================================
 // Constants
@@ -243,4 +244,5 @@ export const SERAFORT_JSON_SCHEMAS = {
   containmentEvent: z.toJSONSchema(ContainmentEventSchema),
   detailedHealth: z.toJSONSchema(SerafortDetailedHealthSchema),
   policyApplyProdInput: z.toJSONSchema(PolicyApplyProdInputSchema),
+  policyAndReceipt: POLICY_RECEIPT_JSON_SCHEMA,
 } as const;
