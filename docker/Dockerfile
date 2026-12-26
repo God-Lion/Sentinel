@@ -9,8 +9,9 @@ FROM node:22-bookworm-slim AS builder
 
 WORKDIR /build
 
-# Enable Corepack for pnpm
-RUN corepack enable && corepack prepare pnpm@latest --activate
+# Enable Corepack for pnpm (pinned major version for reproducible builds)
+ARG PNPM_VERSION=10
+RUN corepack enable && corepack prepare pnpm@${PNPM_VERSION} --activate
 
 # Copy dependency manifests
 COPY package.json pnpm-lock.yaml ./
@@ -63,7 +64,8 @@ RUN mkdir -p /app/db /app/workspace /app/logs /app/profiles && \
     chown -R node:node /app
 
 # Enable Corepack for pnpm in runtime if needed
-RUN corepack enable && corepack prepare pnpm@latest --activate
+ARG PNPM_VERSION=10
+RUN corepack enable && corepack prepare pnpm@${PNPM_VERSION} --activate
 
 # Copy production node_modules from builder
 COPY --from=builder --chown=node:node /build/node_modules ./node_modules
