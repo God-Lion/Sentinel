@@ -1,16 +1,10 @@
 import { createTheme, type ThemeOptions } from '@mui/material/styles';
-import { composeMuiThemeMemoized, DEFAULT_THEME_CONFIG } from '@serafort/ui-tokens';
 
-const baseTheme = composeMuiThemeMemoized({
-  currentMode: 'dark',
-  direction: 'ltr',
-  settings: {
-    mode: 'dark',
-    skin: 'default',
-    layout: 'horizontal',
-    effect: 'glass',
-  } as any,
-  tenantTheme: DEFAULT_THEME_CONFIG,
+// Local base theme so Sentinel has no build-time dependency on the separate
+// SeraFort platform repository. The Sentinel palette, typography, and component
+// overrides below are applied on top of MUI's dark theme.
+const baseTheme = createTheme({
+  palette: { mode: 'dark' },
 });
 
 /**

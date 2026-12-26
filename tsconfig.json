@@ -13,13 +13,7 @@
     "declarationMap": true,
     "sourceMap": true,
     "outDir": "./dist",
-    "rootDir": "./src",
-    "paths": {
-      "@serafort/ui-tokens": ["../SeraFort/serafort-platform-app/packages/theme/dist/index.d.ts"],
-      "@serafort/ui-tokens/tokens": ["../SeraFort/serafort-platform-app/packages/theme/dist/tokens.d.ts"],
-      "@serafort/ui-shell": ["../SeraFort/serafort-platform-app/packages/layout/dist/shell.d.ts"],
-      "@serafort/shared-types": ["../SeraFort/serafort-platform-app/packages/shared-types/dist/index.d.ts"]
-    }
+    "rootDir": "./src"
   },
   "include": ["src/**/*"],
   "exclude": ["node_modules", "dist", "**/*.test.ts"]

@@ -1,21 +1,9 @@
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { defineConfig } from 'vitest/config';
-
-const PLATFORM_ROOT = resolve(import.meta.dirname, '../SeraFort/serafort-platform-app');
-const PLATFORM_PKGS = resolve(PLATFORM_ROOT, 'packages');
 
 export default defineConfig({
   resolve: {
-    alias: {
-      '@serafort/ui-tokens/tokens': resolve(PLATFORM_PKGS, 'theme/dist/tokens.js'),
-      '@serafort/ui-tokens': resolve(PLATFORM_PKGS, 'theme/dist/index.js'),
-      '@serafort/ui-shell': resolve(PLATFORM_PKGS, 'layout/dist/shell.js'),
-      '@serafort/theme': resolve(PLATFORM_PKGS, 'theme/dist/index.js'),
-      '@serafort/platform-store': resolve(PLATFORM_PKGS, 'platform-store/src/index.ts'),
-      '@serafort/shared-types': resolve(PLATFORM_PKGS, 'shared-types/dist/index.js'),
-      immer: resolve(PLATFORM_ROOT, 'node_modules/immer'),
-    },
     dedupe: [
       'react',
       'react-dom',
@@ -32,7 +20,7 @@ export default defineConfig({
     environment: 'node',
     server: {
       deps: {
-        inline: ['zustand', /@serafort\//],
+        inline: ['zustand'],
       },
     },
     // The suites see the built-in profiles only, never whatever a developer created under profiles/

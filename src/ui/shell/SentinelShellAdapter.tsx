@@ -1,12 +1,40 @@
 import React from 'react';
-import {
-  ShellAdapterProvider,
-  DEFAULT_SHELL_ADAPTER,
-  HorizontalLayout,
-  type ShellAdapter,
-} from '@serafort/ui-shell';
-import type { NavItemConfig, SearchItemConfig } from '@serafort/shared-types';
+import { Box, Chip, type SxProps, type Theme } from '@mui/material';
 import { AgentPipelinePath } from '../routes/path.js';
+
+export interface NavItemConfig {
+  id: string;
+  label: string;
+  path?: string;
+  order?: number;
+}
+
+export interface SearchItemConfig {
+  id: string;
+  name: string;
+  url: string;
+  section?: string;
+}
+
+export interface ShellAdapter {
+  auth: {
+    user?: { fullName?: string } | null;
+    isAuthenticated?: boolean;
+    isAdmin?: boolean;
+  };
+  guest: Record<string, unknown>;
+  tenant: Record<string, unknown>;
+  getNavItems: (layout?: string) => NavItemConfig[];
+  getSearchItems: () => SearchItemConfig[];
+}
+
+export const DEFAULT_SHELL_ADAPTER: ShellAdapter = {
+  auth: { user: null, isAuthenticated: false, isAdmin: false },
+  guest: {},
+  tenant: {},
+  getNavItems: () => [],
+  getSearchItems: () => [],
+};
 
 export const SENTINEL_NAV_ITEMS: NavItemConfig[] = [
   { id: 'board', label: 'Board', path: AgentPipelinePath.board, order: 0 },
@@ -50,6 +78,37 @@ export function createSentinelShellAdapter(
   };
 }
 
+export interface PolicyStatusChipProps {
+  status?: 'NORMAL' | 'PENDING' | 'KILL_SWITCH_ACTIVE' | (string & {});
+  label?: React.ReactNode;
+  sx?: SxProps<Theme>;
+}
+
+/** Compact policy status indicator used in the Sentinel top bar. */
+export const PolicyStatusChip: React.FC<PolicyStatusChipProps> = ({
+  status = 'NORMAL',
+  label,
+  sx,
+}) => {
+  const tone =
+    status === 'NORMAL'
+      ? { color: '#34D399', background: 'rgba(16, 185, 129, 0.12)', border: 'rgba(16, 185, 129, 0.35)' }
+      : status === 'PENDING'
+        ? { color: '#FBBF24', background: 'rgba(245, 158, 11, 0.12)', border: 'rgba(245, 158, 11, 0.35)' }
+        : { color: '#FB7185', background: 'rgba(244, 63, 94, 0.12)', border: 'rgba(244, 63, 94, 0.35)' };
+  const mergedSx: SxProps<Theme> = [
+    {
+      backgroundColor: tone.background,
+      border: `1px solid ${tone.border}`,
+      color: tone.color,
+      fontWeight: 700,
+      fontSize: '0.72rem',
+    },
+    ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
+  ];
+  return <Chip size='small' label={label ?? status} sx={mergedSx} />;
+};
+
 export interface SentinelShellProps {
   adapter: ShellAdapter;
   navbar?: React.ReactNode;
@@ -58,16 +117,19 @@ export interface SentinelShellProps {
 }
 
 export const SentinelShell: React.FC<SentinelShellProps> = ({
-  adapter,
   navbar,
   fullBleed = false,
   children,
-}) => (
-  <ShellAdapterProvider adapter={adapter}>
-    {fullBleed ? (
-      <>{children}</>
-    ) : (
-      <HorizontalLayout header={navbar}>{children}</HorizontalLayout>
-    )}
-  </ShellAdapterProvider>
-);
+}) => {
+  if (fullBleed) {
+    return <>{children}</>;
+  }
+  return (
+    <Box sx={{ minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
+      {navbar ? <Box component='header'>{navbar}</Box> : null}
+      <Box component='main' sx={{ flexGrow: 1, minWidth: 0 }}>
+        {children}
+      </Box>
+    </Box>
+  );
+};

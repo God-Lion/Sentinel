@@ -21,10 +21,13 @@ import {
   Container,
   Drawer,
 } from '@mui/material';
-import '@serafort/ui-tokens/css';
-import { PolicyStatusChip } from '@serafort/ui-shell';
+import './theme/tokens.css';
 import { sentinelTheme } from './theme/sentinelTheme.js';
-import { createSentinelShellAdapter, SentinelShell } from './shell/SentinelShellAdapter.js';
+import {
+  createSentinelShellAdapter,
+  PolicyStatusChip,
+  SentinelShell,
+} from './shell/SentinelShellAdapter.js';
 import RocketLaunchRoundedIcon from '@mui/icons-material/RocketLaunchRounded';
 import PaletteRoundedIcon from '@mui/icons-material/PaletteRounded';
 import ShieldRoundedIcon from '@mui/icons-material/ShieldRounded';
