@@ -108,10 +108,19 @@ jobs:
             exit 1
           fi
           IMAGE_TAG="${IMAGE_TAG#v}"
-          ssh opc@147.5.207.42 "
-            set -euo pipefail
-            sed -i 's/^SENTINEL_TAG=.*/SENTINEL_TAG=${IMAGE_TAG}/' /opt/serafort/release.env
-            docker compose --env-file /opt/serafort/release.env -f /opt/serafort/docker-compose.release.yml pull sentinel
-            docker compose --env-file /opt/serafort/release.env -f /opt/serafort/docker-compose.release.yml up -d --no-deps sentinel
-            curl -fsS --retry 15 --retry-delay 2 -H 'x-pipeline-client: ui' http://127.0.0.1:8787/api/health >/dev/null
-          "
+          ssh opc@147.5.207.42 bash -s -- "${IMAGE_TAG}" <<'EOF'
+          set -euo pipefail
+          IMAGE_TAG="$1"
+          sed -i "s/^SENTINEL_TAG=.*/SENTINEL_TAG=${IMAGE_TAG}/" /opt/serafort/release.env
+          docker compose --env-file /opt/serafort/release.env -f /opt/serafort/docker-compose.release.yml pull sentinel
+          docker compose --env-file /opt/serafort/release.env -f /opt/serafort/docker-compose.release.yml up -d --no-deps sentinel
+          for i in $(seq 1 30); do
+            if curl -fsS -H 'x-pipeline-client: ui' http://127.0.0.1:8787/api/health >/dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Health check failed for sentinel; recent logs:" >&2
+          docker logs --tail 40 sentinel >&2 || true
+          exit 1
+          EOF
